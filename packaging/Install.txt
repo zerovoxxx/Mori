@@ -1,0 +1,31 @@
+Account Guardian
+
+安装
+将 Account Guardian.app 拖入 Applications（应用程序）文件夹。
+也可使用同版本的 .pkg 安装包，按安装器提示安装。
+更新前请先退出已运行的 Account Guardian。
+
+版本选择
+arm64：Apple Silicon Mac。
+x86_64：Intel Mac。
+universal：同时支持两种架构。
+需要 macOS 13 或更高版本。
+
+开始使用
+打开应用后自动执行一次 coffee 检测；可在左侧第二项「coffee检测」查看结果或手动重新检测。
+coffee 检测使用 Net.Coffee API，仅展示与提醒，不参与急停。
+应用仍以观察模式启动。确认出口与规则后，可在「保护概览」启用保护。
+关闭主窗口后菜单栏继续运行；退出应用会停止监控。
+
+签名说明
+此本机构建使用 ad-hoc 应用签名，未使用 Developer ID 签名，也未进行 Apple 公证。
+
+Installation
+Drag Account Guardian.app into Applications, or use the matching .pkg installer.
+Quit a running copy before updating. Requires macOS 13 or later.
+arm64 is for Apple Silicon; x86_64 is for Intel; universal supports both.
+
+Coffee diagnostics run once at app startup and can be refreshed manually.
+These third-party results are informational and do not trigger emergency stops.
+Protection starts in observation mode and must be enabled explicitly.
+This local build is ad-hoc signed, without Developer ID signing or Apple notarization.
