@@ -25,13 +25,15 @@ struct GuardianApp: App {
     @NSApplicationDelegateAdaptor(GuardianAppDelegate.self) private var appDelegate
     @StateObject private var model = GuardianModel()
     @StateObject private var coffee = CoffeeModel()
+    @StateObject private var nolock = NoLockModel()
 
     var body: some Scene {
         Window("Account Guardian", id: "main") {
-            GuardianView(model: model, coffee: coffee)
+            GuardianView(model: model, coffee: coffee, nolock: nolock)
                 .frame(minWidth: 980, minHeight: 720)
                 .modifier(MainWindowReopenHandler(delegate: appDelegate))
                 .task { coffee.startAutomatically() }
+                .task { nolock.startAutomatically() }
         }
         .defaultSize(width: 1080, height: 800)
         .commands {
@@ -57,6 +59,7 @@ struct GuardianApp: App {
         }
         model.pauseProtection()
         coffee.cancel()
+        nolock.cancel()
         NSApplication.shared.terminate(nil)
     }
 }

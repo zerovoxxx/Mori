@@ -1,5 +1,40 @@
 # 验证记录
 
+## 0.5.0 build 14 侧栏对齐（2026-11-14）
+
+- 侧栏菜单改用统一组件：22 点图标列、10 点图文间距、42 点行高与一致内边距。六行文字共用同一左边界，图标按同一中心线排列；选中只改变文字权重与颜色／背景，不改变布局尺寸。
+- 使用实际组件在独立 ImageRenderer 程序中渲染浅色／深色与选中／未选中状态，目视确认六行对齐、名称完整、选中背景尺寸一致。渲染不创建 GuardianModel，不读取保护状态或发送网络请求。
+- arm64 Release、应用签名和 DMG／PKG 构建通过，更新已安装应用至 build 14。Guardian 当时未运行，未自动打开；下次打开生效。完成后清理本次渲染程序、图片及构建缓存。
+
+## 0.5.0 build 13 简化检测与清理（2026-11-14）
+
+- 按用户要求移除「核心 DNS 实际响应」「Cloudflare 专项检测」「Cloudflare DoH 专项检测」。同时删除本机 id.server 查询、专项域名请求及相关状态／参数；不是仅隐藏界面。保留 ChatGPT 连通性、本机代理／TUN、网卡和保存的 DNS 设置检查，保护策略不变。
+- 明确保存的 DNS 设置不能证明核心实际加载配置或实际 DoH。停止本轮 NoLock 配置修复，保留当前可用的网络配置。
+- 79 项 XCTest 通过。真实完整 NoLock CLI 仅输出 20 项，退出码 0，ChatGPT HTTPS 请求成功；local-only 正常跳过该 HTTP 请求。Release 二进制不含被移除项目或专项域名字符串。
+- 完成 build 13 arm64 Release、DMG／PKG 生成和校验，更新已安装应用并核对二进制与发布副本一致。Guardian 当时未运行，未自动打开应用；下次打开加载新版。
+- 清理专用网络诊断目录中的 apply／recover 脚本、watchdog 日志、配置快照与截图，旧 NetworkConfigBackups、Net.Coffee 临时网页／脚本／响应／截图、专用分析目录，以及构建缓存和历史安装备份。确认历史 apply／watchdog 没有活动进程或已加载的 launchd 任务。
+- 6 个专用 WebKit 测试缓存目录为空，但带有 macOS 的 sunlnk 系统保护标记，无法删除空目录本身；无缓存文件残留。保留 NoLock 正式配置、订阅、账户数据、活动 IPC 和其他应用的正常数据。
+- 收尾确认 System proxy 与 TUN 均开启，macOS HTTP／HTTPS／SOCKS 代理均启用，ChatGPT 请求 HTTP 200。本轮未操作 NoLock 开关、重载配置或修改 DNS。
+
+## 0.5.0 build 12 联动说明与未确认项排查（2026-11-14）
+
+- 校内网说明改为当前版本已实测的组合开关：至少联动 Override DNS 与 Use hosts，关闭校内网模式会同时关闭两者。仍为说明项，不从覆写状态推断校内网实时状态，不操作开关。
+- 78 项 XCTest 通过，arm64 Release 打包和严格签名校验通过。备份 build 11 后更新 `/Applications/Account Guardian.app` 至 build 12；确认 Guardian 处于观察模式后重开，安装副本与构建二进制一致，重开后保持观察模式。本轮没有执行窗口交互验收。
+- 完整 NoLock CLI 复现三项未知：核心 DNS 无有效响应、两项 Cloudflare 专项 TLS 未建立；ChatGPT HTTPS 请求成功。对本机 1053 的普通 A 与 id.server 查询均 UDP 超时、TCP 拒绝连接，netstat 未发现该监听端口；因此不是仅 id.server 不受支持。
+- 保存设置为 redir-host，但普通系统 DNS 和经 utun4 向配置 DNS 地址的 A 查询返回 198.18.0.x 虚拟地址，显示实际解析链路与保存设置存在不一致迹象。不能单凭保存配置证明运行模式或实际 DNS 上游。
+- 同一显式 HTTP 代理路径下，ChatGPT 和 Cloudflare 普通 trace 均 HTTP 200；随机 Cloudflare 两项专项域名按域名连接均 curl 35。用 Cloudflare HTTPS DNS API 取得真实地址，再保留原域名 Host/SNI 和证书校验通过该代理连接，两项均 HTTP 200。差异集中在按域名解析、分流或代理转发路径；改变 CONNECT 目标也可能改变规则匹配，尚不能唯一确定具体 DNS 上游、哪条规则或实际配置来源。
+- 排查前后 NoLock 单键配置、macOS 系统代理指纹一致，NoLock GUI／核心 PID 均保持 45692／51788。没有重启 NoLock、重载订阅、切换 System proxy／TUN 或改写 DNS；未终止真实 Claude 进程。
+
+## 0.5.0 NoLock 只读检测（2026-11-14）
+
+- 新增「NoLock检测」，将原菜单「coffee检测」改为「Coffee检测」。新页、命令行 `--nolock` 与 `scripts/check-nolock.sh` 复用同一检测引擎，不接入 GuardianPolicy 或急停。
+- 78 项 XCTest 全部通过。新增覆盖 System proxy 与 TUN 均必需、配置读取失败、真实代理端口与路由、物理网卡别名的稳定唯一 ID、DNS 主上游／策略／后备／引导、凭据脱敏、TLS 失败保持未知、重定向或 HTML 不得冒充检测成功等情形。
+- 本机 `--nolock --local-only` 和脚本入口均通过；`--help` 正常，`--local-only` 单用或与 `--coffee` 混用均在探测前返回 64。原有默认只读诊断仍可运行。
+- 本机完整 NoLock 诊断确认 System proxy 和 TUN 开启、两条采样均经过 utun4、三张物理网卡保存 Cloudflare DNS、主 DoH 与阿里加密引导符合约定。核心 DNS 返回 `sin24`，只展示为上游标识；ChatGPT 连通请求成功。另有一项私网 DNS 策略提示核对范围；Cloudflare 两项专项 TLS 请求失败，显示未知而非 DoH 关闭，CLI 返回 2。
+- 检测前后，NoLock 单键配置、macOS 系统代理与三张网卡 DNS 的指纹均相同，NoLock GUI／核心 PID 保持 45692／45695。没有修改、重启 NoLock 或终止用户进程。
+- 完成 0.5.0（build 11）arm64 Release、应用签名校验和 DMG／PKG 构建，安装包 SHA-256 校验通过。已备份原 0.4.1，将未运行的 `/Applications/Account Guardian.app` 更新至 0.5.0，安装副本的签名与可执行文件校验通过。
+- 原生界面已编译通过；本轮未进行真实窗口交互或重启 Mac 验收，未对用户的 Claude 执行急停测试。
+
 ## 0.4.1 系统代理绕过规则误判修复（2026-11-14）
 
 - 复现常见系统代理例外列表导致代理路径一直未知、出口探针不发送的问题：旧实现会阻止所有非 `.local` 通配规则，包括 `*zhihu.com`、`127.*` 和 `10.*`。
@@ -11,15 +46,15 @@
 
 ## 0.4.0 安装包构建（2026-11-14）
 
-- coffee 状态由应用持有，启动自动触发一次检测，切换页面或重开窗口不重复触发；保留手动重新检测。首个实时出口观测仅建立基线，不误取消启动检测。
+- Coffee 状态由应用持有，启动自动触发一次检测，切换页面或重开窗口不重复触发；保留手动重新检测。首个实时出口观测仅建立基线，不误取消启动检测。
 - 完成 0.4.0（build 9）arm64 Release 编译与应用打包，生成 DMG、PKG 和 SHA-256 校验文件。DMG 提供 Applications 拖拽入口，PKG 的安装目标为 /Applications。
 - 应用使用本机 ad-hoc 签名；本机无 Developer ID 证书，PKG 未签名，也未进行 Apple 公证。
 - 按用户要求，本次只构建安装包，未运行安装器，也未进行安装或启动流程验证。
 
-## coffee 检测与概览状态布局（2026-11-14）
+## Coffee 检测与概览状态布局（2026-11-14）
 
-- 左侧第二项新增「coffee检测」，直接调用 Net.Coffee 网页接口，保留原有评分分档、地区、DNS/UDP、语言和时区判断；检测结果与启动门禁、急停、锁定状态分离。
-- 55 项 XCTest 通过，包括新增的 10 项 coffee 检查；30 项安装发现回归检查通过。真实终止测试仍只操作测试创建的 sleep 子进程。
+- 左侧第二项新增「Coffee检测」，直接调用 Net.Coffee 网页接口，保留原有评分分档、地区、DNS/UDP、语言和时区判断；检测结果与启动门禁、急停、锁定状态分离。
+- 55 项 XCTest 通过，包括新增的 10 项 Coffee 检查；30 项安装发现回归检查通过。真实终止测试仍只操作测试创建的 sleep 子进程。
 - 真实 HTTP/DNS 诊断返回 SG 出口、网站评分 78，风险、归属地、DNS、连通性和服务状态接口均完成。未对真实 Claude 发送信号。
 - 在独立临时状态目录运行原生 UI 验证，WebKit 返回 WebRTC 候选、Canvas/WebGL 和设备信息；取消后重新检测成功。主保护设置与锁定保持原状态。
 - 检查浅色/深色界面，以及 980、1080、1280 点宽窗口。概览状态文字保留红/绿/橙语义，顶部图标与状态标记仍着色；同排卡片等宽等高，统一 24 点内边距、标题图标宽度和内容间距，长文本自然换行。

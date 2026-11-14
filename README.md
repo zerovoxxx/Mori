@@ -14,7 +14,8 @@
 - 出口地区匹配，以及可选的手动指定出口 IP。
 - Claude Desktop / Code 启动门禁、持续监控、异常急停与持久锁定。
 - 网络超时保留正在运行的 Claude；手动重新检查通过后才能解锁。
-- 左侧第二项「coffee检测」复用 Net.Coffee 的 API 和判断规则，展示出口、信任分、IP 属性、安全标记、DNS、WebRTC、设备信息及本地出口历史，仅用于展示和提醒，不参与启动门禁或急停。
+- 左侧第二项「Coffee检测」复用 Net.Coffee 的 API 和判断规则，展示出口、信任分、IP 属性、安全标记、DNS、WebRTC、设备信息及本地出口历史，仅用于展示和提醒，不参与启动门禁或急停。
+- 左侧第三项「NoLock检测」只读核对 NoLock 保存的 DNS 设置和接管状态，要求 System proxy 与 TUN 同时开启，并检查 ChatGPT HTTP 连通性，不自动修复或参与急停。
 - 保护概览的状态文字按正常绿色、异常红色、未知/超时橙色展示，保留顶部状态图标着色；观察模式与未找到安装入口分别提示。
 - 安全故障模拟、真实急停测试、只读诊断工具和本地事件记录。
 
@@ -63,7 +64,7 @@ open "dist/Account Guardian.app"
 
 ## 通用网络检测
 
-- 不读取客户端进程、安装路径、订阅或配置文件，也不需要 external-controller。
+- 通用保护检查不读取客户端进程、安装路径、订阅或配置文件，也不需要 external-controller；独立「NoLock检测」按下文范围读取 NoLock 的指定设置。
 - 优先读取 macOS 静态 HTTPS 代理，验证端口可连接，并让出口探针显式使用同一个代理；代理拒绝请求不会回退直连。
 - 没有系统代理时，核对 `1.1.1.1` 和 `8.8.8.8` 的实际路由都经过现存的 `utun`、`tun`、`ppp`、`ipsec` 或 `wg` 隧道。仅存在虚拟网卡不代表检测通过。
 - PAC / 自动代理、仅 SOCKS、仅 HTTP、冲突的按网卡设置，以及无法确认的绕过规则显示「未知」。对 Claude 和出口探针使用 macOS 原生代理 API 确认选路；不涉及这些目标的域名或通配例外（如 `*zhihu.com`、`10.*`）不会阻止检测。涉及受保护目标的绕过规则仍被阻止；IP / CIDR 网段例外仍采用保守阻止策略。不能仅凭客户端品牌推断支持；请使用可确认的系统 HTTPS 代理或隧道配置。
@@ -98,11 +99,13 @@ swift test --disable-sandbox
 bash scripts/verify-discovery.sh
 swift run guardian-diagnostics --list-installations
 swift run guardian-diagnostics --network
+bash scripts/check-nolock.sh
+bash scripts/check-nolock.sh --local-only
 ```
 
 自动测试覆盖地区/IP 规则、网络未知策略、持久锁定、手动恢复、过期观测、进程匹配与身份复核。真实终止的自动测试只针对测试创建的 `/bin/sleep` 子进程。
 
-诊断命令不会启动或终止 Claude，不写入保护状态；默认不发网络请求，加 `--network` 才查询 Cloudflare。公网 IP 默认不输出，如需查看可加 `--show-ip`。
+诊断命令不会启动或终止 Claude，不写入保护状态；未指定网络诊断参数时不发网络请求，`--network`、`--coffee` 启用各自的网络诊断，`--nolock` 默认附带 ChatGPT HTTP 连通性检查（`--local-only` 跳过）。公网 IP 默认不输出，如需查看旧网络/Coffee 诊断取得的 IP，可加 `--show-ip`。
 
 界面「保护测试」提供两层验证：
 
@@ -110,6 +113,28 @@ swift run guardian-diagnostics --network
 2. **真实急停**：启用保护后，明确确认才终止选中的真实 Claude 并锁定。请先保存工作；测试后在概览重新检查并解锁。
 
 更完整的验收步骤见 [docs/testing.md](docs/testing.md)。
+
+## NoLock 检测
+
+「NoLock检测」启动时自动执行一次，切换页面或重开窗口不重复执行；可手动重新检测或取消。它与原有保护策略独立：**System proxy 与 TUN 必须同时开启是本页的 NoLock 配置规范**，不会把原有通用保护规则改为必须两者同时开启，也不会因 DNS 结果触发急停。
+
+检查覆盖物理网卡的 `1.1.1.1` / `1.0.0.1` DNS 设置、NoLock 保存的 DNS 复写、`redir-host` 与 Cloudflare DoH 主上游设置，以及系统 HTTPS 代理与本机实际路由。DNS 检查读取的是保存设置，不代表核心实际加载的配置，不能证明实际查询的 DNS 上游或 DoH。读取失败或无法确认时显示未知，不能因为应用开关已打开就认定实时路径正常。
+
+`Default nameserver` 用于 DNS 服务器域名引导，`Proxy nameserver` 用于代理节点域名解析。这里配置阿里 DoH `https://223.5.5.5/dns-query#DIRECT` / `https://223.6.6.6/dns-query#DIRECT` 属于允许的加密引导，不会自动判成网站 DNS 泄露；`#DIRECT` 说明连接不经过代理，HTTPS 加密仍保留。阿里会看到交给它的引导/节点域名查询，不能将此配置描述为所有 DNS 都只经过 Cloudflare。
+
+当前 NoLock 的校内网模式已实测为组合开关，至少联动 DNS 复写与 Use hosts；关闭校内网模式会同时关闭这两项。说明项不把校内网模式等同于 DNS 复写，也不从复写开关推断校内网模式的实时状态或故障。检测不会切换这些开关、刷新订阅、改写网卡 DNS，也不会退出或重启 NoLock。
+
+页面和脚本复用同一个检测引擎：
+
+```sh
+bash scripts/check-nolock.sh               # 保存配置、本机状态与 ChatGPT HTTP 连通性
+bash scripts/check-nolock.sh --local-only  # 跳过 ChatGPT HTTP 检查
+swift run guardian-diagnostics --nolock
+```
+
+脚本通过 SwiftPM 增量构建并运行诊断程序，路径包含空格时也可使用。退出码 `0` 表示没有失败或未知项（可能有提醒），`1` 表示存在失败，`2` 表示存在未知；参数冲突返回 `64`。`--local-only` 不能与 `--network` 或 `--coffee` 混用。
+
+NoLock 检测只读取 `com.noapp` 的 `flutter.config` 单个设置键并筛选所需字段，不导出整个偏好文件，不读取账号凭据、订阅正文或控制器。网络检查仅经 Guardian 确认的路径请求 ChatGPT trace，不附带登录 Cookie 或账号凭据。没有已确认路径时不悄悄回退直连。HTTP 结果只表示 Guardian 对 ChatGPT 的此次请求是否成功，不证明实际 DNS/DoH，也不代表 Safari、Claude 或所有应用的真实路径。原有 Coffee 与保护概览的检测范围不变。
 
 ## 项目结构
 
@@ -132,11 +157,11 @@ docs/                         需求、测试步骤与验证记录
 
 这是进程级急停，不是防火墙。检测到终止之间存在时间窗口；应用未运行、被强制退出或系统睡眠时无法保护。允许网络未知时继续运行也是明确的可用性取舍，不能据此宣称故障时绝不直连。
 
-「coffee检测」在应用启动时自动执行一次，也可手动重新检测；切换页面或关闭后重开窗口不会重复触发启动检测，也不会随两秒本机巡检重复查询第三方。HTTP 请求使用本应用确认的代理或隧道；网络路径或已观测出口 IP 变化后，旧结果会标记失效。该页会将查询的公网 IP 提交给 ip.net.coffee 获取情报；不传送 Claude 凭据，不调用网站的 /api/session 上报，不加载网站统计脚本。Net.Coffee 接口属于网页所用接口，可能变化或限流，失败显示为未知。
+「Coffee检测」在应用启动时自动执行一次，也可手动重新检测；切换页面或关闭后重开窗口不会重复触发启动检测，也不会随两秒本机巡检重复查询第三方。HTTP 请求使用本应用确认的代理或隧道；网络路径或已观测出口 IP 变化后，旧结果会标记失效。该页会将查询的公网 IP 提交给 ip.net.coffee 获取情报；不传送 Claude 凭据，不调用网站的 /api/session 上报，不加载网站统计脚本。Net.Coffee 接口属于网页所用接口，可能变化或限流，失败显示为未知。
 
 信任分直接读取网站的 trust_score，评分分档、地区列表、DNS/UDP、语言和时区判断适配自 [Net.Coffee 页面脚本](https://ip.net.coffee/claude/claude-page.js?v=20260916a)。不计算自己的信誉分，不用低分触发急停。网站规则中 DNS 空结果、缺少 UDP 候选或仅 IPv6 候选可能仍显示未检测到泄露，这不是完整的安全保证。WebRTC 与设备指纹来自应用内临时 WebKit 环境，不代表 Claude Code；UDP 不经过 HTTPS 代理。Canvas、WebGL 和语言/时区信息仅本地展示。
 
-coffee 出口历史单独保存于同一数据目录的 coffee-history.json，保留最近 6 条，同一 IP 在 24 小时内不重复记录，可在页面清除。命令行可用 swift run guardian-diagnostics --coffee 检查 HTTP 与 DNS 部分；默认隐藏公网 IP，浏览器部分在应用页面查看。
+Coffee 出口历史单独保存于同一数据目录的 coffee-history.json，保留最近 6 条，同一 IP 在 24 小时内不重复记录，可在页面清除。命令行可用 swift run guardian-diagnostics --coffee 检查 HTTP 与 DNS 部分；默认隐藏公网 IP，浏览器部分在应用页面查看。
 
 Cloudflare 的出口地区可能与服务商判断不同。一次探针只证明该次请求的路径；两个路由探测不证明所有 Claude 域名都正确分流。当前不完整验证 DNS、STUN/WebRTC、IPv6 旁路、所有代理规则，也不实现参考项目的账号切换、设备指纹调整、时区修改或 root 守护。固定 IP 检查同样不能替代完整网络隔离。
 

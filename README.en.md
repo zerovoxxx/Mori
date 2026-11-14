@@ -15,7 +15,8 @@ A native macOS desktop app that checks the proxy environment used by Claude with
 - Protected launching and monitoring for Claude Desktop and Claude Code.
 - Confirmed faults terminate selected processes and lock protection until manual recovery.
 - Network timeouts leave existing Claude processes running while blocking new managed launches.
-- The second sidebar tab, coffee检测, reuses Net.Coffee APIs and verdict rules for diagnostic display and alerts only. It does not affect managed launching or emergency stops.
+- The second sidebar tab, Coffee检测, reuses Net.Coffee APIs and verdict rules for diagnostic display and alerts only. It does not affect managed launching or emergency stops.
+- The third sidebar tab, NoLock检测, checks NoLock configuration and runtime state without changing them. Its profile requires both System proxy and TUN, independently of the existing protection policy.
 - Overview status text uses green for healthy results, red for confirmed faults, and orange for unavailable results. The existing status-icon colors are retained.
 - Isolated fault simulations, an explicitly confirmed real emergency-stop test, a read-only diagnostic tool, and local event history.
 
@@ -68,7 +69,7 @@ A lock remains until the user requests recovery and fresh checks pass. Changing 
 
 ## Client-independent network detection
 
-- Does not read client processes, installation paths, subscriptions, or configuration files. No external controller is required.
+- The client-independent protection checks do not read client processes, installation paths, subscriptions, or configuration files. No external controller is required. The separate NoLock diagnostic reads only the specific settings described below.
 - Prefers a static macOS HTTPS proxy, checks its TCP endpoint, and explicitly routes the exit probe through that same proxy. Proxy rejection does not fall back to a direct request.
 - With no system proxy, verifies that routes to both `1.1.1.1` and `8.8.8.8` use existing `utun`, `tun`, `ppp`, `ipsec`, or `wg` interfaces. An unrelated virtual interface alone does not pass.
 - PAC/autodiscovery, SOCKS-only, HTTP-only, conflicting per-interface settings, and ambiguous bypass rules remain unknown. The native macOS proxy API confirms routing for Claude and the exit probe. Unrelated domain or wildcard exceptions (such as `*zhihu.com` and `10.*`) do not block inspection. Protected-target bypasses and IP/CIDR exceptions remain conservatively blocked. Compatibility depends on network mode, not client branding.
@@ -103,11 +104,13 @@ swift test --disable-sandbox
 bash scripts/verify-discovery.sh
 swift run guardian-diagnostics --list-installations
 swift run guardian-diagnostics --network
+bash scripts/check-nolock.sh
+bash scripts/check-nolock.sh --local-only
 ```
 
 Tests cover country/IP policy, unknown network states, persistent locks, manual recovery, stale observations, process matching, and identity revalidation. The automated termination test only terminates a disposable `/bin/sleep` child that the test itself created.
 
-Diagnostics do not launch or terminate Claude and do not write protection state. Network requests are disabled by default; `--network` enables the Cloudflare lookup. Public IP output is hidden unless `--show-ip` is also provided.
+Diagnostics do not launch or terminate Claude and do not write protection state. With no network-diagnostic flags, they send no network requests. `--network` and `--coffee` enable their respective network diagnostics; `--nolock` includes a ChatGPT HTTP connectivity check unless `--local-only` is supplied. Public IP output from the existing network/Coffee diagnostics remains hidden unless `--show-ip` is also provided.
 
 The **Protection Tests (保护测试)** page offers:
 
@@ -115,6 +118,28 @@ The **Protection Tests (保护测试)** page offers:
 2. **Real emergency-stop test:** after protection is enabled, explicit confirmation terminates the selected real Claude processes and locks protection. Save your work first. Return to Overview to check and unlock afterward.
 
 Additional acceptance steps and verification results are in [docs/testing.md](docs/testing.md) and [docs/verification.md](docs/verification.md), currently in Chinese.
+
+## NoLock diagnostics
+
+The **NoLock检测** tab runs once at app startup and supports manual refresh and cancellation. Switching tabs or reopening the window does not repeat the startup run. Its requirement that **both System proxy and TUN remain enabled** applies to this diagnostic profile only. It does not change the existing client-independent launch policy or trigger emergency stops.
+
+Checks cover DNS settings on physical network services, NoLock's saved DNS override, `redir-host` and Cloudflare DoH main-resolver settings, system HTTPS proxy configuration, and actual local routes. DNS inspection reads saved settings rather than the configuration actually loaded by the core; it cannot prove the DNS resolver or DoH used by a query. Missing evidence remains unknown. An enabled application switch alone does not prove a working route.
+
+`Default nameserver` bootstraps DNS-server hostnames, while `Proxy nameserver` resolves proxy-node hostnames. The profile allows the AliDNS DoH bootstrap addresses `https://223.5.5.5/dns-query#DIRECT` and `https://223.6.6.6/dns-query#DIRECT`. They are not automatically treated as website DNS leaks. `#DIRECT` bypasses the proxy for that connection while retaining HTTPS encryption. AliDNS can see the bootstrap/node-hostname queries sent to it; this setup must not be described as routing every DNS query through Cloudflare.
+
+In the current NoLock version, manual testing confirmed that Campus Network Mode controls at least DNS override and Use hosts; disabling campus mode disables both. The information item does not equate campus mode with DNS override or infer its live state or a fault from that setting. The diagnostic does not switch these settings, refresh subscriptions, edit network DNS, or stop/restart NoLock.
+
+The GUI and script share one inspection engine:
+
+```sh
+bash scripts/check-nolock.sh               # Saved settings, local state and ChatGPT HTTP connectivity
+bash scripts/check-nolock.sh --local-only  # Skip the ChatGPT HTTP check
+swift run guardian-diagnostics --nolock
+```
+
+The script incrementally builds and runs the diagnostic with SwiftPM and handles project paths containing spaces. Exit codes are `0` for no failed/unknown checks (warnings may remain), `1` for failed checks, `2` for unknown checks, and `64` for conflicting arguments. `--local-only` cannot be combined with `--network` or `--coffee`.
+
+Only the `flutter.config` preference key in `com.noapp` is read and selected fields are inspected. The diagnostic does not export the entire preference domain or read account credentials, subscription contents, or a controller. Its only network check requests ChatGPT trace over Guardian's confirmed transport, without login cookies or account credentials. It does not silently fall back to direct traffic when the path is unknown. The HTTP result describes that Guardian request to ChatGPT; it does not prove actual DNS/DoH use or the paths taken by Safari, Claude, or every application. The existing Coffee and protection-overview checks are unchanged.
 
 ## Project structure
 
@@ -141,7 +166,7 @@ Coffee diagnostics run once at app startup and can be refreshed manually, indepe
 
 Trust scores are returned by the website. Labels, region restrictions, DNS/UDP rules and language/timezone comparisons follow its frontend rules; no custom risk score is computed. Empty DNS responses or missing/IPv6-only WebRTC candidates may produce a favorable website verdict without proving there is no leak. WebRTC and device information describe an ephemeral embedded WebKit environment, not Claude Code. HTTPS proxies do not proxy UDP. Device fingerprints are displayed locally.
 
-The six-entry coffee exit history is stored separately in coffee-history.json alongside the existing state files, with same-IP entries deduplicated within 24 hours. It can be cleared from the tab. The read-only diagnostic command also supports --coffee for HTTP/DNS checks; public IPs remain hidden unless --show-ip is supplied.
+The six-entry Coffee exit history is stored separately in coffee-history.json alongside the existing state files, with same-IP entries deduplicated within 24 hours. It can be cleared from the tab. The read-only diagnostic command also supports --coffee for HTTP/DNS checks; public IPs remain hidden unless --show-ip is supplied.
 
 Cloudflare's country classification may differ from the service provider's. A lookup validates only that request's path, and two route probes do not validate every Claude domain. This version does not comprehensively check DNS, STUN/WebRTC, IPv6 bypass, or all proxy routing rules. It does not implement account switching, fingerprint changes, timezone changes, or a root daemon. IP pinning is not a substitute for network isolation.
 

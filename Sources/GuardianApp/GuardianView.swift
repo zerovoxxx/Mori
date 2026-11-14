@@ -4,7 +4,8 @@ import GuardianCore
 
 private enum Page: String, CaseIterable {
     case overview = "保护概览"
-    case coffee = "coffee检测"
+    case coffee = "Coffee检测"
+    case nolock = "NoLock检测"
     case settings = "出口与规则"
     case tests = "保护测试"
     case activity = "事件记录"
@@ -13,6 +14,7 @@ private enum Page: String, CaseIterable {
         switch self {
         case .overview: return "square.grid.2x2"
         case .coffee: return "cup.and.saucer"
+        case .nolock: return "network"
         case .settings: return "slider.horizontal.3"
         case .tests: return "checkmark.shield"
         case .activity: return "clock.arrow.circlepath"
@@ -23,6 +25,7 @@ private enum Page: String, CaseIterable {
 struct GuardianView: View {
     @ObservedObject var model: GuardianModel
     @ObservedObject private var coffee: CoffeeModel
+    @ObservedObject private var nolock: NoLockModel
     @State private var page: Page = .overview
     @State private var draft: GuardianSettings
     @State private var confirmEnable = false
@@ -36,9 +39,10 @@ struct GuardianView: View {
         return NSApplication.shared.applicationIconImage
     }
 
-    init(model: GuardianModel, coffee: CoffeeModel) {
+    init(model: GuardianModel, coffee: CoffeeModel, nolock: NoLockModel) {
         self.model = model
         self.coffee = coffee
+        self.nolock = nolock
         _draft = State(initialValue: model.state.settings)
     }
 
@@ -109,6 +113,13 @@ struct GuardianView: View {
                         Button { coffee.start() } label: {
                             Label(coffee.report == nil ? "开始检测" : "重新检测", systemImage: "arrow.clockwise")
                         }.disabled(coffee.checking)
+                    } else if page == .nolock {
+                        if nolock.checking {
+                            Button("取消检测") { nolock.cancel() }
+                        }
+                        Button { nolock.start() } label: {
+                            Label(nolock.report == nil ? "开始检测" : "重新检测", systemImage: "arrow.clockwise")
+                        }.disabled(nolock.checking)
                     }
                 }.padding(28)
                 Divider()
@@ -122,6 +133,7 @@ struct GuardianView: View {
                         switch page {
                         case .overview: overview
                         case .coffee: CoffeeView(model: coffee)
+                        case .nolock: NoLockView(model: nolock)
                         case .settings: settings
                         case .tests: tests
                         case .activity: activity
@@ -138,9 +150,15 @@ struct GuardianView: View {
             }.background(Color(nsColor: .windowBackgroundColor))
         }
         .tint(accent)
-        .onChange(of: model.transport) { coffee.transportChanged($0) }
+        .onChange(of: model.transport) {
+            coffee.transportChanged($0)
+            nolock.transportChanged($0)
+        }
         .onChange(of: model.lastChecked) { _ in
-            if let ip = model.currentObservation?.ip { coffee.guardianIPChanged(ip) }
+            if let ip = model.currentObservation?.ip {
+                coffee.guardianIPChanged(ip)
+                nolock.guardianIPChanged(ip)
+            }
         }
         .alert("启用保护与自动急停？", isPresented: $confirmEnable) {
             Button("取消", role: .cancel) {}
@@ -167,6 +185,7 @@ struct GuardianView: View {
         switch page {
         case .overview: return "为 Claude 的每次启动与持续运行检查代理环境。"
         case .coffee: return "复用 Net.Coffee 检测结果，仅展示与提醒，不参与自动急停。"
+        case .nolock: return "检查 NoLock 的代理、TUN 与 DNS，保持网络配置不变。"
         case .settings: return "参考地区检查规则，可额外固定一个出口 IP。"
         case .tests: return "先安全演练，再按需验证真实急停。"
         case .activity: return "查看检测变化、锁定原因与恢复操作。"
@@ -183,17 +202,14 @@ struct GuardianView: View {
                     Text("Guardian").font(.system(size: 21, weight: .semibold))
                 }
             }.padding(.top, 12)
-            VStack(spacing: 7) {
+            VStack(alignment: .leading, spacing: 7) {
                 ForEach(Page.allCases, id: \.self) { item in
                     Button { page = item } label: {
-                        Label(item.rawValue, systemImage: item.icon)
-                            .font(.system(size: 13, weight: page == item ? .semibold : .regular))
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-                            .foregroundStyle(page == item ? accent : Color.primary)
-                            .background(page == item ? accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+                        SidebarNavigationLabel(title: item.rawValue, systemImage: item.icon,
+                                               isSelected: page == item, accent: accent)
                     }.buttonStyle(.plain)
                 }
-            }
+            }.frame(maxWidth: .infinity, alignment: .leading)
             Spacer()
             VStack(alignment: .leading, spacing: 8) {
                 Label("系统网络检测", systemImage: "network").font(.system(size: 12, weight: .medium))
