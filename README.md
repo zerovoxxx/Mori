@@ -70,6 +70,7 @@ open "dist/Account Guardian.app"
 - PAC / 自动代理、仅 SOCKS、仅 HTTP、冲突的按网卡设置，以及无法确认的绕过规则显示「未知」。对 Claude 和出口探针使用 macOS 原生代理 API 确认选路；不涉及这些目标的域名或通配例外（如 `*zhihu.com`、`10.*`）不会阻止检测。涉及受保护目标的绕过规则仍被阻止；IP / CIDR 网段例外仍采用保守阻止策略。不能仅凭客户端品牌推断支持；请使用可确认的系统 HTTPS 代理或隧道配置。
 - 路由暂缺、网卡切换或代理连接超时只等待重试，不因检测不到信息急停；明确非隧道路由或端口拒绝连接才触发本机异常。
 - 通过所选路径访问 `https://www.cloudflare.com/cdn-cgi/trace`，读取 `ip` 和 `loc`。路径变化会废弃旧出口结果，重新检测。
+- HTTP 检测使用 macOS 自带的 `/usr/bin/curl`，每次请求使用新连接，具有超时、取消和响应大小限制；忽略用户 curl 配置，不读取 Cookie 或登录凭据。代理拒绝请求后不回退直连。
 - 系统代理模式下，请通过本应用启动 Claude Code：启动器会设置代理环境变量并清除旧的代理和绕过变量。外部终端启动的 CLI 可能忽略系统代理，无法保证与探针路径一致。桌面应用仍依赖自身遵循系统代理；自定义应用代理或分流规则需自行验证。
 
 ## 保护对象与启动
@@ -97,6 +98,7 @@ Claude Desktop 通过系统应用启动接口打开。Claude Code 在 Terminal �
 ```sh
 swift test --disable-sandbox
 bash scripts/verify-discovery.sh
+bash scripts/verify-resources.sh 1000
 swift run guardian-diagnostics --list-installations
 swift run guardian-diagnostics --network
 bash scripts/check-nolock.sh

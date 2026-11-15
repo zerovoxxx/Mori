@@ -77,6 +77,8 @@ A lock remains until the user requests recovery and fresh checks pass. Changing 
 - Reads `ip` and `loc` from `https://www.cloudflare.com/cdn-cgi/trace` over the selected transport. Path changes invalidate previous exit observations.
 - In system proxy mode, launch Claude Code through this app: the launcher sets proxy environment variables and clears stale proxy/bypass variables. Externally launched CLIs may ignore system settings. Desktop applications must themselves follow the system proxy; custom application proxies and routing rules need separate validation.
 
+HTTP probes use macOS's built-in `/usr/bin/curl` with a fresh connection for every request, bounded output, timeouts, and cancellation. They ignore user curl configuration files, send no cookies or account credentials, and never fall back to a direct connection after proxy rejection.
+
 ## Protected applications and launching
 
 Process identity prefers the executable path returned by `proc_pidpath`, falling back to the kernel-provided executable path in `KERN_PROCARGS2` when necessary. Mutable `argv[0]` and `ps` display names never authorize termination. Matching is limited to dynamically discovered Claude Desktop applications and Claude Code installations for the current user. Unrelated Node/Bun processes are not candidates based on their names alone; npm launches must match the actual Claude Code script. Exited or zombie candidates do not block inspection.
@@ -102,6 +104,7 @@ Use `swift run guardian-diagnostics --list-processes` to inspect matched PIDs an
 ```sh
 swift test --disable-sandbox
 bash scripts/verify-discovery.sh
+bash scripts/verify-resources.sh 1000
 swift run guardian-diagnostics --list-installations
 swift run guardian-diagnostics --network
 bash scripts/check-nolock.sh
