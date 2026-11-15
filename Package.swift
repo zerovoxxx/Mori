@@ -12,6 +12,7 @@ let package = Package(
         .target(name: "GuardianCore"),
         .executableTarget(name: "GuardianApp", dependencies: ["GuardianCore"]),
         .executableTarget(name: "GuardianDiagnostics", dependencies: ["GuardianCore"]),
-        .testTarget(name: "GuardianCoreTests", dependencies: ["GuardianCore"])
+        .testTarget(name: "GuardianCoreTests", dependencies: ["GuardianCore"]),
+        .testTarget(name: "GuardianAppTests", dependencies: ["GuardianApp", "GuardianCore"])
     ]
 )

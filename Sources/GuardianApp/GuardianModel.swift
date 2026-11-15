@@ -35,9 +35,11 @@ final class GuardianModel: ObservableObject {
     private var localChecked = Date.distantPast
     private var processChecked = Date.distantPast
     private var wakeObserver: NSObjectProtocol?
+    private var wakeNotificationCenter: NotificationCenter?
     private var lastConfirmedTransport: NetworkTransport?
 
-    init(store: StateStore = StateStore(), startMonitoring: Bool = true) {
+    init(store: StateStore = StateStore(), startMonitoring: Bool = true,
+         notificationCenter: NotificationCenter? = nil) {
         self.store = store
         do {
             state = try store.load()
@@ -56,19 +58,21 @@ final class GuardianModel: ObservableObject {
         guard startMonitoring else { return }
         localTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                await self.refreshLocal()
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard self != nil else { return }
+                await self?.refreshLocal()
+                do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
             }
         }
         networkTask = Task { [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                if Date().timeIntervalSince(self.lastNetworkUpdate) >= 10 { await self.refreshExit() }
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let lastUpdate = self?.lastNetworkUpdate else { return }
+                if Date().timeIntervalSince(lastUpdate) >= 10 { await self?.refreshExit() }
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
             }
         }
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        let notifications = notificationCenter ?? NSWorkspace.shared.notificationCenter
+        wakeNotificationCenter = notifications
+        wakeObserver = notifications.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
@@ -83,6 +87,12 @@ final class GuardianModel: ObservableObject {
                 self.record("系统唤醒：旧检测结果已失效，等待重新检查。")
             }
         }
+    }
+
+    deinit {
+        localTask?.cancel()
+        networkTask?.cancel()
+        if let wakeObserver { wakeNotificationCenter?.removeObserver(wakeObserver) }
     }
 
     var networkStatus: LocalHealth {

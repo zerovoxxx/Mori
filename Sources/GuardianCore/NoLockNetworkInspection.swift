@@ -6,15 +6,6 @@ struct NoLockHTTPResponse {
     let url: URL
 }
 
-private final class NoLockProbeSessionDelegate: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        completionHandler(nil)
-    }
-}
-
 /// A ChatGPT application-path probe, independent of saved DNS settings and protection decisions.
 public struct NoLockNetworkInspector {
     private let request: @Sendable (URL) async throws -> NoLockHTTPResponse
@@ -25,21 +16,10 @@ public struct NoLockNetworkInspector {
 
     public static func inspect(transport: NetworkTransport?) async -> [NoLockCheck] {
         guard !Task.isCancelled, let transport else { return unavailableChecks() }
-        let configuration = ExitInspector.configuration(transport: transport)
-        configuration.timeoutIntervalForRequest = 5
-        configuration.timeoutIntervalForResource = 7
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        let session = URLSession(configuration: configuration, delegate: NoLockProbeSessionDelegate(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
         let inspector = NoLockNetworkInspector { url in
-            var request = URLRequest(url: url)
-            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-            let (data, response) = try await session.data(for: request)
-            guard let response = response as? HTTPURLResponse, let responseURL = response.url else {
-                throw URLError(.badServerResponse)
-            }
-            return NoLockHTTPResponse(data: data, status: response.statusCode, url: responseURL)
+            let response = try await ProbeHTTP.request(url, transport: transport, timeout: 7,
+                maximumBytes: 16_384, followsRedirects: false, noCache: true)
+            return NoLockHTTPResponse(data: response.data, status: response.status, url: response.url)
         }
         return await inspector.inspect()
     }

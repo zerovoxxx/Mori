@@ -142,17 +142,10 @@ public struct CoffeeInspector {
 
     public static func inspect(transport: NetworkTransport,
                                progress: @escaping @Sendable (String) async -> Void = { _ in }) async -> CoffeeReport {
-        let session = URLSession(configuration: configuration(transport: transport))
-        defer { session.invalidateAndCancel() }
         let inspector = CoffeeInspector { url, timeout in
-            var request = URLRequest(url: url)
-            request.timeoutInterval = timeout
-            if url.path == "/cdn-cgi/trace" { request.cachePolicy = .reloadIgnoringLocalCacheData }
-            let (data, response) = try await session.data(for: request)
-            guard let response = response as? HTTPURLResponse, data.count <= 1_048_576 else {
-                throw CoffeeError.invalidResponse
-            }
-            return CoffeeHTTPResponse(data: data, status: response.statusCode)
+            let response = try await ProbeHTTP.request(url, transport: transport, timeout: timeout,
+                                                       maximumBytes: 1_048_576, noCache: url.path == "/cdn-cgi/trace")
+            return CoffeeHTTPResponse(data: response.data, status: response.status)
         }
         return await inspector.inspect(transport: transport, progress: progress)
     }

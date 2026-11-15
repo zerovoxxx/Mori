@@ -3,28 +3,17 @@ import Darwin
 
 public struct CommandResult {
     public let status: Int32
-    public let output: String
-}
+    let outputData: Data
+    public var output: String { String(decoding: outputData, as: UTF8.self) }
 
-public enum Command {
-    public static func run(_ executable: String, _ arguments: [String]) -> CommandResult {
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            let watchdog = DispatchWorkItem { if process.isRunning { process.terminate() } }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 3, execute: watchdog)
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            watchdog.cancel()
-            return CommandResult(status: process.terminationStatus, output: String(decoding: data, as: UTF8.self))
-        } catch {
-            return CommandResult(status: -1, output: "")
-        }
+    init(status: Int32, output: String) {
+        self.status = status
+        self.outputData = Data(output.utf8)
+    }
+
+    init(status: Int32, outputData: Data) {
+        self.status = status
+        self.outputData = outputData
     }
 }
 
@@ -291,22 +280,19 @@ public enum ExitInspector {
         config.timeoutIntervalForResource = 10
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
         config.urlCache = nil
         config.connectionProxyDictionary = transport.proxyDictionary
         return config
     }
 
     public static func inspect(transport: NetworkTransport) async -> ExitHealth {
-        let config = configuration(transport: transport)
-        let session = URLSession(configuration: config)
-        defer { session.invalidateAndCancel() }
-        var request = URLRequest(url: URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!)
-        request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         do {
-            let (data, response) = try await session.data(for: request)
-            guard let response = response as? HTTPURLResponse, response.statusCode == 200,
-                  response.url?.host == "www.cloudflare.com", data.count < 16_384,
-                  let text = String(data: data, encoding: .utf8), let result = ExitObservation.parse(text) else {
+            let response = try await ProbeHTTP.request(URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!,
+                transport: transport, timeout: 10, maximumBytes: 16_383, noCache: true)
+            guard response.status == 200, response.url.host == "www.cloudflare.com",
+                  let text = String(data: response.data, encoding: .utf8), let result = ExitObservation.parse(text) else {
                 return .unknown("出口服务未返回有效 IP 和地区；继续检测，不急停。")
             }
             return .known(result)
