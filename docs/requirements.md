@@ -55,5 +55,5 @@
 - 检查物理网卡 DNS、Cloudflare DoH 主上游、DNS 复写与 `redir-host`。阿里 DoH 的默认/代理节点引导与普通网站主 DNS 分开展示，不因存在国内加密引导地址就判定 DNS 泄露。
 - DNS 检查只读取保存设置，不代表核心实际加载的配置，不能证明实际查询的 DNS 上游或 DoH。NoLock 页的网络检查仅验证 ChatGPT HTTP 连通性，不执行本机核心 DNS 或 Cloudflare 专项探测。
 - 说明当前 NoLock 已实测的组合联动：校内网模式至少控制 DNS 复写与 Use hosts，关闭会同时关闭两者。不将校内网模式等同于 DNS 复写，不从复写开关推断校内网模式实时状态或错误，不自动切换任何开关。
-- GUI、`guardian-diagnostics --nolock` 和 `scripts/check-nolock.sh` 复用同源引擎。`--local-only` 跳过 ChatGPT HTTP 检查；默认的 ChatGPT 请求只走确认路径，不回退直连，不附带账号凭据。原有 Coffee 与保护概览的检测范围不变。
+- GUI、`mori-diagnostics --nolock` 和 `scripts/check-nolock.sh` 复用同源引擎。`--local-only` 跳过 ChatGPT HTTP 检查；默认的 ChatGPT 请求只走确认路径，不回退直连，不附带账号凭据。原有 Coffee 与保护概览的检测范围不变。
 - 不修改系统代理或 DNS、不重启 NoLock、不刷新订阅、不启动或终止受保护进程。

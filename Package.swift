@@ -2,17 +2,20 @@
 import PackageDescription
 
 let package = Package(
-    name: "AccountGuardian",
+    name: "Mori",
     platforms: [.macOS(.v13)],
     products: [
-        .executable(name: "AccountGuardian", targets: ["GuardianApp"]),
-        .executable(name: "guardian-diagnostics", targets: ["GuardianDiagnostics"])
+        .executable(name: "Mori", targets: ["MoriApp"]),
+        .executable(name: "mori-diagnostics", targets: ["MoriDiagnostics"]),
+        // Development-only compatibility products; they are not shipped in Mori.app.
+        .executable(name: "AccountGuardian", targets: ["MoriApp"]),
+        .executable(name: "guardian-diagnostics", targets: ["MoriDiagnostics"])
     ],
     targets: [
-        .target(name: "GuardianCore"),
-        .executableTarget(name: "GuardianApp", dependencies: ["GuardianCore"]),
-        .executableTarget(name: "GuardianDiagnostics", dependencies: ["GuardianCore"]),
-        .testTarget(name: "GuardianCoreTests", dependencies: ["GuardianCore"]),
-        .testTarget(name: "GuardianAppTests", dependencies: ["GuardianApp", "GuardianCore"])
+        .target(name: "MoriCore"),
+        .executableTarget(name: "MoriApp", dependencies: ["MoriCore"]),
+        .executableTarget(name: "MoriDiagnostics", dependencies: ["MoriCore"]),
+        .testTarget(name: "MoriCoreTests", dependencies: ["MoriCore"]),
+        .testTarget(name: "MoriAppTests", dependencies: ["MoriApp", "MoriCore"])
     ]
 )

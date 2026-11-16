@@ -1,8 +1,8 @@
-# Account Guardian
+# Mori
 
 [简体中文](README.md) · [English](README.en.md)
 
-<img src="assets/icon.png" width="128" alt="Account Guardian friendly padlock icon">
+<img src="assets/icon.png" width="128" alt="Mori friendly padlock icon">
 
 A native macOS desktop app that checks the proxy environment used by Claude without depending on a particular proxy client. It provides launch checks, continuous monitoring, process termination on confirmed faults, persistent lockout, and manual recovery.
 
@@ -24,20 +24,32 @@ The current interface is in Simplified Chinese. This English README documents th
 
 ## Build and run
 
-Requires macOS 13 or later, Swift 5.9 or later, and a network tool providing a system tunnel or a static macOS HTTPS proxy. There are no third-party package dependencies. From the project root:
+Requires macOS 13 or later, Swift 5.9 or later, Python 3, and a network tool providing a system tunnel or a static macOS HTTPS proxy. There are no third-party package dependencies. From the project root:
 
 ```sh
 bash scripts/build-app.sh
-open "dist/Account Guardian.app"
+open "dist/Mori.app"
 ```
 
-For development, use `swift run AccountGuardian`. The packaged app is ad-hoc signed locally and is not notarized. The packaging script defaults to Apple Silicon (arm64) only. Use `bash scripts/build-app.sh x86_64` for Intel or `bash scripts/build-app.sh universal` for a universal application.
+For development, use `swift run Mori`. The packaged app enables Hardened Runtime, is ad-hoc signed locally, and is not notarized. The packaging script defaults to Apple Silicon (arm64) only. Use `bash scripts/build-app.sh x86_64` for Intel or `bash scripts/build-app.sh universal` for a universal application.
 
 The app starts in **observation mode**: it checks the environment without terminating Claude. In **Exit & Rules (出口与规则)**, confirm the target country code and optional pinned IP, save your settings, then enable protection from **Overview (保护概览)**.
 
 **Check Now (立即检查)** appears only on Overview and refreshes the real environment. The four simulations on the test page do not change live protection state.
 
 Closing the window leaves the menu bar app running. Quitting stops monitoring and process enforcement. Reopening returns to observation mode while retaining any existing lockout. This version does not install a system daemon or enable launch at login.
+
+## Naming and release protection
+
+The app, executable and release artifacts use **Mori**, with bundle ID `dev.local.mori`; the diagnostic command is `mori-diagnostics`. Existing inspection, matching, launch checks, polling intervals and emergency-stop policy retain their behavior.
+
+`scripts/build-app.sh` creates a separate source copy inside `.build/`, rewrites selected locally declared type names, and stores selected purpose-revealing string fragments in reversibly encoded form. Development sources stay readable. Property names, `CodingKeys`, enum raw values and multiline literal bodies remain intact; interpolation expressions and restored string values are preserved. The build strips debug/local symbols, maps build paths, preserves required runtime metadata, enables Hardened Runtime, signs the result, and checks the shipped identity and selected static markers. The mapping stays in `.build/release-metadata/` and is not shipped.
+
+Curl receives the same options through a bounded stdin pipe instead of exposing URLs, proxy endpoints and the User-Agent in its argument list. HTTP behavior and the on-wire User-Agent remain compatible. This is lightweight obfuscation, not an encrypted executable loader: memory, visible UI, readable logs, remaining metadata and source code can still reveal purpose. Ordinary `swift run` / `swift build` are development workflows; use the packaging script for protected releases.
+
+Quit the previous app before upgrading. On the first write, Mori moves the complete legacy `~/Library/Application Support/AgentAccountGuardian/` directory to `~/Library/Application Support/Mori/` if the new directory does not exist, preserving settings, locks, events and Coffee history. Read-only diagnostics can read legacy data without migrating it. Existing Mori state wins and is not overwritten; an incomplete destination with legacy state remaining blocks migration and writes. Existing generated launch scripts are retained; launching from Mori creates `Mori Session.command`.
+
+The managed CLI flag is now `--session-cli`; `--guarded-cli` remains accepted. `swift run AccountGuardian` and `swift run guardian-diagnostics` remain development-only compatibility products, outside the distributed app. Update paths that refer to the old app.
 
 ## Installer packages
 
@@ -87,28 +99,30 @@ Unresolved Claude candidates are reported separately and block new managed launc
 
 Claude Desktop and Claude Code can be selected independently. Desktop discovery uses the product bundle ID, system application registration, and outer app metadata from running executables; directory and app name are not fixed. Monitoring and launching share the discovery result. CLI discovery checks the current PATH, common native/Homebrew/npm locations, and nvm/asdf/mise/fnm/Volta layouts, keeping multiple native versions observable. npm scripts are identified through the product package name and `bin.claude` declaration rather than a fixed `cli.js` filename; common Node options and scripts relative to the process working directory are supported.
 
-For shell aliases, unresolved shims or other layouts, enter a trusted `.app` or CLI command path in **Exit & Rules → Installation Location**; absolute paths and `~/` are accepted, while empty fields use automatic discovery. Product IDs, package names, and bounded installer layouts remain matching conventions, not signature authentication. Shell shims are not themselves termination targets. macOS access restrictions and unknown runtime options can still cause misses; use `guardian-diagnostics --list-installations --list-processes` to verify coverage.
+For shell aliases, unresolved shims or other layouts, enter a trusted `.app` or CLI command path in **Exit & Rules → Installation Location**; absolute paths and `~/` are accepted, while empty fields use automatic discovery. Product IDs, package names, and bounded installer layouts remain matching conventions, not signature authentication. Shell shims are not themselves termination targets. macOS access restrictions and unknown runtime options can still cause misses; use `mori-diagnostics --list-installations --list-processes` to verify coverage.
 
 Desktop launches use the system application API. Claude Code launches in Terminal and checks the guardian heartbeat, lock, settings, local proxy, and exit again immediately before execution. Terminal determines the initial working directory. For a particular project, change directories in Terminal and run:
 
 ```sh
-"/your/path/Account Guardian.app/Contents/MacOS/AccountGuardian" --guarded-cli
+"/your/path/Mori.app/Contents/MacOS/Mori" --session-cli
 ```
 
 While protection is enabled and locked, matching processes launched elsewhere are also terminated after detection. Direct launches bypass the pre-launch gate and the original CLI remains available. Emergency termination sends TERM first, then KILL to remaining processes whose identity still matches. Work in progress may be interrupted.
 
 ## Testing
 
-Use `swift run guardian-diagnostics --list-processes` to inspect matched PIDs and local executable paths. It does not terminate processes or print session arguments.
+Use `swift run mori-diagnostics --list-processes` to inspect matched PIDs and local executable paths. It does not terminate processes or print session arguments.
 
 ```sh
 swift test --disable-sandbox
 bash scripts/verify-discovery.sh
+bash scripts/verify-protection.sh
 bash scripts/verify-resources.sh 1000
-swift run guardian-diagnostics --list-installations
-swift run guardian-diagnostics --network
+swift run mori-diagnostics --list-installations
+swift run mori-diagnostics --network
 bash scripts/check-nolock.sh
 bash scripts/check-nolock.sh --local-only
+python3 scripts/verify-release.py "dist/Mori.app"
 ```
 
 Tests cover country/IP policy, unknown network states, persistent locks, manual recovery, stale observations, process matching, and identity revalidation. The automated termination test only terminates a disposable `/bin/sleep` child that the test itself created.
@@ -137,20 +151,20 @@ The GUI and script share one inspection engine:
 ```sh
 bash scripts/check-nolock.sh               # Saved settings, local state and ChatGPT HTTP connectivity
 bash scripts/check-nolock.sh --local-only  # Skip the ChatGPT HTTP check
-swift run guardian-diagnostics --nolock
+swift run mori-diagnostics --nolock
 ```
 
 The script incrementally builds and runs the diagnostic with SwiftPM and handles project paths containing spaces. Exit codes are `0` for no failed/unknown checks (warnings may remain), `1` for failed checks, `2` for unknown checks, and `64` for conflicting arguments. `--local-only` cannot be combined with `--network` or `--coffee`.
 
-Only the `flutter.config` preference key in `com.noapp` is read and selected fields are inspected. The diagnostic does not export the entire preference domain or read account credentials, subscription contents, or a controller. Its only network check requests ChatGPT trace over Guardian's confirmed transport, without login cookies or account credentials. It does not silently fall back to direct traffic when the path is unknown. The HTTP result describes that Guardian request to ChatGPT; it does not prove actual DNS/DoH use or the paths taken by Safari, Claude, or every application. The existing Coffee and protection-overview checks are unchanged.
+Only the `flutter.config` preference key in `com.noapp` is read and selected fields are inspected. The diagnostic does not export the entire preference domain or read account credentials, subscription contents, or a controller. Its only network check requests ChatGPT trace over Mori's confirmed transport, without login cookies or account credentials. It does not silently fall back to direct traffic when the path is unknown. The HTTP result describes that Mori request to ChatGPT; it does not prove actual DNS/DoH use or the paths taken by Safari, Claude, or every application. The existing Coffee and protection-overview checks are unchanged.
 
 ## Project structure
 
 ```text
-Sources/GuardianCore/          Inspection, process matching, policy, persistence
-Sources/GuardianApp/           SwiftUI interface, monitoring, protected launches
-Sources/GuardianDiagnostics/   Read-only diagnostic CLI
-Tests/GuardianCoreTests/       Policy and process termination tests
+Sources/MoriCore/          Inspection, process matching, policy, persistence
+Sources/MoriApp/           SwiftUI interface, monitoring, protected launches
+Sources/MoriDiagnostics/   Read-only diagnostic CLI
+Tests/MoriCoreTests/       Policy and process termination tests
 scripts/                      App packaging and icon rendering
 packaging/                    macOS bundle metadata
 assets/                       README icon
@@ -161,7 +175,7 @@ The source repository excludes `.build/`, `dist/`, personal protection settings,
 
 ## Data and limitations
 
-Settings and lock state are stored in `~/Library/Application Support/AgentAccountGuardian/state.json`. Events are stored in `events.json` in the same directory, with up to 200 entries. The directory uses mode 0700 and files use 0600. Settings contain the expected IP and last observed IP; events do not record account credentials, subscription URLs, or complete process arguments. The app does not read Claude passwords, cookies, or Keychain items.
+Settings and lock state are stored in `~/Library/Application Support/Mori/state.json`. Events are stored in `events.json` in the same directory, with up to 200 entries. The directory uses mode 0700 and files use 0600. Settings contain the expected IP and last observed IP; events do not record account credentials, subscription URLs, or complete process arguments. The app does not read Claude passwords, cookies, or Keychain items.
 
 This is process-level protection, not a firewall. Packets may be sent between a fault and process termination. Protection is unavailable when the app is not running, is forcibly stopped, or the system is asleep. Continuing to run during an unknown network state is an intentional availability trade-off, not a guarantee against direct connections.
 

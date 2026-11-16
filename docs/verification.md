@@ -1,5 +1,18 @@
 # 验证记录
 
+## Mori 0.6.0 改名、发布保护与迁移（2026-11-16）
+
+- 应用、SwiftPM 模块、源码目录、可执行文件、诊断命令、Bundle ID 和发布包统一使用 Mori。保留旧 SwiftPM 产品与 `--guarded-cli` 的开发兼容入口；发布应用只包含 Mori 可执行文件，新生成的终端脚本使用 `--session-cli`。
+- 发布构建使用独立源码副本，选择性混淆本项目类型名及用途字符串；持久化属性名、CodingKeys、枚举原始值、多行脚本和实际字符串值保持兼容。最终副本（含回归测试源码）转换 69 个类型名、334 处字符串，共 290 个不同片段。裁剪调试／局部符号并启用 Hardened Runtime，再进行签名和静态标记检查；不移除所需 Swift 元数据，不使用运行时解密加载器。
+- HTTP 探针改用有界、可取消且不落盘的 stdin 管道传递 curl 配置。回环服务器验证原 URL、User-Agent、Cache-Control 和无 Cookie 行为；挂起请求时读取真实 curl 子进程的内核参数，确认只包含 `--disable --config -`。补充二进制 stdin、双向大流量、提前关闭 stdin、截止时间和管道描述符回收测试。
+- 旧数据目录整体迁移，保留状态、锁定、心跳、事件、Coffee 历史及额外文件的原始字节；只读加载不写入。已有 Mori 状态不被覆盖，迁移冲突或损坏会报错。应用启动测试确认迁移后仍回到观察模式，保留原锁定和设置。测试全部使用临时目录，未迁移真实用户数据。
+- 普通开发源码与混淆后的 Release 源码各通过 **104 项 XCTest**。额外的实际 Swift 编译／运行对照夹具验证 Unicode、转义、嵌套插值、原始字符串、枚举原始值、多行脚本与 Codable 输出一致。30 项安装发现回归检查通过；新旧诊断命令的 `--help` 输出一致。
+- `bash scripts/verify-resources.sh 100` 通过：四批压力场景预热后端口、文件描述符和内存保持平台期，包括新增 stdin 管道参与的 HTTP 成功、失败、取消与 NoLock 重试。最终静置时约 18.83 MiB RSS、49 个 Mach 端口、4 个描述符；原始结果位于本机 `.build/resource-stress.63LWN2/`。
+- `bash scripts/build-installer.sh universal` 成功生成 `dist/Mori.app`、`Mori-0.6.0-universal.dmg`、`Mori-0.6.0-universal.pkg` 及 SHA-256 文件。两个架构均验证为 macOS 13.0 起，严格签名与选定敏感标记检查通过，DMG／PKG 校验和复核通过。应用为 ad-hoc 签名，安装包未签名且未公证。修复了原脚本在当前 lipo 下同时校验多个架构时失败的问题，改为逐架构验证。
+- 本地 origin 已指向 `https://github.com/zerovoxxx/Mori.git`，移除 upstream。GitHub 的改名、解除 fork 和私有化由用户完成，本轮没有远端写入、提交或推送。没有安装或启动应用、操作真实 Claude，GUI、Terminal 交互和真实用户目录升级仍需手动验收。
+
+混淆只降低常规静态检查的便利性。可读源码、界面、日志、剩余运行时元数据和内存仍可能说明用途，静态检查通过不能解释为无法被识别。
+
 ## 资源泄漏修复与压力验证（2026-11-15）
 
 - 命令执行器改用 `posix_spawn`、独立进程组和有截止时间的 `poll/read`，超时或取消时先 TERM，再在至多 100 ms 宽限后 KILL 并回收直接子进程，同时关闭所有管道。普通命令默认三秒和 4 MiB 输出上限；HTTP 使用各自的时间及响应上限。移除持有已退出进程三秒的延迟 watchdog。
