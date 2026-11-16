@@ -1,9 +1,10 @@
-Account Guardian
+Mori
 
 安装
-将 Account Guardian.app 拖入 Applications（应用程序）文件夹。
+将 Mori.app 拖入 Applications（应用程序）文件夹。
 也可使用同版本的 .pkg 安装包，按安装器提示安装。
-更新前请先退出已运行的 Account Guardian。
+更新前请先退出已运行的 Mori。
+从旧版升级时也请先退出旧应用；Mori 会迁移旧数据目录，保留配置与锁定。
 
 版本选择
 arm64：Apple Silicon Mac。
@@ -21,10 +22,12 @@ NoLock 检测不会修改网络、重启 NoLock 或参与急停；可手动重�
 
 签名说明
 此本机构建使用 ad-hoc 应用签名，未使用 Developer ID 签名，也未进行 Apple 公证。
+已启用轻量发布混淆、符号裁剪及 Hardened Runtime，不保证用途无法被分析。
 
 Installation
-Drag Account Guardian.app into Applications, or use the matching .pkg installer.
+Drag Mori.app into Applications, or use the matching .pkg installer.
 Quit a running copy before updating. Requires macOS 13 or later.
+Also quit the previous version before upgrading; Mori migrates its settings and lock state.
 arm64 is for Apple Silicon; x86_64 is for Intel; universal supports both.
 
 Coffee diagnostics run once at app startup and can be refreshed manually.
@@ -34,3 +37,4 @@ System proxy and TUN. It does not edit network settings, restart NoLock,
 or trigger emergency stops.
 Protection starts in observation mode and must be enabled explicitly.
 This local build is ad-hoc signed, without Developer ID signing or Apple notarization.
+Release obfuscation, symbol stripping and Hardened Runtime do not guarantee concealment.

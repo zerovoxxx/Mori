@@ -17,24 +17,24 @@ case "$ARCHITECTURE" in
 esac
 
 bash "$PROJECT_DIR/scripts/build-app.sh" "$ARCHITECTURE"
-APP_DIR="$PROJECT_DIR/dist/Account Guardian.app"
+APP_DIR="$PROJECT_DIR/dist/Mori.app"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_DIR/Contents/Info.plist")"
-ARTIFACT_NAME="Account-Guardian-$VERSION-$ARCHITECTURE"
-STAGING_DIR="$(mktemp -d "$PROJECT_DIR/dist/.guardian-installer.XXXXXX")"
+ARTIFACT_NAME="Mori-$VERSION-$ARCHITECTURE"
+STAGING_DIR="$(mktemp -d "$PROJECT_DIR/dist/.mori-installer.XXXXXX")"
 trap 'rm -rf "$STAGING_DIR"' EXIT
 
 DMG_ROOT="$STAGING_DIR/volume"
 PAYLOAD_ROOT="$STAGING_DIR/payload"
 mkdir -p "$DMG_ROOT" "$PAYLOAD_ROOT"
-ditto "$APP_DIR" "$DMG_ROOT/Account Guardian.app"
+ditto "$APP_DIR" "$DMG_ROOT/Mori.app"
 ln -s /Applications "$DMG_ROOT/Applications"
 cp "$PROJECT_DIR/packaging/Install.txt" "$DMG_ROOT/安装说明 Installation.txt"
-cp "$APP_DIR/Contents/Resources/GuardianSafe.icns" "$DMG_ROOT/.VolumeIcon.icns"
+cp "$APP_DIR/Contents/Resources/MoriSafe.icns" "$DMG_ROOT/.VolumeIcon.icns"
 
-hdiutil create -volname "Account Guardian $VERSION" -srcfolder "$DMG_ROOT" \
+hdiutil create -volname "Mori $VERSION" -srcfolder "$DMG_ROOT" \
     -format UDZO -imagekey zlib-level=9 -fs HFS+ "$STAGING_DIR/$ARTIFACT_NAME.dmg"
 
-ditto "$APP_DIR" "$PAYLOAD_ROOT/Account Guardian.app"
+ditto "$APP_DIR" "$PAYLOAD_ROOT/Mori.app"
 COMPONENT_PLIST="$STAGING_DIR/components.plist"
 pkgbuild --analyze --root "$PAYLOAD_ROOT" "$COMPONENT_PLIST"
 # Always install into /Applications instead of relocating a workspace or mounted-volume copy.
@@ -44,7 +44,7 @@ else
     /usr/libexec/PlistBuddy -c 'Add :0:BundleIsRelocatable bool false' "$COMPONENT_PLIST"
 fi
 pkgbuild --root "$PAYLOAD_ROOT" --component-plist "$COMPONENT_PLIST" \
-    --identifier dev.local.agent-account-guardian.installer --version "$VERSION" \
+    --identifier dev.local.mori.installer --version "$VERSION" \
     --install-location /Applications --ownership recommended "$STAGING_DIR/$ARTIFACT_NAME.pkg"
 
 mv "$STAGING_DIR/$ARTIFACT_NAME.dmg" "$PROJECT_DIR/dist/$ARTIFACT_NAME.dmg"

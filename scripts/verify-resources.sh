@@ -27,12 +27,12 @@ for ((attempt=0; attempt<100; attempt++)); do
 done
 test -s "$RUN_DIR/ports.json"
 SWIFT_TARGET="$(uname -m)-apple-macosx13.0"
-swiftc -O -target "$SWIFT_TARGET" -enable-testing -emit-library -emit-module -module-name GuardianCore \
-    "$PROJECT_DIR"/Sources/GuardianCore/*.swift \
-    -emit-module-path "$RUN_DIR/GuardianCore.swiftmodule" -o "$RUN_DIR/libGuardianCore.dylib"
-swiftc -O -target "$SWIFT_TARGET" -I "$RUN_DIR" -L "$RUN_DIR" -lGuardianCore \
+swiftc -O -target "$SWIFT_TARGET" -enable-testing -emit-library -emit-module -module-name MoriCore \
+    "$PROJECT_DIR"/Sources/MoriCore/*.swift \
+    -emit-module-path "$RUN_DIR/MoriCore.swiftmodule" -o "$RUN_DIR/libMoriCore.dylib"
+swiftc -O -target "$SWIFT_TARGET" -I "$RUN_DIR" -L "$RUN_DIR" -lMoriCore \
     -Xlinker -rpath -Xlinker "$RUN_DIR" \
-    "$PROJECT_DIR/Sources/GuardianApp/GuardianModel.swift" "$PROJECT_DIR/scripts/check-resources.swift" \
+    "$PROJECT_DIR/Sources/MoriApp/MoriModel.swift" "$PROJECT_DIR/scripts/check-resources.swift" \
     -o "$RUN_DIR/check-resources"
 printf 'Resource stress output: %s\n' "$RUN_DIR"
 "$RUN_DIR/check-resources" "$ITERATIONS" "$RUN_DIR/ports.json" "$RUN_DIR"

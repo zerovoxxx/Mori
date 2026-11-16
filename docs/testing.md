@@ -1,12 +1,22 @@
 # 验收测试
 
+## Mori 发布保护与迁移
+
+1. `swift test --disable-sandbox` 验证普通开发源码；`bash scripts/verify-protection.sh` 编译并执行混淆前后输出对照夹具，再运行混淆源码的 Release 回归测试。
+2. 迁移测试只使用临时目录，核对旧配置、锁定、心跳、事件和 Coffee 历史的原始字节不变，只读诊断不写入，已有新状态不被覆盖，冲突或损坏不会静默重置状态。
+3. HTTP 回环测试核对 URL、User-Agent 和请求头保持一致，并在请求挂起时检查真实 curl 子进程的内核参数；参数仅包含 `--disable --config -`。
+4. `bash scripts/build-installer.sh universal` 构建双架构发布包；`python3 scripts/verify-release.py dist/Mori.app` 检查应用元数据、选定二进制标记、Hardened Runtime 签名和未夹带开发资料。安装包可用生成的 SHA-256 文件复核。
+5. 从旧版升级前退出旧应用，手动确认观察模式、原有锁定、Coffee 历史、菜单栏和 Terminal 启动。新受管参数为 `--session-cli`，兼容 `--guarded-cli`。不应同时运行旧版与 Mori。
+
+发布混淆保持所需运行时信息；保留的枚举原始值、多行脚本、界面、日志或源码仍可能说明用途。静态标记检查通过不等于无法分析，也不能替代 GUI 验收。
+
 ## 无破坏验证
 
 1. 构建并打开应用，确认显示「观察模式」，没有自动终止 Claude。
 2. 在「出口与规则」检查目标地区（默认 JP）。观察当前 IP 和地区；不要将示例地址当成真实出口。
 3. 在「保护测试」依次运行四种模拟。预期网络超时不急停但启动被阻止；其他三种异常进入模拟锁定。网络恢复后保持锁定，手动恢复才解锁。
 4. 查看「事件记录」，确认能看到本机状态与出口检测结果，日志中没有账号凭据。
-5. 用 `swift test --disable-sandbox` 执行自动测试；用 `swift run guardian-diagnostics --network` 只读检查真实环境。
+5. 用 `swift test --disable-sandbox` 执行自动测试；用 `swift run mori-diagnostics --network` 只读检查真实环境。
 
 ## 需要用户操作的真实验证
 
@@ -66,7 +76,7 @@
 7. 校内网模式项说明当前版本已实测的组合联动：至少控制 DNS 复写与 Use hosts，关闭校内网模式会同时关闭两者；不能把复写开启直接显示为校内网模式开启或失败，也不能自动切换开关。
 8. 运行 `bash scripts/check-nolock.sh --local-only`，确认跳过 ChatGPT HTTP 检查且不发送 HTTP 请求；运行 `bash scripts/check-nolock.sh`，确认输出配置、本机状态与 ChatGPT HTTP 检查项、级别和说明。退出码应为 `0`（无失败/未知，允许提醒）、`1`（失败）或 `2`（未知）。`--local-only --coffee` 等冲突参数返回 `64`，不先发网络请求。
 9. 检测前后核对系统代理、网卡 DNS、NoLock 指定配置和进程仍在运行。保护启用状态、锁定原因及实际 Claude 进程不受 NoLock 诊断结果影响。
-10. 页面/脚本不输出账号凭据、订阅 URL 或原始偏好文件；ChatGPT HTTP 结果注明来自 Guardian 路径，而非 Safari 或 Claude 的等价验证。原有 Coffee 与保护概览的 Cloudflare 检测保持不变。
+10. 页面/脚本不输出账号凭据、订阅 URL 或原始偏好文件；ChatGPT HTTP 结果注明来自 Mori 路径，而非 Safari 或 Claude 的等价验证。原有 Coffee 与保护概览的 Cloudflare 检测保持不变。
 
 ## 尚未覆盖的环境
 

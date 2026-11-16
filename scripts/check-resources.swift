@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-@testable import GuardianCore
+@testable import MoriCore
 import Darwin
 
 private struct ResourceSample: Codable {
@@ -44,7 +44,7 @@ private struct ResourceSample: Codable {
 }
 
 private enum StressFailure: Error { case message(String) }
-private final class WeakModel { weak var value: GuardianModel?; init(_ value: GuardianModel) { self.value = value } }
+private final class WeakModel { weak var value: MoriModel?; init(_ value: MoriModel) { self.value = value } }
 
 @main
 @MainActor
@@ -111,12 +111,12 @@ enum ResourceStress {
                         case "local-polls":
                             await Task.detached {
                                 _ = LocalInspector.inspectConnection()
-                                _ = ProcessInspector.inspect(settings: GuardianSettings())
+                                _ = ProcessInspector.inspect(settings: MoriSettings())
                                 _ = InstallationDiscovery.discover()
                             }.value
                         default:
                             let directory = output.appendingPathComponent("state-\(UUID().uuidString)", isDirectory: true)
-                            var model: GuardianModel? = GuardianModel(store: StateStore(directory: directory), notificationCenter: NotificationCenter())
+                            var model: MoriModel? = MoriModel(store: StateStore(directory: directory), notificationCenter: NotificationCenter())
                             let weakModel = WeakModel(model!)
                             try await Task.sleep(nanoseconds: 10_000_000)
                             model = nil

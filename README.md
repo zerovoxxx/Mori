@@ -1,8 +1,8 @@
-# Account Guardian
+# Mori
 
 [简体中文](README.md) · [English](README.en.md)
 
-<img src="assets/icon.png" width="128" alt="Account Guardian 小锁卫士图标">
+<img src="assets/icon.png" width="128" alt="Mori 小锁卫士图标">
 
 一个面向 macOS、不绑定代理客户端的 Claude 代理守护桌面应用。包含启动前门禁、持续检测、进程急停、异常锁定和手动恢复。
 
@@ -21,20 +21,37 @@
 
 ## 运行
 
-需要 macOS 13 或更高版本、Swift 5.9 或更高版本的开发工具，以及提供系统隧道或 macOS 静态 HTTPS 代理的网络工具。无第三方包依赖。在项目根目录运行：
+需要 macOS 13 或更高版本、Swift 5.9 或更高版本的开发工具、Python 3，以及提供系统隧道或 macOS 静态 HTTPS 代理的网络工具。无第三方包依赖。在项目根目录运行：
 
 ```sh
 bash scripts/build-app.sh
-open "dist/Account Guardian.app"
+open "dist/Mori.app"
 ```
 
-也可以运行 `swift run AccountGuardian` 开发调试。发布包使用本机 ad-hoc 签名，未公证；打包脚本默认只构建 Apple Silicon（arm64）版本。需要 Intel 版本时使用 `bash scripts/build-app.sh x86_64`，需要双架构应用时使用 `bash scripts/build-app.sh universal`。
+也可以运行 `swift run Mori` 开发调试。发布包启用 Hardened Runtime，使用本机 ad-hoc 签名，未公证；打包脚本默认只构建 Apple Silicon（arm64）版本。需要 Intel 版本时使用 `bash scripts/build-app.sh x86_64`，需要双架构应用时使用 `bash scripts/build-app.sh universal`。
 
 首次打开处于**观察模式**：会检查环境，但不会终止任何 Claude 进程。先进入「出口与规则」，确认目标国家代码及可选的固定 IP，再在「保护概览」启用保护。
 
 「立即检查」仅位于「保护概览」，用于刷新真实环境。测试页的四种模拟不改变真实保护状态。
 
 关闭主窗口后，应用仍在菜单栏运行。退出应用会停止监控和急停；重开默认回到观察模式，已有锁定保留。当前版本不安装系统守护服务、不配置开机启动。
+
+## 名称与发布保护
+
+应用、进程和发布文件统一使用 **Mori**，应用标识为 `dev.local.mori`；诊断工具为 `mori-diagnostics`。功能、界面中的操作含义、进程匹配规则、网络判定、巡检节奏和急停策略保持原有行为。
+
+`scripts/build-app.sh` 默认执行以下发布保护：
+
+- 在 `.build/` 中创建独立源码副本，对选定的本项目类型名及包含用途线索的字符串做可逆混淆；开发源码保持可读。
+- 原样保留持久化属性名、`CodingKeys`、枚举原始值和多行脚本正文，避免破坏 JSON 兼容、SwiftUI 与 WebKit。插值表达式和还原后的字符串值保持一致。
+- 移除调试和局部符号，映射构建目录信息，保留 Swift 运行所需元数据，再进行 Hardened Runtime 签名和发布包检查。保护映射只放在 `.build/release-metadata/`，不随应用分发。
+- HTTP 探针把原有 curl 配置经有界标准输入管道传递，普通进程参数不再包含 URL、代理端点或 User-Agent；实际 HTTP 请求、代理选路、超时和取消逻辑保持一致，线上 User-Agent 保留兼容值。
+
+这是降低常规进程查看、符号查看和静态字符串搜索便利性的轻量保护，不是运行时解密执行的加密壳。内存、界面、可读日志、保留的元数据和源码仍可能说明用途，不能保证 Claude 或其他有本机分析权限的软件无法识别。`swift run` 和普通 `swift build` 用于开发，不经过发布混淆；发布请使用打包脚本。
+
+升级前请先退出旧应用。首次由 Mori 写入状态时，若新目录尚不存在，会将旧的 `~/Library/Application Support/AgentAccountGuardian/` 整体迁移至 `~/Library/Application Support/Mori/`，保留配置、锁定、事件和 Coffee 历史；只读诊断只读取，不迁移。已有 Mori 状态优先且不被旧状态覆盖；新目录存在但缺少状态文件、旧状态仍存在时会报告冲突并阻止写入。旧生成脚本会随目录保留，使用 Mori 重新点击启动即可生成 `Mori Session.command`。
+
+受管 CLI 新参数为 `--session-cli`，仍接受 `--guarded-cli`。旧的 `swift run AccountGuardian` 和 `swift run guardian-diagnostics` 保留为开发兼容入口，不放入发布应用；旧应用路径需更新为 Mori 路径。
 
 ## 安装包
 
@@ -81,31 +98,35 @@ open "dist/Account Guardian.app"
 
 可分别选择 Claude Desktop 与 Claude Code。Desktop 通过产品 Bundle ID、系统应用注册和运行进程的外层应用元数据发现，不要求固定目录或文件名；监测与启动复用发现结果。CLI 搜索当前 PATH、常见原生/Homebrew/npm 安装、nvm/asdf/mise/fnm/Volta 入口，并保留原生版本目录中的多个版本。npm 模式根据 `package.json` 的产品名称和 `bin.claude` 声明定位脚本，不依赖 `cli.js` 文件名；支持常见 Node 前置参数及进程工作目录下的相对脚本路径。
 
-特殊 shell 别名、无法解析的 shim 或未覆盖的安装器，可以在「出口与规则 → 安装位置」填写可信的 `.app` / CLI 命令绝对路径（或 `~/`），留空使用自动发现。产品 Bundle ID、npm 包名称和有限的安装器布局仍是匹配约定，不是任意进程的签名认证；纯 shell shim 不作为终止目标。macOS 权限限制、未知 Node 参数等仍可能造成漏检，不能保证所有自定义运行方式；可运行 `guardian-diagnostics --list-installations --list-processes` 核对。
+特殊 shell 别名、无法解析的 shim 或未覆盖的安装器，可以在「出口与规则 → 安装位置」填写可信的 `.app` / CLI 命令绝对路径（或 `~/`），留空使用自动发现。产品 Bundle ID、npm 包名称和有限的安装器布局仍是匹配约定，不是任意进程的签名认证；纯 shell shim 不作为终止目标。macOS 权限限制、未知 Node 参数等仍可能造成漏检，不能保证所有自定义运行方式；可运行 `mori-diagnostics --list-installations --list-processes` 核对。
 
 Claude Desktop 通过系统应用启动接口打开。Claude Code 在 Terminal 中启动，执行前会再次检查保护应用心跳、锁定状态、设置、代理和出口。CLI 初始工作目录由 Terminal 决定，需要项目上下文时可在终端中切换目录后使用应用生成的受管命令：
 
 ```sh
-"/你的路径/Account Guardian.app/Contents/MacOS/AccountGuardian" --guarded-cli
+"/你的路径/Mori.app/Contents/MacOS/Mori" --session-cli
 ```
 
 锁定且保护开启期间，从其他入口启动的匹配进程也会在巡检后终止。直接启动 Claude 无法享受启动前门禁；原始 CLI 命令依然存在。急停先发送 TERM，等待后对仍匹配原身份的进程发送 KILL，可能中断未完成的工作。
 
 ## 测试
 
-需要核对已识别的 PID 和本机可执行路径时，可运行 `swift run guardian-diagnostics --list-processes`。它不会终止进程，也不会输出会话参数。
+需要核对已识别的 PID 和本机可执行路径时，可运行 `swift run mori-diagnostics --list-processes`。它不会终止进程，也不会输出会话参数。
 
 ```sh
 swift test --disable-sandbox
 bash scripts/verify-discovery.sh
+bash scripts/verify-protection.sh
 bash scripts/verify-resources.sh 1000
-swift run guardian-diagnostics --list-installations
-swift run guardian-diagnostics --network
+swift run mori-diagnostics --list-installations
+swift run mori-diagnostics --network
 bash scripts/check-nolock.sh
 bash scripts/check-nolock.sh --local-only
+python3 scripts/verify-release.py "dist/Mori.app"
 ```
 
 自动测试覆盖地区/IP 规则、网络未知策略、持久锁定、手动恢复、过期观测、进程匹配与身份复核。真实终止的自动测试只针对测试创建的 `/bin/sleep` 子进程。
+
+`verify-protection.sh` 先实际编译并比较混淆前后的 Unicode、转义、插值、多行字符串与 Codable 夹具，再对混淆后的源码运行 Release 回归测试。发布包检查核对 Mori 元数据、选定敏感标记、Hardened Runtime 签名和开发资料是否泄露，不代表所有用途线索均已消除。
 
 诊断命令不会启动或终止 Claude，不写入保护状态；未指定网络诊断参数时不发网络请求，`--network`、`--coffee` 启用各自的网络诊断，`--nolock` 默认附带 ChatGPT HTTP 连通性检查（`--local-only` 跳过）。公网 IP 默认不输出，如需查看旧网络/Coffee 诊断取得的 IP，可加 `--show-ip`。
 
@@ -131,20 +152,20 @@ bash scripts/check-nolock.sh --local-only
 ```sh
 bash scripts/check-nolock.sh               # 保存配置、本机状态与 ChatGPT HTTP 连通性
 bash scripts/check-nolock.sh --local-only  # 跳过 ChatGPT HTTP 检查
-swift run guardian-diagnostics --nolock
+swift run mori-diagnostics --nolock
 ```
 
 脚本通过 SwiftPM 增量构建并运行诊断程序，路径包含空格时也可使用。退出码 `0` 表示没有失败或未知项（可能有提醒），`1` 表示存在失败，`2` 表示存在未知；参数冲突返回 `64`。`--local-only` 不能与 `--network` 或 `--coffee` 混用。
 
-NoLock 检测只读取 `com.noapp` 的 `flutter.config` 单个设置键并筛选所需字段，不导出整个偏好文件，不读取账号凭据、订阅正文或控制器。网络检查仅经 Guardian 确认的路径请求 ChatGPT trace，不附带登录 Cookie 或账号凭据。没有已确认路径时不悄悄回退直连。HTTP 结果只表示 Guardian 对 ChatGPT 的此次请求是否成功，不证明实际 DNS/DoH，也不代表 Safari、Claude 或所有应用的真实路径。原有 Coffee 与保护概览的检测范围不变。
+NoLock 检测只读取 `com.noapp` 的 `flutter.config` 单个设置键并筛选所需字段，不导出整个偏好文件，不读取账号凭据、订阅正文或控制器。网络检查仅经 Mori 确认的路径请求 ChatGPT trace，不附带登录 Cookie 或账号凭据。没有已确认路径时不悄悄回退直连。HTTP 结果只表示 Mori 对 ChatGPT 的此次请求是否成功，不证明实际 DNS/DoH，也不代表 Safari、Claude 或所有应用的真实路径。原有 Coffee 与保护概览的检测范围不变。
 
 ## 项目结构
 
 ```text
-Sources/GuardianCore/          检测、进程识别、规则与状态持久化
-Sources/GuardianApp/           SwiftUI 界面、监控与受管启动
-Sources/GuardianDiagnostics/   只读诊断命令
-Tests/GuardianCoreTests/       规则和进程终止测试
+Sources/MoriCore/              检测、进程识别、规则与状态持久化
+Sources/MoriApp/               SwiftUI 界面、监控与受管启动
+Sources/MoriDiagnostics/       只读诊断命令
+Tests/MoriCoreTests/           规则、迁移和进程终止测试
 scripts/                      应用打包与各尺寸图标绘制
 packaging/                    macOS 应用元数据
 assets/                       README 图标
@@ -155,7 +176,7 @@ docs/                         需求、测试步骤与验证记录
 
 ## 数据与边界
 
-设置和锁定存于 `~/Library/Application Support/AgentAccountGuardian/state.json`，事件存于同目录的 `events.json`，最多保留 200 条。目录权限 0700，文件 0600。设置包含预期 IP 和上次检测 IP；事件不记录账号凭据、订阅 URL 或完整进程参数。当前应用不读取 Claude 密码、Cookie 或 Keychain。
+设置和锁定存于 `~/Library/Application Support/Mori/state.json`，事件存于同目录的 `events.json`，最多保留 200 条。目录权限 0700，文件 0600。设置包含预期 IP 和上次检测 IP；事件不记录账号凭据、订阅 URL 或完整进程参数。当前应用不读取 Claude 密码、Cookie 或 Keychain。
 
 这是进程级急停，不是防火墙。检测到终止之间存在时间窗口；应用未运行、被强制退出或系统睡眠时无法保护。允许网络未知时继续运行也是明确的可用性取舍，不能据此宣称故障时绝不直连。
 
@@ -163,7 +184,7 @@ docs/                         需求、测试步骤与验证记录
 
 信任分直接读取网站的 trust_score，评分分档、地区列表、DNS/UDP、语言和时区判断适配自 [Net.Coffee 页面脚本](https://ip.net.coffee/claude/claude-page.js?v=20260916a)。不计算自己的信誉分，不用低分触发急停。网站规则中 DNS 空结果、缺少 UDP 候选或仅 IPv6 候选可能仍显示未检测到泄露，这不是完整的安全保证。WebRTC 与设备指纹来自应用内临时 WebKit 环境，不代表 Claude Code；UDP 不经过 HTTPS 代理。Canvas、WebGL 和语言/时区信息仅本地展示。
 
-Coffee 出口历史单独保存于同一数据目录的 coffee-history.json，保留最近 6 条，同一 IP 在 24 小时内不重复记录，可在页面清除。命令行可用 swift run guardian-diagnostics --coffee 检查 HTTP 与 DNS 部分；默认隐藏公网 IP，浏览器部分在应用页面查看。
+Coffee 出口历史单独保存于同一数据目录的 coffee-history.json，保留最近 6 条，同一 IP 在 24 小时内不重复记录，可在页面清除。命令行可用 swift run mori-diagnostics --coffee 检查 HTTP 与 DNS 部分；默认隐藏公网 IP，浏览器部分在应用页面查看。
 
 Cloudflare 的出口地区可能与服务商判断不同。一次探针只证明该次请求的路径；两个路由探测不证明所有 Claude 域名都正确分流。当前不完整验证 DNS、STUN/WebRTC、IPv6 旁路、所有代理规则，也不实现参考项目的账号切换、设备指纹调整、时区修改或 root 守护。固定 IP 检查同样不能替代完整网络隔离。
 
