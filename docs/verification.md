@@ -1,5 +1,22 @@
 # 验证记录
 
+## Mori 0.6.1 build 17 双客户端正式构建与安装（2026-11-18）
+
+- 基于已提交并推送的 `ef3b398576d94448d08d0b0b0cc20b87f843df10`，沿用仓库 0.6.1（build 17）元数据，无版本号或功能代码修改。将 67 个 tracked 文件逐字节核对到 SSD 临时副本，在同源新缓存运行现有正式构建脚本；完成后删除副本和缓存。
+- `bash scripts/verify-protection.sh`：PASS。Unicode、转义、嵌套插值、raw value、多行文字与 Codable 输出对照一致；转换后的优化 Release 全量 **169 项 XCTest**（Core 140 + App 29）通过。保留所有原测试与断言，实际窗口、按钮、自动交接/冲突、旧异步结果和 PID 末轮验证均在其中。本轮转换 69 个类型名、427 处文字、347 个片段；没有修改转换器。
+- `bash scripts/build-installer.sh universal`：PASS。生成 arm64 + x86_64 正式应用、DMG、PKG 与 SHA-256 文件；最低 macOS 13.0，Hardened Runtime，本机 ad-hoc 应用签名。沿用既有 unsigned PKG／未 Apple 公证方式，不声称 Developer ID 分发。构建有 SDK `.pcm` 路径映射警告及 hdiutil 旧接口弃用提示，脚本退出 0，成品各项核验通过，没有为消除提示改变构建规则。
+- `python3 scripts/verify-release.py`、逐架构 `lipo -verify_arch` 与 `xcrun vtool -arch … -show-build`：PASS。 收尾时曾从 dist 目录误用相对脚本路径而找不到脚本，随后改用项目绝对路径补验 PASS；不是成品或签名失败。静态标记、身份、签名、双架构和 13.0 目标验证通过；包内不含 Swift 源文件、dSYM 或保护映射表。
+- `hdiutil verify`、只读挂载 DMG 后内容/签名/Applications 链接核对、`pkgutil --expand-full` 后内容/签名/PackageInfo 核对：PASS。两者应用逐文件与构建包一致；PKG identifier 为 `dev.local.mori.installer`，安装目标固定 `/Applications`。验证镜像已卸载，未通过安装器修改系统收据。
+- 以先验证 `/Applications` 同卷暂存副本、再原子改名替换、失败可恢复旧包的方式将 `/Applications/Mori.app` 从 **0.6.1（16）升级为 0.6.1（17）**。替换后全文件清单、版本、双架构和严格签名再次 PASS；Launch Services 已刷新。安装二进制 SHA-256：`3c4531c9a87fa2b59f33514cac51b1313ae0019973e6a4e33d23f5c41578e674`。
+- 本机 Mori 起点未运行，完成后未自动启动；没有启停 NoLock/AKClash、操作真实 Claude 或修改系统代理/TUN/DNS/路由。Mori 的 3 个持久文件在构建及安装前后哈希一致；保护、锁定与 Coffee 历史保持原字节。
+- 旧 build 16 应用临时回退副本在新安装验证后删除；SSD 源码/测试/构建缓存、展开的 PKG、临时应用、验证脚本/日志和预览全部清理。下载、桌面、用户 Applications、Caches、Spotlight 当前/旧 bundle ID 及历史 Mori/Account-Guardian DMG/PKG 定向核对未发现其他历史测试包残留。保留已安装新版与 `dist/` 下**仅本次** DMG、PKG、SHA256SUMS 三个正式文件，未保留重复 `dist/Mori.app`。
+- 开发阶段的独立 Review 仍覆盖相同功能源码，本阶段没有功能变更。实际客户端切换沿用夹具验收，未启动已安装完整应用做全导航／真实网络故障端到端操作；x86_64 已交叉编译及结构验证，未在 Intel 设备运行。仅发布记录有本地文档改动，没有新增 Git 提交或推送。
+
+```text
+2444856e920fe9fd985be758eb5bcf162368d70f96134898481b4d2a578e1344  Mori-0.6.1-universal.dmg
+20cd08b44d2404035d9bf3bebf11ce02497a9ecac818c966c78dce44de1f3f51  Mori-0.6.1-universal.pkg
+```
+
 ## Mori 0.6.1 NoLock 页面身份隔离与正式安装（2026-11-17）
 
 - 版本从 0.6.0（build 15）更新为 **0.6.1（build 16）**，保持 universal（arm64 + x86_64）、macOS 13.0 最低版本、Hardened Runtime 和本机 ad-hoc 签名；PKG 仍按项目既有流程未签名、未公证。
