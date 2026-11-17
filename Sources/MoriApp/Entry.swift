@@ -27,7 +27,7 @@ struct MoriApp: App {
     @NSApplicationDelegateAdaptor(MoriAppDelegate.self) private var appDelegate
     @StateObject private var model = MoriModel()
     @StateObject private var coffee = CoffeeModel()
-    @StateObject private var nolock = NoLockModel()
+    @StateObject private var nolock = VPNPageModel()
 
     var body: some Scene {
         Window("Mori", id: "main") {

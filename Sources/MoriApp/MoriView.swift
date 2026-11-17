@@ -5,7 +5,7 @@ import MoriCore
 private enum Page: String, CaseIterable {
     case overview = "保护概览"
     case coffee = "Coffee检测"
-    case nolock = "NoLock检测"
+    case nolock = "VPN检测"
     case settings = "出口与规则"
     case tests = "保护测试"
     case activity = "事件记录"
@@ -25,7 +25,7 @@ private enum Page: String, CaseIterable {
 struct MoriView: View {
     @ObservedObject var model: MoriModel
     @ObservedObject private var coffee: CoffeeModel
-    @ObservedObject private var nolock: NoLockModel
+    @ObservedObject private var nolock: VPNPageModel
     @State private var page: Page = .overview
     @State private var draft: MoriSettings
     @State private var confirmEnable = false
@@ -39,7 +39,7 @@ struct MoriView: View {
         return NSApplication.shared.applicationIconImage
     }
 
-    init(model: MoriModel, coffee: CoffeeModel, nolock: NoLockModel) {
+    init(model: MoriModel, coffee: CoffeeModel, nolock: VPNPageModel) {
         self.model = model
         self.coffee = coffee
         self.nolock = nolock
@@ -96,9 +96,13 @@ struct MoriView: View {
             Divider()
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(page.rawValue).font(.system(size: 26, weight: .semibold))
-                        Text(subtitle).foregroundStyle(.secondary).font(.system(size: 13))
+                    if page == .nolock {
+                        VPNPageHeading(model: nolock)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(page.rawValue).font(.system(size: 26, weight: .semibold))
+                            Text(subtitle).foregroundStyle(.secondary).font(.system(size: 13))
+                        }
                     }
                     Spacer()
                     if page == .overview {
@@ -114,12 +118,7 @@ struct MoriView: View {
                             Label(coffee.report == nil ? "开始检测" : "重新检测", systemImage: "arrow.clockwise")
                         }.disabled(coffee.checking)
                     } else if page == .nolock {
-                        if nolock.checking {
-                            Button("取消检测") { nolock.cancel() }
-                        }
-                        Button { nolock.start() } label: {
-                            Label(nolock.report == nil ? "开始检测" : "重新检测", systemImage: "arrow.clockwise")
-                        }.disabled(nolock.checking)
+                        VPNPageActions(model: nolock)
                     }
                 }.padding(28)
                 Divider()
@@ -133,7 +132,7 @@ struct MoriView: View {
                         switch page {
                         case .overview: overview
                         case .coffee: CoffeeView(model: coffee)
-                        case .nolock: NoLockView(model: nolock)
+                        case .nolock: VPNPageView(model: nolock)
                         case .settings: settings
                         case .tests: tests
                         case .activity: activity
@@ -185,7 +184,7 @@ struct MoriView: View {
         switch page {
         case .overview: return "为 Claude 的每次启动与持续运行检查代理环境。"
         case .coffee: return "复用 Net.Coffee 检测结果，仅展示与提醒，不参与自动急停。"
-        case .nolock: return "检查 NoLock 的代理、TUN 与 DNS，保持网络配置不变。"
+        case .nolock: return nolock.subtitle
         case .settings: return "参考地区检查规则，可额外固定一个出口 IP。"
         case .tests: return "先安全演练，再按需验证真实急停。"
         case .activity: return "查看检测变化、锁定原因与恢复操作。"

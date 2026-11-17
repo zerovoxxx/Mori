@@ -1,5 +1,21 @@
 # 验证记录
 
+## Mori 0.6.1 NoLock 页面身份隔离与正式安装（2026-11-17）
+
+- 版本从 0.6.0（build 15）更新为 **0.6.1（build 16）**，保持 universal（arm64 + x86_64）、macOS 13.0 最低版本、Hardened Runtime 和本机 ad-hoc 签名；PKG 仍按项目既有流程未签名、未公证。
+- 页面专用 NoLock 身份/监听者/TUN 关联、请求门控、同端口交接失效和可见期间串行复核已落地，详见 `docs/261117_NoLockClientIdentity_SPEC.md` 的 A01–A20 映射。原始开发源码 128 项全量测试、46 项 NoLock 聚焦测试以及 85 条真实组件渲染/窗口/取消/实机只读断言通过。通用检测、CLI 与其他页面保持原逻辑。
+- 原工作区 `bash scripts/verify-protection.sh` 的转换输出对照通过后，swift-package 在 Clang AST 依赖扫描中发生 SIGSEGV。未删除或修复原缓存；将 53 个源码/测试/脚本/打包文件及 Package.swift 按字节核对后复制到 SSD 独立目录，在新缓存运行同一脚本，Unicode、转义、插值、raw value、多行字符串、Codable 对照及混淆后的 Release **128 项 XCTest** 全部通过。转换 81 个类型名、398 处文字、334 个片段；原测试未删除或弱化。
+- 在独立构建副本运行 `bash scripts/build-installer.sh universal` 成功，产物按字节复制回本仓库 `dist/`。`python3 scripts/verify-release.py dist/Mori.app`、两架构 `lipo -verify_arch`、`vtool -show-build`、`hdiutil verify` 及在 dist 下执行 `shasum -a 256 -c Mori-0.6.1-universal.SHA256SUMS` 全部通过。曾在仓库根目录误查校验文件，纠正工作目录后通过，文件本身无误。
+- DMG 只读挂载校验、PKG 展开检查通过：二者包含的应用与构建包逐文件一致，版本 0.6.1 / build 16，PKG 目标固定 `/Applications`。未使用安装器修改系统收据。
+- 已备份原安装应用、原 dist 应用及完整 .git。以先验证暂存副本、再原子替换的方式更新 `/Applications/Mori.app`；严格签名、版本及全包文件 SHA-256 再次核对通过。安装前后 Mori/旧版用户数据的哈希清单一致。Mori 当前未运行，未自动打开应用；未启停 NoLock/AKClash、未操作真实 Claude、未改代理/TUN/DNS/路由或保护状态。
+- 安装二进制 SHA-256：`1a2ff2a23c9b11f18f08001bf37e702f9b78755c1d6fc702e21ea7d161530427`。本机回退副本与构建工作区：`/Users/alex/Library/Caches/MoriReleaseBackups/0.6.1-16-20261117-233617`；日志：`/tmp/muri-nolock-dev/release-logs/`，不进入发布包和 Git。
+- 当前仅构建与安装完成，提交/推送正在收尾；最终 Git 结果回写同一 SPEC。没有创建 GitHub Release 或上传构建附件。
+
+```text
+bf1520fb12a2a9691cd114842667780e82451b8e3c82e6f63a2b496058b6725d  Mori-0.6.1-universal.dmg
+0c7b4dba3546aadd6f8650e61dfcca917c48707cb4d612c98855b03f7e4a0629  Mori-0.6.1-universal.pkg
+```
+
 ## Mori 0.6.0 改名、发布保护与迁移（2026-11-16）
 
 - 应用、SwiftPM 模块、源码目录、可执行文件、诊断命令、Bundle ID 和发布包统一使用 Mori。保留旧 SwiftPM 产品与 `--guarded-cli` 的开发兼容入口；发布应用只包含 Mori 可执行文件，新生成的终端脚本使用 `--session-cli`。

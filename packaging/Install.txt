@@ -15,7 +15,7 @@ universal：同时支持两种架构。
 开始使用
 打开应用后自动执行一次 Coffee 检测；可在左侧第二项「Coffee检测」查看结果或手动重新检测。
 Coffee 检测使用 Net.Coffee API，仅展示与提醒，不参与急停。
-左侧「NoLock检测」只读检查 NoLock，要求 System proxy 与 TUN 同时开启。
+左侧「VPN检测」只读检查 NoLock，要求 System proxy 与 TUN 同时开启。
 NoLock 检测不会修改网络、重启 NoLock 或参与急停；可手动重新检测或取消。
 应用仍以观察模式启动。确认出口与规则后，可在「保护概览」启用保护。
 关闭主窗口后菜单栏继续运行；退出应用会停止监控。
@@ -32,7 +32,7 @@ arm64 is for Apple Silicon; x86_64 is for Intel; universal supports both.
 
 Coffee diagnostics run once at app startup and can be refreshed manually.
 These third-party results are informational and do not trigger emergency stops.
-The NoLock检测 tab checks NoLock settings and runtime state, requiring both
+The VPN检测 tab checks NoLock settings and runtime state, requiring both
 System proxy and TUN. It does not edit network settings, restart NoLock,
 or trigger emergency stops.
 Protection starts in observation mode and must be enabled explicitly.
