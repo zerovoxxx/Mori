@@ -2,117 +2,242 @@ import AppKit
 import Foundation
 import MoriCore
 
-struct MoriEvent: Identifiable, Codable {
+struct MoriEvent: Identifiable, Codable, Sendable {
     var id = UUID()
     var time = Date()
     var text: String
 }
 
+private final class EventJournal: @unchecked Sendable {
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "mori.events", qos: .utility)
+    private var latest: [MoriEvent]?
+    private var writing = false
+    func finish() { queue.sync {} }
+
+    func submit(_ events: [MoriEvent], writer: StateWriter) {
+        let start = lock.withLock {
+            latest = events
+            if writing { return false }
+            writing = true
+            return true
+        }
+        guard start else { return }
+        queue.async {
+            defer { withExtendedLifetime(writer) {} }
+            let url = writer.directory.appendingPathComponent("events.json")
+            while let batch = self.take() {
+                if let data = try? JSONEncoder().encode(batch) { try? PrivateFile.write(data, to: url) }
+            }
+        }
+    }
+
+    private func take() -> [MoriEvent]? {
+        lock.withLock {
+            defer { latest = nil }
+            if latest == nil { writing = false }
+            return latest
+        }
+    }
+}
+
+struct ProtectionProbes {
+    var connection: () async -> NetworkInspection = {
+        await LocalInspector.currentConnection()
+    }
+    var processes: (MoriSettings, [Int32: UInt64]) async -> (ClaudeInstallations, ProcessInspection, LaunchTarget?) = { settings, known in
+        await Task.detached {
+            let installations = InstallationDiscovery.discover(settings: settings)
+            let processes = ProcessInspector.inspect(settings: settings, installations: installations, associated: known)
+            return (installations, processes, LaunchTarget.select(installations))
+        }.value
+    }
+    var exit: (NetworkTransport) async -> ExitHealth = { await ExitInspector.inspect(transport: $0) }
+    var stop: ([ProcessIdentity], StopAuthorization) async -> StopReport = { await ProcessStopper.stop($0, authorization: $1) }
+}
+
 @MainActor
 final class MoriModel: ObservableObject {
-    @Published var state: ProtectionState
-    @Published var local: LocalHealth = .unknown("正在读取系统代理与路由状态…")
+    @Published private(set) var state = ProtectionState()
+    @Published private(set) var local: LocalHealth = .unknown("正在读取系统代理与路由状态…")
     @Published private(set) var processHealth: ProcessHealth = .unknown("正在读取受保护进程…")
     @Published private(set) var transport: NetworkTransport?
     @Published private(set) var desktopAvailable: Bool?
     @Published private(set) var cliAvailable: Bool?
-    @Published var exit: ExitHealth = .unknown("正在检测出口…")
+    @Published private(set) var exit: ExitHealth = .unknown("正在检测出口…")
     @Published var events: [MoriEvent] = []
     @Published var notice = ""
-    @Published var checking = false
-    @Published var stopping = false
-    @Published var savingError: String?
+    @Published private(set) var checking = false
+    @Published private(set) var stopping = false
+    @Published private(set) var savingError: String?
     @Published var simulationOutput: [String] = []
-    @Published var lastChecked: Date?
+    @Published private(set) var lastChecked: Date?
     private let store: StateStore
+    private var writer: StateWriter?
+    private var gate: SessionGate?
+    private let journal = EventJournal()
+    private let disk = DispatchQueue(label: "mori.state")
+    private var pendingSave: Sample?
+    private var saveSequence = 0
+    private var needsRepair = false
+    private var canWriteEvents = true
+    private let probes: ProtectionProbes
+    private let clock = ContinuousClock()
+    private typealias Instant = ContinuousClock.Instant
+    private var localChecked: Instant?
+    private var processChecked: Instant?
+    private var exitChecked: Instant?
+    private var nextExit: Instant?
+    private var revision = 0
+    private var pathRevision = 0
+    private var processGeneration = 0
+    private var recovering = false
+    private var validating = false
     private var localTask: Task<Void, Never>?
     private var networkTask: Task<Void, Never>?
-    private var lastNetworkUpdate = Date.distantPast
-    private var revision = 0
-    private var recovering = false
-    private var checkingLocal = false
-    private var localRevision = 0
-    private var localChecked = Date.distantPast
-    private var processChecked = Date.distantPast
+    private var processLoop: Task<Void, Never>?
+    /// Waiters have a deadline even if a mounted installation volume stops responding.
+    /// The outstanding worker remains the sole sampler until it returns.
+    @MainActor private final class Sample {
+        let start: Instant
+        private var result: Bool?
+        private var waiting: [CheckedContinuation<Bool, Never>] = []
+
+        init(start: Instant, limit: Duration, operation: @escaping @MainActor () async -> Bool) {
+            self.start = start
+            let deadline = Task {
+                do { try await Task.sleep(until: start.advanced(by: limit), clock: .continuous) }
+                catch { return }
+                finish(false)
+            }
+            Task {
+                let value = await operation()
+                deadline.cancel()
+                finish(value)
+            }
+        }
+
+        func value() async -> Bool {
+            if let result { return result }
+            return await withCheckedContinuation { waiting.append($0) }
+        }
+
+        private func finish(_ value: Bool) {
+            guard result == nil else { return }
+            result = value
+            let observers = waiting
+            waiting.removeAll()
+            for observer in observers { observer.resume(returning: value) }
+        }
+    }
+    private var localWork: Sample?
+    private var processWork: Sample?
+    private var exitWork: Sample?
+    private var cachedTargets: [ProcessIdentity] = []
+    private var associated: [Int32: UInt64] = [:]
+    private var stopAuthorization = StopAuthorization()
+    private var stopID = 0
+    private var desktop: URL?
+    private var cli: LaunchTarget?
+    private var launcher: URL?
     private var wakeObserver: NSObjectProtocol?
     private var wakeNotificationCenter: NotificationCenter?
     private var lastConfirmedTransport: NetworkTransport?
 
     init(store: StateStore = StateStore(), startMonitoring: Bool = true,
-         notificationCenter: NotificationCenter? = nil) {
+         notificationCenter: NotificationCenter? = nil, writer initialWriter: StateWriter? = nil, probes: ProtectionProbes = ProtectionProbes()) {
         self.store = store
+        self.probes = probes
         do {
-            try store.migrateLegacyData()
+            writer = try initialWriter ?? store.acquireWriter()
             state = try store.load()
             state.enabled = false
+            state.heartbeat = .distantPast
+            try writer?.save(state)
         } catch {
-            state = ProtectionState()
-            state.lockedReason = "设置文件无法读取，请重新保存设置后检查并解锁。"
-            savingError = "无法读取原有设置：\(error.localizedDescription)"
+            needsRepair = true
+            state.lockedReason = writer == nil ? "无法取得保护状态写入权，请使用主实例。" : "原有设置需要修复，请重新保存设置后检查并解锁。"
+            savingError = error.localizedDescription
         }
-        let logURL = store.directory.appendingPathComponent("events.json")
-        if let data = try? Data(contentsOf: logURL), let saved = try? JSONDecoder().decode([MoriEvent].self, from: data) {
-            events = Array(saved.prefix(200))
+        let log = store.directory.appendingPathComponent("events.json")
+        do {
+            events = try PrivateFile.readList(log, byteLimit: 512 * 1024, countLimit: 200) { event in
+                event.text.utf8.count <= 4096
+            }
+        } catch let error as POSIXError where error.code == .ENOENT {
+            events = []
+        } catch {
+            canWriteEvents = false
+            notice = "事件文件无法读取，原件已保留。本次事件将在窗口中显示。"
         }
+        guard let writer else { return }
         record("应用已打开。监控处于观察模式，启用保护后才会执行急停。")
-        persist()
         guard startMonitoring else { return }
+        do {
+            gate = try SessionGate(store: store, writer: writer, confirm: { [weak self] permit, pid in
+                self?.confirmCLI(permit, pid: pid) == true
+            }) { [weak self] pid in
+                await self?.authorizeCLI(pid: pid)
+            }
+        } catch {
+            notice = "终端门禁不可用：\(error.localizedDescription)"
+        }
         localTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard self != nil else { return }
+            while !Task.isCancelled && self != nil {
                 await self?.refreshLocal()
-                do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            }
+        }
+        processLoop = Task { [weak self] in
+            while !Task.isCancelled && self != nil {
+                _ = await self?.sampleProcesses()
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
             }
         }
         networkTask = Task { [weak self] in
-            while !Task.isCancelled {
-                guard let lastUpdate = self?.lastNetworkUpdate else { return }
-                if Date().timeIntervalSince(lastUpdate) >= 10 { await self?.refreshExit() }
-                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { return }
+            while !Task.isCancelled && self != nil {
+                if self?.exitDue == true { await self?.refreshExit() }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
         }
         let notifications = notificationCenter ?? NSWorkspace.shared.notificationCenter
         wakeNotificationCenter = notifications
-        wakeObserver = notifications.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.revision += 1
-                self.exit = .unknown("系统刚刚唤醒，重新检测出口。")
-                self.local = .unknown("系统刚刚唤醒，重新检测代理。")
-                self.processHealth = .unknown("系统刚刚唤醒，重新检查受保护进程。")
-                self.localChecked = .distantPast
-                self.processChecked = .distantPast
-                self.lastNetworkUpdate = .distantPast
-                self.record("系统唤醒：旧检测结果已失效，等待重新检查。")
-            }
+        wakeObserver = notifications.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.didWake() }
         }
     }
 
     deinit {
         localTask?.cancel()
+        processLoop?.cancel()
         networkTask?.cancel()
+        stopAuthorization.cancel()
         if let wakeObserver { wakeNotificationCenter?.removeObserver(wakeObserver) }
+        if let launcher { try? FileManager.default.removeItem(at: launcher) }
+        // The owner releases its directory only after every queued rename has finished.
+        journal.finish()
+        disk.sync {}
+    }
+
+    private var exitDue: Bool { nextExit.map { clock.now >= $0 } ?? true }
+
+    private func recent(_ time: Instant?, seconds: Int) -> Bool {
+        time.map { $0.duration(to: clock.now) < .seconds(seconds) } ?? false
     }
 
     var networkStatus: LocalHealth {
-        if localChecked == .distantPast { return local }
-        return Date().timeIntervalSince(localChecked) < 8
-            ? local : .unknown("代理检查结果已过期，等待重新检测。")
+        if case .unsafe = local { return local }
+        return recent(localChecked, seconds: 8) ? local : .unknown("等待新的代理检查结果。")
     }
-
     var processStatus: ProcessHealth {
-        if processChecked == .distantPast { return processHealth }
-        return Date().timeIntervalSince(processChecked) < 8
-            ? processHealth : .unknown("进程检查结果已过期，启动门禁保持关闭，等待重新检测。")
+        recent(processChecked, seconds: 8) ? processHealth : .unknown("进程检查结果已过期，等待重新检测。")
     }
-
     var decision: Decision {
-        MoriPolicy.evaluate(settings: state.settings, local: networkStatus, exit: exit,
-                                processes: processStatus, previousIP: state.lastIP)
+        let observed = recent(exitChecked, seconds: 25) ? exit : .unknown("等待新的出口检测结果。")
+        return MoriPolicy.evaluate(settings: state.settings, local: networkStatus, exit: observed,
+                                   processes: processStatus, previousIP: state.lastIP,
+                                   now: currentObservation?.timestamp ?? Date())
     }
-
     var statusTitle: String {
         if state.lockedReason != nil { return "保护已锁定" }
         if !state.enabled { return "观察模式" }
@@ -147,220 +272,374 @@ final class MoriModel: ObservableObject {
     }
 
     func record(_ text: String) {
-        if events.first?.text == text { return }
-        events.insert(MoriEvent(text: text), at: 0)
-        events = Array(events.prefix(200))
-        if let data = try? JSONEncoder().encode(events) {
-            try? data.write(to: store.directory.appendingPathComponent("events.json"), options: .atomic)
-            try? FileManager.default.setAttributes([.posixPermissions: 0o600],
-                ofItemAtPath: store.directory.appendingPathComponent("events.json").path)
-        }
+        guard events.first?.text != text else { return }
+        events.insert(MoriEvent(text: String(text.prefix(512))), at: 0)
+        if events.count > 200 { events.removeLast(events.count - 200) }
+        if let writer, !needsRepair, canWriteEvents { journal.submit(events, writer: writer) }
     }
 
-    func persist() {
-        state.heartbeat = Date()
-        do { try store.save(state) }
-        catch {
-            savingError = "无法保存保护状态：\(error.localizedDescription)"
+    private func writeFailed(_ error: Error) {
+        savingError = "无法保存保护状态：\(error.localizedDescription)"
+        if state.lockedReason == nil {
             state.lockedReason = "保护状态无法保存，启动门禁保持关闭。"
-        }
-    }
-
-    func refreshLocal() async {
-        guard !checkingLocal else { return }
-        checkingLocal = true
-        defer { checkingLocal = false }
-        let settings = state.settings
-        let capturedRevision = revision
-        let (connection, inspection, installations) = await Task.detached {
-            let connection = LocalInspector.inspectConnection()
-            let installations = InstallationDiscovery.discover(settings: settings)
-            let inspection = ProcessInspector.inspect(settings: settings, installations: installations)
-            return (connection, inspection, installations)
-        }.value
-        guard revision == capturedRevision else { return }
-        if connection.transport != transport {
             revision += 1
-            exit = .unknown("网络路径已变化，等待新的出口检测。")
-            lastNetworkUpdate = .distantPast
+            scheduleStop()
+        }
+        notice = savingError ?? ""
+    }
+
+    @discardableResult
+    private func commit(_ candidate: ProtectionState, repair: Bool = false) -> Bool {
+        guard let writer, !needsRepair || repair else { return false }
+        saveSequence += 1
+        pendingSave = nil
+        do {
+            try disk.sync { try writer.save(candidate, preservingOriginal: repair && needsRepair) }
+            state = candidate
+            needsRepair = false
+            savingError = nil
+            return true
+        } catch { writeFailed(error); return false }
+    }
+
+    /// Enqueue automatic writes in observation order. A confirmed hazard revokes the gate before disk I/O.
+    private func saveObservation() {
+        guard let writer, !needsRepair, savingError == nil else { return }
+        saveSequence += 1
+        let sequence = saveSequence
+        let snapshot = state
+        let (stream, completion) = AsyncStream<Error?>.makeStream()
+        disk.async {
+            do { try writer.save(snapshot); completion.yield(nil) }
+            catch { completion.yield(error) }
+            completion.finish()
+        }
+        pendingSave = Sample(start: clock.now, limit: .seconds(2)) { [weak self] in
+            for await error in stream {
+                guard let self, self.saveSequence == sequence else { return false }
+                self.pendingSave = nil
+                if let error { self.writeFailed(error); return false }
+            }
+            return true
+        }
+    }
+
+    func didWake() {
+        processGeneration += 1
+        revision += 1
+        pathRevision += 1
+        transport = nil
+        localChecked = nil
+        exitChecked = nil
+        processChecked = nil
+        nextExit = nil
+        local = .unknown("系统刚刚唤醒，重新检测代理。")
+        exit = .unknown("系统刚刚唤醒，重新检测出口。")
+        processHealth = .unknown("系统刚刚唤醒，重新检查受保护进程。")
+        record("系统唤醒：旧检测结果已失效，等待重新检查。")
+    }
+
+    func refreshLocal() async { _ = await sampleLocal() }
+
+    private func sampleLocal(after boundary: Instant? = nil) async -> Bool {
+        if let work = localWork {
+            let ok = await work.value()
+            if boundary.map({ work.start >= $0 }) ?? true { return ok }
+            if localWork === work { return false }
+            return await sampleLocal(after: boundary)
+        }
+        let version = revision
+        let start = clock.now
+        let work = Sample(start: start, limit: .seconds(8)) { [weak self, probes] in
+            let result = await probes.connection()
+            guard let self else { return false }
+            defer { self.localWork = nil }
+            guard self.revision == version else { return false }
+            self.publish(result, sampled: start)
+            return self.recent(start, seconds: 8)
+        }
+        localWork = work
+        return await work.value()
+    }
+
+    private func publish(_ connection: NetworkInspection, sampled: Instant) {
+        if transport != connection.transport {
+            pathRevision += 1
             transport = connection.transport
+            exitChecked = nil
+            exit = .unknown("网络路径已变化，等待新的出口检测。")
+            nextExit = nil
         }
-        if let newTransport = connection.transport {
-            if let previous = lastConfirmedTransport, newTransport.requiresProcessRestart(after: previous),
-               state.enabled, state.lockedReason == nil {
-                state.observe(.trip("系统代理路径已切换，已有进程可能仍使用旧代理，请检查并手动恢复。"))
-                record("已锁定：系统代理路径变化，等待手动恢复。")
-                notice = state.lockedReason ?? ""
-            }
-            lastConfirmedTransport = newTransport
-        }
-        if connection.health != local { record("网络检查：\(connection.health.summary)") }
+        let previous = local
         local = connection.health
-        localChecked = Date()
-        localRevision += 1
-        updateProcessHealth(inspection)
-        desktopAvailable = !installations.desktopApplications.isEmpty
-        cliAvailable = !installations.cliCommands.isEmpty
-        applyDecision()
-        persist()
-        if state.enabled, state.lockedReason != nil { await enforceLock() }
-    }
-
-    private func updateProcessHealth(_ inspection: ProcessInspection) {
-        let health = inspection.health
-        if health != processHealth { record("进程检查：\(health.summary)") }
-        processHealth = health
-        processChecked = Date()
-    }
-
-    func refreshExit() async {
-        guard !checking else { return }
-        checking = true
-        defer { checking = false }
-        guard let requestTransport = transport else {
-            exit = .unknown("尚未确认系统代理或隧道路径，暂不发送出口探针。")
-            lastNetworkUpdate = Date()
-            return
-        }
-        let capturedRevision = revision
-        let result = await ExitInspector.inspect(transport: requestTransport)
-        await refreshLocal()
-        guard revision == capturedRevision, transport == requestTransport else { return }
-        exit = result
-        lastChecked = Date()
-        lastNetworkUpdate = Date()
-        switch result {
-        case .known(let observation):
-            if let previous = state.lastIP, previous != observation.ip {
-                record("出口 IP 发生变化；当前地区 \(observation.country)。")
+        localChecked = sampled
+        if let path = connection.transport {
+            if let lastConfirmedTransport, path.requiresProcessRestart(after: lastConfirmedTransport) {
+                trip("系统代理路径已切换，已有进程可能仍使用旧代理，请检查并手动恢复。")
             }
-            if case .wait = decision {} else { recordNetworkResult(observation) }
-        case .unknown(let reason): record(reason)
+            lastConfirmedTransport = path
         }
-        applyDecision()
-        if case .known(let observation) = result { state.lastIP = observation.ip }
-        persist()
-        if state.enabled, state.lockedReason != nil { await enforceLock() }
+        if case .unsafe(let reason) = connection.health { trip(reason) }
+        if previous != local { record("网络检查：\(local.summary)") }
     }
 
-    private func recordNetworkResult(_ observation: ExitObservation) {
-        let entry = "出口检测完成：\(observation.country) · \(decision.mayLaunch ? "规则通过" : "规则未通过")。"
-        if !events.prefix(5).contains(where: { $0.text == entry }) { record(entry) }
+    private func sampleProcesses(after boundary: Instant? = nil) async -> Bool {
+        if let work = processWork {
+            let ok = await work.value()
+            if boundary.map({ work.start >= $0 }) ?? true { return ok }
+            if processWork === work { return false }
+            return await sampleProcesses(after: boundary)
+        }
+        let version = processGeneration
+        let start = clock.now
+        let known = associated
+        let settings = state.settings
+        let work = Sample(start: start, limit: .seconds(8)) { [weak self, probes] in
+            let (installs, result, target) = await probes.processes(settings, known)
+            guard let self else { return false }
+            defer { self.processWork = nil }
+            guard self.processGeneration == version else { return false }
+            let added = self.associated.filter { known[$0.key] != $0.value }
+            self.associated = result.associated.merging(added) { _, new in new }
+            let pids = Set(result.targets.map(\.pid))
+            self.cachedTargets = self.cachedTargets.filter { (result.failureReason != nil || added[$0.pid] != nil) && !pids.contains($0.pid)
+                && $0.kernelStart != nil && self.associated[$0.pid] == $0.kernelStart } + result.targets
+            if self.processHealth != result.health { self.record("进程检查：\(result.health.summary)") }
+            self.processHealth = result.health
+            self.processChecked = start
+            self.desktop = installs.desktopApplications.first
+            self.cli = target
+            self.desktopAvailable = self.desktop != nil
+            self.cliAvailable = target != nil
+            self.scheduleStop()
+            return self.recent(start, seconds: 8)
+        }
+        processWork = work
+        return await work.value()
     }
 
-    private func applyDecision() {
-        let wasLocked = state.lockedReason
-        state.observe(decision)
-        if wasLocked == nil, let reason = state.lockedReason {
-            record("已锁定：\(reason)")
-            notice = "已触发保护：\(reason)"
-            NSSound.beep()
+    func refreshExit() async { _ = await sampleExit() }
+
+    private func sampleExit(after boundary: Instant? = nil) async -> Bool {
+        if let work = exitWork {
+            let ok = await work.value()
+            if boundary.map({ work.start >= $0 }) ?? true { return ok }
+            if exitWork === work { return false }
+            return await sampleExit(after: boundary)
+        }
+        guard let path = transport, recent(localChecked, seconds: 8) else { return false }
+        let version = revision
+        let pathVersion = pathRevision
+        let start = clock.now
+        checking = true
+        let work = Sample(start: start, limit: .seconds(18)) { [weak self, probes] in
+            let result = await probes.exit(path)
+            guard let self else { return false }
+            defer { self.exitWork = nil; self.checking = false }
+            let received = self.clock.now
+            guard self.revision == version, self.pathRevision == pathVersion,
+                  await self.sampleLocal(after: received), self.revision == version,
+                  self.pathRevision == pathVersion, self.transport == path else { return false }
+            self.exit = result
+            self.exitChecked = received
+            self.nextExit = received.advanced(by: .seconds(10))
+            self.lastChecked = Date()
+            if case .trip(let reason) = self.decision { self.trip(reason) }
+            if case .known(let observation) = result {
+                if self.state.lastIP != observation.ip {
+                    if self.state.lastIP != nil { self.record("出口 IP 发生变化，当前地区 \(observation.country)。") }
+                    self.state.lastIP = observation.ip
+                    self.saveObservation()
+                }
+                let entry = "出口检测完成：\(observation.country) · \(self.decision.mayLaunch ? "规则通过" : "规则未通过")。"
+                if !self.events.prefix(5).contains(where: { $0.text == entry }) { self.record(entry) }
+            }
+            if case .unknown(let reason) = result { self.record(reason) }
+            return true
+        }
+        exitWork = work
+        return await work.value()
+    }
+
+    private func trip(_ reason: String) {
+        guard state.enabled else { return }
+        revision += 1
+        guard state.lockedReason == nil else { scheduleStop(); return }
+        state.lockedReason = reason
+        scheduleStop()
+        saveObservation()
+        notice = "已触发保护：\(reason)"
+        record(notice)
+        NSSound.beep()
+    }
+
+    private func revokeStop() {
+        stopAuthorization.cancel()
+        stopAuthorization = StopAuthorization()
+        stopID += 1
+        stopping = false
+    }
+
+    private func scheduleStop() {
+        guard !stopping, state.enabled, state.lockedReason != nil, !cachedTargets.isEmpty else { return }
+        stopping = true
+        let token = stopAuthorization
+        let targets = cachedTargets
+        let identifier = stopID
+        let stop = probes.stop
+        let work = Task.detached { await stop(targets, token) }
+        Task { [weak self] in
+            let result = await work.value
+            guard let self, self.stopID == identifier else { return }
+            self.stopping = false
+            self.record("急停结果：已终止 \(result.stopped)，已退出 \(result.gone)，身份变化 \(result.changed)，待核实 \(result.unreadable)，失败 \(result.failed)。")
         }
     }
 
     func enableProtection() {
-        state.enabled = true
-        record("用户启用保护。锁定期间将持续终止选中的 Claude 进程，包括外部启动。")
-        applyDecision()
-        persist()
-        Task { await refreshLocal(); await refreshExit() }
+        guard writer != nil, !needsRepair, savingError == nil, state.settings.validationError == nil else {
+            notice = savingError ?? "请先修复并保存设置。"; return
+        }
+        var candidate = state
+        candidate.enabled = true
+        candidate.observe(decision)
+        guard commit(candidate) else { return }
+        revision += 1
+        scheduleStop()
+        record("用户启用保护。")
+        recheck()
     }
 
     func pauseProtection() {
-        state.enabled = false
         revision += 1
-        record("用户暂停保护；不再执行急停。已有锁定保持。")
-        persist()
+        revokeStop()
+        state.enabled = false
+        if commit(state) { record("用户暂停保护，已有锁定保持。") }
     }
 
     func saveSettings(_ settings: MoriSettings) {
         if let error = settings.validationError { notice = error; return }
-        state.settings = settings
+        revokeStop()
+        let old = state.settings
+        var candidate = state
+        candidate.settings = settings
+        guard commit(candidate, repair: true) else { notice = savingError ?? "无法保存设置。"; scheduleStop(); return }
         revision += 1
-        exit = .unknown("设置已更改，正在重新检测。")
-        processHealth = .unknown("保护对象设置已更新，正在重新检查受保护进程。")
-        processChecked = .distantPast
-        lastNetworkUpdate = .distantPast
-        savingError = nil
-        persist()
-        record("保护规则已保存；已有锁定不会自动解除。")
-        notice = savingError ?? "设置已保存。"
-        Task { await refreshLocal(); await refreshExit() }
+        processGeneration += 1
+        if (old.protectCLI != settings.protectCLI || old.cliExecutablePath != settings.cliExecutablePath
+            || old.protectDesktop != settings.protectDesktop || old.desktopApplicationPath != settings.desktopApplicationPath) {
+            cachedTargets = []
+            associated = [:]
+        }
+        cli = nil
+        desktop = nil
+        processChecked = nil
+        exitChecked = nil
+        nextExit = nil
+        processHealth = .unknown("设置已更新，等待进程复核。")
+        exit = .unknown("设置已更新，等待出口复核。")
+        notice = "设置已保存。"
+        record(notice)
+        recheck()
     }
 
     func recheck() {
-        Task { await refreshLocal(); await refreshExit() }
+        Task { [weak self] in await self?.refreshLocal(); await self?.refreshExit() }
+        Task { [weak self] in _ = await self?.sampleProcesses() }
     }
 
     private func freshCheck() async -> Decision {
-        guard !checking, !checkingLocal else { return .wait("正在检查，请等待当前检测完成后重试。") }
-        let capturedRevision = revision
-        let oldLocalRevision = localRevision
-        await refreshLocal()
-        await refreshExit()
-        guard revision == capturedRevision, localRevision > oldLocalRevision,
-              Date().timeIntervalSince(lastNetworkUpdate) < 2 else {
-            return .wait("本次检查未完成或设置发生变化，请重试。")
+        guard writer != nil, savingError == nil, !validating else { return .wait("门禁不可用或正在复核，请稍后重试。") }
+        validating = true
+        defer { validating = false }
+        let version = revision
+        let start = clock.now
+        guard await sampleLocal(after: start), revision == version else { return .wait("网络路径或保护状态已变化。") }
+        let path = pathRevision
+        async let inventory = sampleProcesses(after: start)
+        async let observation = sampleExit(after: clock.now)
+        let results = await (inventory, observation)
+        var inventoryFresh = results.0
+        if inventoryFresh, results.1, version == revision, !recent(processChecked, seconds: 8) {
+            inventoryFresh = await sampleProcesses(after: clock.now)
+        }
+        if let write = pendingSave, !(await write.value()) { return .wait("保护状态尚未成功保存。") }
+        guard inventoryFresh, results.1, version == revision, path == pathRevision, savingError == nil else {
+            return .wait("本次检查未完成或保护状态已变化，请重试。")
         }
         return decision
     }
 
+    private func mayLaunch(_ result: Decision) -> Bool {
+        writer != nil && state.enabled && state.lockedReason == nil && savingError == nil && pendingSave == nil
+            && result.mayLaunch && decision.mayLaunch
+    }
+
+    func authorizeCLI(pid: Int32) async -> SessionPermit? {
+        guard state.enabled, state.settings.protectCLI, state.lockedReason == nil,
+              let stamp = ProcessInspector.startTime(pid: pid) else { return nil }
+        let version = revision
+        let result = await freshCheck()
+        guard version == revision, mayLaunch(result), state.settings.protectCLI, let cli,
+              let transport, ProcessInspector.startTime(pid: pid) == stamp else { return nil }
+        return SessionPermit(target: cli, transport: transport, revision: version, pathRevision: pathRevision)
+    }
+
+    func confirmCLI(_ permit: SessionPermit, pid: Int32) -> Bool {
+        guard revision == permit.revision, pathRevision == permit.pathRevision, state.settings.protectCLI,
+              mayLaunch(decision), cli == permit.target, transport == permit.transport, permit.fresh,
+              let stamp = ProcessInspector.startTime(pid: pid) else { return false }
+        associated[pid] = stamp
+        var target = ProcessIdentity(pid: pid, uid: getuid(), started: String(stamp),
+                                     executable: permit.target.executable.path, kernelStart: stamp)
+        target.script = permit.target.script?.path
+        cachedTargets.removeAll { $0.pid == pid }
+        cachedTargets.append(target)
+        return true
+    }
+
     func recover() {
-        guard !recovering else { return }
+        guard !recovering, state.enabled, state.lockedReason != nil else { return }
         recovering = true
+        let version = revision
         Task {
             defer { recovering = false }
-            guard state.enabled else { notice = "请先启用保护，再进行手动恢复。"; return }
             let result = await freshCheck()
-            guard savingError == nil, !stopping, state.recover(result) else {
-                notice = "尚不能解除锁定：请等待检测完成，并确保网络、出口、进程及设置全部通过。"
-                return
+            var candidate = state
+            guard version == revision, savingError == nil, !stopping, candidate.recover(result) else {
+                notice = "尚不能解除锁定，请确认本轮网络、出口和进程检查均已通过。"; return
             }
-            persist()
-            notice = "检查通过，已解除锁定。不会自动重新打开 Claude。"
+            guard commit(candidate) else { return }
+            revision += 1
+            revokeStop()
+            notice = "检查通过，已解除锁定。"
             record(notice)
         }
     }
 
-    func enforceLock() async {
-        guard !stopping, state.enabled, state.lockedReason != nil else { return }
-        stopping = true
-        defer { stopping = false }
-        let settings = state.settings
-        let inspection = await Task.detached { ProcessInspector.inspect(settings: settings) }.value
-        guard state.enabled, state.lockedReason != nil, state.settings == settings else { return }
-        updateProcessHealth(inspection)
-        if let reason = inspection.failureReason {
-            record("急停检查提示：\(reason)")
-        }
-        let targets = inspection.targets
-        guard !targets.isEmpty else { return }
-        let report = await Task.detached { await ProcessStopper.stop(targets) }.value
-        record("急停结果：已终止 \(report.stopped) 个进程，失败 \(report.failed) 个。\(report.inspectionFailed ? "无法完成进程复核，请手动检查。" : "")")
-        let remaining = await Task.detached { ProcessInspector.inspect(settings: settings) }.value
-        guard state.settings == settings else { return }
-        updateProcessHealth(remaining)
-    }
-
     func realStopTest() {
-        guard state.enabled else { notice = "请先启用保护，才能执行真实急停测试。"; return }
+        guard state.enabled else { notice = "请先启用保护。"; return }
+        revision += 1
+        revokeStop()
         state.lockedReason = "用户触发真实急停测试。"
-        persist()
+        scheduleStop()
+        saveObservation()
         record("用户确认真实急停测试，保护进入锁定。")
-        Task { await enforceLock() }
+        Task { _ = await sampleProcesses(after: clock.now) }
     }
 
     func launchDesktop() {
         Task {
+            let version = revision
             let result = await freshCheck()
-            guard state.settings.protectDesktop, savingError == nil, state.permitsLaunch(result) else {
-                notice = "启动门禁未通过：请启用保护、完成检查，并解除锁定。"; return
-            }
-            guard let app = InstallationDiscovery.discover(settings: state.settings).desktopApplications.first else {
-                notice = "未发现 Claude Desktop。可在设置中填写应用路径。"; return
+            let path = pathRevision
+            guard version == revision, state.settings.protectDesktop, mayLaunch(result), let desktop,
+                  await Task.detached(operation: { InstallationDiscovery.validatedDesktopApplication(desktop) }).value == desktop,
+                  version == revision, path == pathRevision, mayLaunch(result) else {
+                notice = "Desktop 门禁未通过，请检查保护状态和安装位置。"; return
             }
             do {
-                _ = try await NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
+                _ = try await NSWorkspace.shared.openApplication(at: desktop, configuration: NSWorkspace.OpenConfiguration())
                 record("启动检查通过，已打开 Claude Desktop。")
             } catch { notice = "无法启动 Claude：\(error.localizedDescription)" }
         }
@@ -368,24 +647,22 @@ final class MoriModel: ObservableObject {
 
     func launchCLI() {
         Task {
+            let version = revision
             let result = await freshCheck()
-            guard state.settings.protectCLI, savingError == nil, state.permitsLaunch(result) else {
-                notice = "启动门禁未通过：请启用保护、完成检查，并解除锁定。"; return
-            }
-            guard ProcessInspector.claudeCommand(settings: state.settings) != nil, let executable = Bundle.main.executableURL else {
-                notice = "未找到 Claude Code，请先安装官方 CLI。"; return
+            guard version == revision, gate != nil, state.settings.protectCLI, mayLaunch(result),
+                  let cli, let executable = Bundle.main.executableURL,
+                  let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
+                notice = "CLI 门禁未通过，请检查保护状态及可核实的 CLI 安装位置。"; return
             }
             do {
-                let script = store.directory.appendingPathComponent(MoriIdentity.launcherFilename)
+                let pin = try JSONEncoder().encode(cli).base64EncodedString()
+                let script = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".command")
                 let quoted = "'" + executable.path.replacingOccurrences(of: "'", with: "'\\''") + "'"
-                try "#!/bin/zsh\nexec \(quoted) \(MoriIdentity.cliArgument)\n".write(to: script, atomically: true, encoding: .utf8)
-                try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
-                guard let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
-                    notice = "未找到 Terminal。"; return
-                }
-                _ = try await NSWorkspace.shared.open([script], withApplicationAt: terminal,
-                                                      configuration: NSWorkspace.OpenConfiguration())
-                record("已请求打开 Claude Code 终端；执行前会再次检查门禁。")
+                try PrivateFile.write(Data("#!/bin/zsh\n/bin/rm -f -- \"$0\"\nexec \(quoted) \(MoriIdentity.cliArgument) --mori-target \(pin)\n".utf8), to: script, mode: 0o700)
+                if let launcher { try? FileManager.default.removeItem(at: launcher) }
+                launcher = script
+                _ = try await NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
+                record("已打开受管终端，执行前将向守护实例再次申请许可。")
             } catch { notice = "无法启动终端：\(error.localizedDescription)" }
         }
     }

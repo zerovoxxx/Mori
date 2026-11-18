@@ -122,6 +122,59 @@ final class CoffeeInspectionTests: XCTestCase {
         let requests = await server.requests
         XCTAssertEqual(requests.filter { $0.path.hasPrefix("/api/geoip/") }.count, 2)
     }
+    func testOversizeResolverResponseIsUnknownWithoutGeolocationFanout() async throws {
+        let body = try JSONEncoder().encode(["dns_servers": (1...100).map { "8.8.8.\($0)" }])
+        let inspector = CoffeeInspector(request: { url, _ in
+            if url.path.contains("geoip") { XCTFail("An incomplete DNS response must not schedule geolocation") }
+            return CoffeeHTTPResponse(data: body, status: 200)
+        }, pause: { _ in })
+        let result = await inspector.dnsResolvers()
+        XCTAssertNil(result.value)
+        XCTAssertNotNil(result.error)
+    }
+
+    func testFallbackLimitsConcurrentRequestsAndTotalWork() async {
+        actor Counter {
+            var current = 0
+            var high = 0
+            var completed = 0
+            func run() async {
+                current += 1
+                high = max(high, current)
+                try? await Task.sleep(for: .milliseconds(3))
+                current -= 1
+                completed += 1
+            }
+        }
+        let counter = Counter()
+        let inspector = CoffeeInspector(request: { url, _ in
+            if url.path.contains("batch") { return CoffeeHTTPResponse(data: Data(), status: 503) }
+            await counter.run()
+            return CoffeeHTTPResponse(data: Data("{}".utf8), status: 200)
+        })
+        let result = await inspector.geolocate((1...100).map { "8.8.8.\($0)" })
+        let total = await counter.completed
+        let peak = await counter.high
+        XCTAssertEqual(result.count, CoffeeInspector.resolverLimit)
+        XCTAssertEqual(total, CoffeeInspector.resolverLimit)
+        XCTAssertLessThanOrEqual(peak, 3)
+    }
+
+    func testDomesticSourceStatusAndDNSCountryEvidence() async throws {
+        let inspector = CoffeeInspector(request: { url, _ in
+            if url.host == "my.ip.cn" {
+                return CoffeeHTTPResponse(data: Data("<b>8.8.8.8</b>".utf8), status: 200, effectiveURL: URL(string: "https://example.invalid/"))
+            }
+            return CoffeeHTTPResponse(data: Data("<b>8.8.8.8</b>".utf8), status: 503, effectiveURL: url)
+        }, pause: { _ in })
+        let result = await inspector.inspect(transport: .tunnel(["fixture"]))
+        XCTAssertNil(result.domestic.value)
+        let missing = CoffeeResolver(ip: "1.1.1.1", geo: nil)
+        let cn = CoffeeResolver(ip: "8.8.8.8", geo: try geo("CN"))
+        XCTAssertEqual(CoffeeRules.dns([missing], claudeCountry: "Japan").level, .unknown)
+        XCTAssertEqual(CoffeeRules.dns([missing, cn], claudeCountry: "Japan").level, .warning)
+    }
+
 }
 
 private actor CoffeeFixtureServer {

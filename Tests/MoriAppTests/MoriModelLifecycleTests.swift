@@ -45,6 +45,19 @@ final class MoriModelLifecycleTests: XCTestCase {
     }
 
     @MainActor
+    func testJournalFinishesBeforeModelTeardownReleasesItsDirectory() throws {
+        for _ in 0..<25 {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            var model: MoriModel? = MoriModel(store: StateStore(directory: directory), startMonitoring: false)
+            model?.record("Final event fixture")
+            model = nil
+            let data = try PrivateFile.read(directory.appendingPathComponent("events.json"), limit: 512 * 1024)
+            XCTAssertEqual(try JSONDecoder().decode([MoriEvent].self, from: data).first?.text, "Final event fixture")
+            try FileManager.default.removeItem(at: directory)
+        }
+    }
+
+    @MainActor
     func testMonitoringReleasesModelAndRemovesWakeObserver() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -5,18 +5,25 @@ import Darwin
 
 @main
 enum MoriEntry {
+    @MainActor static private(set) var startupWriter: StateWriter?
     @MainActor
     static func main() {
-        if CommandLine.arguments.contains(MoriIdentity.cliArgument)
-            || CommandLine.arguments.contains(MoriIdentity.legacyCLIArgument) {
+        if let mode = CommandLine.arguments.dropFirst().first, [MoriIdentity.cliArgument, MoriIdentity.legacyCLIArgument].contains(mode) {
             CLIEntry.run()
         } else {
             let others = [MoriIdentity.bundleIdentifier, MoriIdentity.legacyBundleIdentifier]
                 .flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
                 .filter { $0.processIdentifier != getpid() }
-            if let existing = others.first {
+            if let existing = others.first(where: { $0.isFinishedLaunching && !$0.isTerminated }) {
                 existing.activate(options: [.activateIgnoringOtherApps])
                 return
+            }
+            do { startupWriter = try StateStore().acquireWriter() }
+            catch let error as POSIXError where error.code == .EWOULDBLOCK || error.code == .EAGAIN {
+                others.first?.activate(options: [.activateIgnoringOtherApps])
+                return
+            } catch {
+                // Let the window display migration or storage errors and keep the gate closed.
             }
             MoriApp.main()
         }
@@ -25,7 +32,7 @@ enum MoriEntry {
 
 struct MoriApp: App {
     @NSApplicationDelegateAdaptor(MoriAppDelegate.self) private var appDelegate
-    @StateObject private var model = MoriModel()
+    @StateObject private var model = MoriModel(writer: MoriEntry.startupWriter)
     @StateObject private var coffee = CoffeeModel()
     @StateObject private var vpn = VPNPageModel()
 
@@ -81,56 +88,5 @@ struct MenuContents: View {
         }
         Button("检查并解除锁定") { model.recover() }
             .disabled(model.state.lockedReason == nil || !model.state.enabled)
-    }
-}
-
-enum CLIEntry {
-    static func run() {
-        let semaphore = DispatchSemaphore(value: 0)
-        let task = Task.detached {
-            defer { semaphore.signal() }
-            let store = StateStore()
-            do {
-                let original = try store.load()
-                guard original.enabled, original.lockedReason == nil, original.settings.protectCLI,
-                      Date().timeIntervalSince(original.heartbeat) < 8 else {
-                    fail("守护应用未启用、已锁定或不在线。请在主窗口完成检查。")
-                    return
-                }
-                let connection = LocalInspector.inspectConnection()
-                guard let transport = connection.transport else {
-                    fail("没有可确认的系统代理或隧道路径。")
-                    return
-                }
-                let exit = await ExitInspector.inspect(transport: transport)
-                let confirmed = LocalInspector.inspectConnection()
-                let decision = MoriPolicy.evaluate(settings: original.settings, local: confirmed.health, exit: exit)
-                let current = try store.load()
-                guard confirmed.transport == transport, current.settings == original.settings, current.permitsLaunch(decision),
-                      let command = ProcessInspector.claudeCommand(settings: current.settings) else {
-                    fail("代理或出口检查未通过，或保护状态已变化。Claude Code 未启动。")
-                    return
-                }
-                let originalEnvironment = ProcessInfo.processInfo.environment
-                let environment = transport.cliEnvironment(from: originalEnvironment)
-                for key in originalEnvironment.keys where environment[key] == nil { unsetenv(key) }
-                for (key, value) in environment where originalEnvironment[key] != value { setenv(key, value, 1) }
-                print("保护检查通过，正在启动 Claude Code。")
-                let strings = [command.path] + Array(CommandLine.arguments.dropFirst(2))
-                let pointers = strings.map { strdup($0) } + [nil]
-                defer { pointers.forEach { if let pointer = $0 { free(pointer) } } }
-                command.path.withCString { executable in
-                    pointers.withUnsafeBufferPointer { buffer in _ = execv(executable, buffer.baseAddress!) }
-                }
-                fail("无法执行 Claude Code。")
-            } catch { fail("无法读取保护状态：\(error.localizedDescription)") }
-        }
-        _ = task
-        semaphore.wait()
-        Darwin.exit(1)
-    }
-
-    private static func fail(_ reason: String) {
-        FileHandle.standardError.write(Data("启动被阻止：\(reason)\n".utf8))
     }
 }

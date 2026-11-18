@@ -23,23 +23,27 @@ public struct ProcessIdentity: Equatable {
     public let started: String
     public let executable: String
     public let executableVerified: Bool
+    public let kernelStart: UInt64?
+    public var script: String?
 
-    public init(pid: Int32, uid: UInt32, started: String, executable: String, executableVerified: Bool = true) {
+    public init(pid: Int32, uid: UInt32, started: String, executable: String, executableVerified: Bool = true,
+                kernelStart: UInt64? = nil) {
         self.pid = pid
         self.uid = uid
         self.started = started
         self.executable = executable
         self.executableVerified = executableVerified
+        self.kernelStart = kernelStart
     }
 
-    func resolvingExecutable(_ path: String?) -> ProcessIdentity {
+    func resolvingExecutable(_ path: String?, kernelStart: UInt64? = nil) -> ProcessIdentity {
         guard let path, path.hasPrefix("/") else { return self }
-        return ProcessIdentity(pid: pid, uid: uid, started: started, executable: path)
+        return ProcessIdentity(pid: pid, uid: uid, started: started, executable: path, kernelStart: kernelStart)
     }
 
     public static func parse(_ line: String) -> ProcessIdentity? {
         let fields = line.split(maxSplits: 7, omittingEmptySubsequences: true, whereSeparator: { $0.isWhitespace })
-        guard fields.count == 8, let pid = Int32(fields[0]), let uid = UInt32(fields[1]), pid > 1 else { return nil }
+        guard fields.count == 8, let pid = Int32(fields[0]), let uid = UInt32(fields[1]) ?? Int32(fields[1]).map(UInt32.init(bitPattern:)), pid > 1 else { return nil }
         return ProcessIdentity(pid: pid, uid: uid, started: fields[2...6].joined(separator: " "),
                                executable: String(fields[7]).trimmingCharacters(in: .whitespaces), executableVerified: false)
     }
@@ -47,7 +51,8 @@ public struct ProcessIdentity: Equatable {
 
 public struct ProcessInspection {
     public let targets: [ProcessIdentity]
-    public let failureReason: String?
+    public var failureReason: String?
+    public var associated: [Int32: UInt64] = [:]
 
     public init(targets: [ProcessIdentity], failureReason: String? = nil) {
         self.targets = targets
@@ -62,14 +67,45 @@ public struct ProcessInspection {
 
 public enum ProcessInspector {
     public static func snapshot() -> [ProcessIdentity]? {
-        let result = Command.run("/bin/ps", ["-axo", "pid=,uid=,lstart=,comm="])
-        guard result.status == 0 else { return nil }
-        return result.output.split(separator: "\n").compactMap { line in
-            guard let identity = ProcessIdentity.parse(String(line)) else { return nil }
-            guard identity.uid == getuid(), identity.pid != getpid() else { return identity }
-            return identity.resolvingExecutable(executablePath(pid: identity.pid))
-        }
+        let rows = systemRows()
+        return rows.complete ? rows.processes : nil
     }
+
+    static func parseRows(_ result: CommandResult) -> (processes: [ProcessIdentity], complete: Bool) {
+        var rows: [ProcessIdentity] = []
+        var complete = result.status == 0 && result.outputData.last == 10
+        guard result.status == 0 else { return ([], false) }
+        for line in result.output.split(separator: "\n") {
+            let pid = line.split(maxSplits: 1, whereSeparator: { $0.isWhitespace }).first.flatMap { Int32($0) }
+            if pid == 0 || pid == 1 { continue }
+            if let process = ProcessIdentity.parse(String(line)) { rows.append(process) }
+            else { complete = false }
+        }
+        return (rows, complete && !rows.isEmpty)
+    }
+
+    private static func systemRows() -> (processes: [ProcessIdentity], complete: Bool) {
+        let parsed = parseRows(Command.run("/bin/ps", ["-axo", "pid=,uid=,lstart=,comm="]))
+        let processes = parsed.processes.map { identity -> ProcessIdentity in
+            guard identity.uid == getuid(), identity.pid != getpid(),
+                  let info = info(pid: identity.pid), info.pbi_uid == identity.uid else { return identity }
+            return identity.resolvingExecutable(executablePath(pid: identity.pid), kernelStart: start(info))
+        }
+        return (processes, parsed.complete)
+    }
+
+    static func info(pid: Int32) -> proc_bsdinfo? {
+        var info = proc_bsdinfo()
+        let size = MemoryLayout<proc_bsdinfo>.size
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(size)) == size else { return nil }
+        return info
+    }
+
+    static func start(_ info: proc_bsdinfo) -> UInt64 {
+        info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+    }
+
+    public static func startTime(pid: Int32) -> UInt64? { info(pid: pid).map(start) }
 
     public static func executablePath(pid: Int32) -> String? {
         var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
@@ -202,17 +238,30 @@ public enum ProcessInspector {
                          uid: UInt32 = getuid(), cliExecutable: String? = nil,
                          installations: ClaudeInstallations? = nil,
                          arguments: (Int32) -> [String], lifecycle: (Int32) -> ProcessLifecycle,
-                         workingDirectory: (Int32) -> String? = { _ in nil }) -> ProcessInspection {
+                         workingDirectory: (Int32) -> String? = { _ in nil },
+                         associated: [Int32: UInt64] = [:]) -> ProcessInspection {
         var targets: [ProcessIdentity] = []
         var unresolved = 0
         for identity in processes where identity.uid == uid && identity.pid != getpid() {
             let name = URL(fileURLWithPath: identity.executable).lastPathComponent.lowercased()
             let entryArguments = settings.protectCLI && ["node", "bun"].contains(name) ? arguments(identity.pid) : []
-            let directory = entryArguments.count > 1 ? workingDirectory(identity.pid) : nil
+            let runtime = settings.protectCLI && ["node", "bun"].contains(name)
+            let directory = runtime ? workingDirectory(identity.pid) : nil
+            let entry = runtime ? InstallationDiscovery.scriptArgument(entryArguments, workingDirectory: directory) : nil
+            let packageCandidate = runtime && entry == nil && installations?.scriptEntrypoints.contains { script in
+                let package = URL(fileURLWithPath: script).deletingLastPathComponent().path
+                return directory == package || entryArguments.dropFirst().contains(script)
+            } == true
             if isProtected(identity, settings: settings, uid: uid, cliExecutable: cliExecutable,
                            arguments: entryArguments, installations: installations, workingDirectory: directory) {
-                targets.append(identity)
-            } else if hasUnresolvedCandidate(identity, settings: settings, uid: uid,
+                var target = identity
+                if identity.kernelStart != nil {
+                    target.script = entry
+                }
+                targets.append(target)
+            } else if packageCandidate || (associated[identity.pid] != nil
+                        && (identity.kernelStart == nil || associated[identity.pid] == identity.kernelStart))
+                        || hasUnresolvedCandidate(identity, settings: settings, uid: uid,
                                              cliExecutable: cliExecutable, arguments: entryArguments,
                                              installations: installations, workingDirectory: directory) {
                 // A process that has exited cannot send traffic and must not keep the gate closed.
@@ -224,52 +273,110 @@ public enum ProcessInspector {
         return ProcessInspection(targets: targets, failureReason: reason)
     }
 
-    public static func inspect(settings: MoriSettings, installations: ClaudeInstallations? = nil) -> ProcessInspection {
-        inspect(snapshot(), settings: settings, installations: installations)
+    public static func inspect(settings: MoriSettings, installations: ClaudeInstallations? = nil,
+                               associated: [Int32: UInt64] = [:]) -> ProcessInspection {
+        let rows = systemRows()
+        var result = inspect(rows.processes, settings: settings, installations: installations, associated: associated)
+        if !rows.complete { result.failureReason = "系统进程列表不完整，等待重新检查。" }
+        // Retain unresolved associations across incomplete samples, but never across PID reuse.
+        result.associated = associated.filter { pid, stamp in
+            if let info = info(pid: pid) { return start(info) == stamp && info.pbi_status != UInt32(SZOMB) }
+            return lifecycle(pid: pid) != .gone
+        }
+        if !result.associated.isEmpty {
+            let listed = Set(rows.processes.map(\.pid))
+            if result.associated.keys.contains(where: { !listed.contains($0) }) {
+                result.failureReason = "有仍在运行的受管进程缺少枚举记录，等待复核。"
+            }
+        }
+        for target in result.targets {
+            if let stamp = target.kernelStart { result.associated[target.pid] = stamp }
+        }
+        return result
     }
 
     static func inspect(_ processes: [ProcessIdentity]?, settings: MoriSettings,
-                        installations: ClaudeInstallations?) -> ProcessInspection {
+                        installations: ClaudeInstallations?, associated: [Int32: UInt64] = [:]) -> ProcessInspection {
         guard let processes else {
             return ProcessInspection(targets: [], failureReason: "无法读取系统进程列表，启动门禁保持关闭。")
         }
         let matchingInstallations = installations?.includingRunningDesktopApplications(from: processes)
             ?? InstallationDiscovery.discover(settings: settings, processes: processes)
-        return evaluate(processes, settings: settings, installations: matchingInstallations,
-                        arguments: arguments, lifecycle: lifecycle, workingDirectory: workingDirectory)
+        var result = evaluate(processes, settings: settings, installations: matchingInstallations,
+                              arguments: arguments, lifecycle: lifecycle, workingDirectory: workingDirectory,
+                              associated: associated)
+        if settings.protectCLI && matchingInstallations.incomplete {
+            result.failureReason = "安装目录未能完整检查，启动门禁保持关闭。"
+        }
+        return result
     }
 }
 
 public struct StopReport {
     public var stopped = 0
     public var failed = 0
-    public var inspectionFailed = false
+    public var gone = 0
+    public var changed = 0
+    public var unreadable = 0
+    public var inspectionFailed: Bool { unreadable > 0 }
     public init() {}
 }
 
+/// Revocation and the actual signal are ordered under the same lock.
+public final class StopAuthorization: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = true
+    public init() {}
+    public func cancel() { lock.withLock { active = false } }
+    fileprivate func signal(_ pid: Int32, _ number: Int32) -> Bool {
+        lock.withLock { active && (kill(pid, number) == 0 || errno == ESRCH) }
+    }
+    fileprivate var valid: Bool { lock.withLock { active } }
+}
+
 public enum ProcessStopper {
-    public static func stop(_ targets: [ProcessIdentity]) async -> StopReport {
+    private enum Status { case matches, gone, changed, unreadable }
+
+    private static func status(_ target: ProcessIdentity) -> Status {
+        guard target.executableVerified, target.uid == getuid(), target.pid > 1, target.pid != getpid(),
+              let stamp = target.kernelStart else { return .unreadable }
+        guard let info = ProcessInspector.info(pid: target.pid) else {
+            return ProcessInspector.lifecycle(pid: target.pid) == .gone ? .gone : .unreadable
+        }
+        if info.pbi_status == UInt32(SZOMB) { return .gone }
+        guard info.pbi_uid == target.uid, ProcessInspector.start(info) == stamp else { return .changed }
+        guard let path = ProcessInspector.executablePath(pid: target.pid) else { return .unreadable }
+        guard path == target.executable else { return .changed }
+        if let script = target.script {
+            let args = ProcessInspector.arguments(pid: target.pid)
+            guard let live = InstallationDiscovery.scriptArgument(args, workingDirectory: ProcessInspector.workingDirectory(pid: target.pid)) else { return .unreadable }
+            if live != script { return .changed }
+        }
+        return ProcessInspector.startTime(pid: target.pid) == stamp ? .matches : .unreadable
+    }
+
+    public static func stop(_ targets: [ProcessIdentity], authorization: StopAuthorization = StopAuthorization()) async -> StopReport {
         var report = StopReport()
-        guard let current = ProcessInspector.snapshot() else { report.inspectionFailed = true; return report }
-        let verified = targets.filter { target in
-            target.executableVerified && current.contains(target) && target.uid == getuid() && target.pid != getpid()
-        }
-        for target in verified {
-            if kill(target.pid, SIGTERM) != 0 && errno != ESRCH { report.failed += 1 }
-        }
-        try? await Task.sleep(nanoseconds: 800_000_000)
-        guard let remaining = ProcessInspector.snapshot() else { report.inspectionFailed = true; return report }
-        for target in verified {
-            if remaining.contains(target) {
-                if kill(target.pid, SIGKILL) != 0 && errno != ESRCH { report.failed += 1 }
+        var pending = targets
+        for signal in [SIGTERM, SIGKILL, 0] {
+            var next: [ProcessIdentity] = []
+            for target in pending {
+                guard authorization.valid, !Task.isCancelled else { return report }
+                switch status(target) {
+                case .gone:
+                    if signal == SIGTERM { report.gone += 1 } else { report.stopped += 1 }
+                case .changed: report.changed += 1
+                case .unreadable: report.unreadable += 1
+                case .matches:
+                    if signal != 0 && authorization.signal(target.pid, signal) { next.append(target) }
+                    else if authorization.valid { report.failed += 1 }
+                }
             }
+            guard !next.isEmpty else { break }
+            pending = next
+            do { try await Task.sleep(nanoseconds: signal == SIGTERM ? 800_000_000 : 150_000_000) }
+            catch { return report }
         }
-        try? await Task.sleep(nanoseconds: 150_000_000)
-        guard let final = ProcessInspector.snapshot() else { report.inspectionFailed = true; return report }
-        report.stopped = verified.filter { target in
-            !final.contains { $0.pid == target.pid && $0.uid == target.uid && $0.started == target.started }
-        }.count
-        report.failed = max(report.failed, verified.count - report.stopped)
         return report
     }
 }

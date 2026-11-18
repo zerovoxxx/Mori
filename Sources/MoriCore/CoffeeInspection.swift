@@ -116,6 +116,7 @@ public struct CoffeeReport {
 struct CoffeeHTTPResponse {
     let data: Data
     let status: Int
+    var effectiveURL: URL? = nil
 }
 
 /// Public website endpoints only. No Claude credentials, analytics, or /api/session uploads.
@@ -135,7 +136,7 @@ public struct CoffeeInspector {
         let inspector = CoffeeInspector { url, timeout in
             let response = try await ProbeHTTP.request(url, transport: transport, timeout: timeout,
                                                        maximumBytes: 1_048_576, noCache: url.path == "/cdn-cgi/trace")
-            return CoffeeHTTPResponse(data: response.data, status: response.status)
+            return CoffeeHTTPResponse(data: response.data, status: response.status, effectiveURL: response.url)
         }
         return await inspector.inspect(transport: transport, progress: progress)
     }
@@ -178,13 +179,13 @@ public struct CoffeeInspector {
             do {
                 try Task.checkCancellation()
                 let response = try await request(URL(string: address)!, 5)
+                guard response.status == 200, response.effectiveURL.map({ $0.scheme == "https" && $0.host == URL(string: address)?.host }) ?? true else { continue }
+                // Accept an address displayed as a value. An IP in an error message, link or asset URL is not an exit.
                 let text = String(decoding: response.data, as: UTF8.self)
-                let expression = try NSRegularExpression(pattern: #"\d+\.\d+\.\d+\.\d+"#)
-                if let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-                   let range = Range(match.range, in: text),
-                   let ip = IPAddress.normalized(String(text[range])), IPAddress.isPublic(ip) {
-                    return .success(ip)
-                }
+                let pattern = #"(?i)(?:^|>|您的IP(?:地址)?[是为：:\s]*|当前IP[：:\s]*)\s*\[?((?:\d{1,3}\.){3}\d{1,3})\]?\s*(?:<|$)"#
+                if let match = text.range(of: pattern, options: .regularExpression),
+                   let digits = text[match].range(of: #"(?:\d{1,3}\.){3}\d{1,3}"#, options: .regularExpression),
+                   let ip = IPAddress.normalized(String(text[digits])), IPAddress.isPublic(ip) { return .success(ip) }
             } catch { if Task.isCancelled { break } }
         }
         return .failure("未取得国内出口 IP")
@@ -200,21 +201,57 @@ public struct CoffeeInspector {
     }
 
     func geolocate(_ addresses: [String]) async -> [String: CoffeeGeo] {
-        let ips = Array(Set(addresses.filter { IPAddress.normalized($0) != nil })).sorted()
+        var ordered: [String] = []
+        var unique: Set<String> = []
+        for address in addresses {
+            guard !Task.isCancelled else { break }
+            guard let ip = IPAddress.normalized(address) else { continue }
+            if unique.insert(ip).inserted { ordered.append(ip) }
+            if ordered.count == Self.resolverLimit { break }
+        }
+        let ips = ordered.sorted()
         if ips.count > 1 {
             let result: CoffeeResult<[String: CoffeeGeo]> = await json("/api/geoip-batch?ips=" + ips.joined(separator: ","), timeout: 5)
-            if let values = result.value { return values.filter { ips.contains($0.key) } }
+            if let values = result.value { return values.filter { unique.contains($0.key) } }
         }
         return await withTaskGroup(of: (String, CoffeeGeo?).self) { group in
-            for ip in ips {
-                group.addTask {
+            var remaining = ips.makeIterator()
+            func enqueue() {
+                guard !Task.isCancelled, let ip = remaining.next() else { return }
+                _ = group.addTaskUnlessCancelled {
                     let result: CoffeeResult<CoffeeGeo> = await self.json("/api/geoip/\(ip)", timeout: 5)
                     return (ip, result.value)
                 }
             }
+            for _ in 0..<3 { enqueue() }
             var values: [String: CoffeeGeo] = [:]
-            for await (ip, geo) in group { values[ip] = geo }
+            for await (ip, geo) in group {
+                values[ip] = geo
+                enqueue()
+            }
             return values
+        }
+    }
+
+    static let resolverLimit = 16
+
+    private struct DNSResult: Decodable {
+        let ips: [String]
+        enum CodingKeys: String, CodingKey { case dns_servers }
+        init(from decoder: Decoder) throws {
+            let keys = try decoder.container(keyedBy: CodingKeys.self)
+            var array = try keys.nestedUnkeyedContainer(forKey: .dns_servers)
+            var seen: Set<String> = []
+            var addresses: [String] = []
+            var inspected = 0
+            while !array.isAtEnd {
+                inspected += 1
+                guard inspected <= 256 else { throw CoffeeError.invalidResponse }
+                guard let ip = IPAddress.normalized(try array.decode(String.self)) else { throw CoffeeError.invalidResponse }
+                if seen.insert(ip).inserted { addresses.append(ip) }
+                guard addresses.count <= CoffeeInspector.resolverLimit else { throw CoffeeError.invalidResponse }
+            }
+            ips = addresses
         }
     }
 
@@ -224,7 +261,6 @@ public struct CoffeeInspector {
             if Task.isCancelled { return .failure("检测已取消") }
             _ = try? await request(URL(string: "https://\(token)-\(index).d.ip.net.coffee/pixel.gif?_=\(Int(Date().timeIntervalSince1970 * 1000))")!, 2)
         }
-        struct DNSResult: Decodable { let dns_servers: [String] }
         do { try await pause(1_500_000_000) } catch { return .failure("检测已取消") }
         var successfulResponse = false
         var addresses: [String] = []
@@ -233,9 +269,9 @@ public struct CoffeeInspector {
             let result: CoffeeResult<DNSResult> = await json("/api/dns/result/\(token)", timeout: 3)
             if let response = result.value {
                 successfulResponse = true
-                addresses = response.dns_servers.filter { IPAddress.normalized($0) != nil }
+                addresses = response.ips
                 if !addresses.isEmpty { break }
-            } else if let error = result.error { failure = error }
+            } else if let error = result.error { successfulResponse = false; failure = error }
             if attempt == 0 {
                 do { try await pause(1_500_000_000) } catch { return .failure("检测已取消") }
             }

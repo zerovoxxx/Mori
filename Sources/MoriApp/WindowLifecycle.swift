@@ -19,7 +19,7 @@ struct MainWindowReopenHandler: ViewModifier {
 
     func body(content: Content) -> some View {
         content.onAppear {
-            delegate.openMainWindow = { openWindow(id: "main") }
+            delegate.openMainWindow = { [openWindow] in openWindow(id: "main") }
         }
     }
 }

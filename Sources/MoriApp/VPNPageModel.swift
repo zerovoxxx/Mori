@@ -273,7 +273,7 @@ final class VPNPageModel: ObservableObject {
         invalidate("出口 IP 已变化，正在复核本地状态。")
     }
     private func invalidate(_ reason: String) {
-        guard visible else { return }
+        attemptedRevision = nil
         stopInspection()
         attemptOutcome = .invalidated
         cachedReport = nil; report = nil; stale = true

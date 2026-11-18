@@ -48,10 +48,17 @@ enum VPNPageCollector {
         let endpoint: ProxyEndpoint
         if case .https(let actual)? = local.proxy, VPNPageInspector.isFixedEndpoint(actual) { endpoint = actual }
         else { endpoint = ProxyEndpoint(host: "127.0.0.1", port: 7892)! }
-        let connection = Task.detached { LocalInspector.checkEndpoint(endpoint) }
-        local.endpointReachability = await withTaskCancellationHandler(operation: { await connection.value },
-                                                                      onCancel: { connection.cancel() })
-        return VPNPageSample(local: local, identity: await identity(reachability: local.endpointReachability))
+        let hosts = endpoint.host == "localhost" ? ["127.0.0.1", "::1"] : [endpoint.host]
+        let connection = Task.detached {
+            hosts.map { LocalInspector.checkEndpoint(ProxyEndpoint(host: $0, port: endpoint.port)!) }
+        }
+        let checks = await withTaskCancellationHandler(operation: { await connection.value }, onCancel: { connection.cancel() })
+        let reachable = zip(hosts, checks).compactMap { $1 == .reachable ? $0 : nil }
+        local.endpointReachability = !reachable.isEmpty ? .reachable : (checks.allSatisfy { $0 == .refused } ? .refused : .unavailable)
+        var evidence = await identity(reachability: local.endpointReachability, hosts: Set(reachable.isEmpty ? hosts : reachable))
+        evidence.selectedHost = reachable.first
+        if checks.contains(.unavailable) { evidence.ownershipKnown = false }
+        return VPNPageSample(local: local, identity: evidence)
     }
 
     struct ProcessRow { let pid: Int32; let executable: String }
@@ -123,8 +130,18 @@ enum VPNPageCollector {
     }
 
     struct Listeners: Equatable {
-        var endpoint = false
+        var hosts: Set<String> = []
+        var endpoint: Bool { !hosts.isEmpty }
         var tunnels: Set<String> = []
+    }
+
+    private static func loopback(_ address: String, family: String?) -> String? {
+        switch address {
+        case "127.0.0.1:7892", "127.0.0.1.7892", "0.0.0.0:7892": return family != "IPv6" ? "127.0.0.1" : nil
+        case "[::1]:7892", "::1.7892", "::1:7892", "[::]:7892", "::.7892": return family != "IPv4" ? "::1" : nil
+        case "*:7892", "*.7892": return family == "IPv4" ? "127.0.0.1" : (family == "IPv6" ? "::1" : nil)
+        default: return nil
+        }
     }
 
     /// Only local TCP Listen rows survive; Established remote connections are discarded.
@@ -152,33 +169,40 @@ enum VPNPageCollector {
                   let end = fields[0].range(of: "<->"), let start = fields[0].firstIndex(of: " ") else { continue }
             guard ["*:*", "*.*"].contains(String(fields[0][end.upperBound...])) else { return nil }
             let address = String(fields[0][fields[0].index(after: start)..<end.lowerBound])
-            if ["127.0.0.1:7892", "[::1]:7892", "::1.7892", "::1:7892", "*:7892", "*.7892", "0.0.0.0:7892"].contains(address) { value.endpoint = true }
+            if (fields[1].isEmpty || fields[1] == "lo0"),
+               let host = loopback(address, family: fields[0].hasPrefix("tcp4 ") ? "IPv4" : "IPv6") { value.hosts.insert(host) }
             if fields[1].range(of: "^(utun|tun|tap|ppp)[0-9]+$", options: .regularExpression) != nil { value.tunnels.insert(fields[1]) }
         }
         return value
     }
 
-    static func lsof(_ result: CommandResult) -> Set<Int32>? {
+    static func lsof(_ result: CommandResult) -> [String: Set<Int32>]? {
         guard result.status == 0, result.output.hasSuffix("\n"), !result.output.isEmpty else { return nil }
-        var pids: Set<Int32> = []
+        var pids: [String: Set<Int32>] = [:]
+        var family: String?
         var current: Int32?
         var hasName = false
         for line in result.output.split(separator: "\n") {
             if line.hasPrefix("p"), let pid = Int32(line.dropFirst()), pid > 1 {
                 if current != nil && !hasName { return nil }
                 current = pid
+                family = nil
                 hasName = false
+            } else if line == "tIPv4" || line == "tIPv6" {
+                family = String(line.dropFirst())
             } else if line.hasPrefix("n"), line.hasSuffix(":7892"), let pid = current {
                 hasName = true
                 let address = String(line.dropFirst())
-                if ["127.0.0.1:7892", "[::1]:7892", "*:7892", "0.0.0.0:7892", "[::]:7892"].contains(address) { pids.insert(pid) }
+                if let host = loopback(address, family: family) { pids[host, default: []].insert(pid) }
+                else if address == "*:7892" && family == nil { pids["*", default: []].insert(pid) }
+                family = nil
             } else { return nil }
         }
         guard hasName else { return nil }
         return pids.isEmpty ? nil : pids
     }
 
-    static func identity(reachability: ProxyReachability, run: Runner = run,
+    static func identity(reachability: ProxyReachability, hosts: Set<String> = ["127.0.0.1"], run: Runner = run,
                          resolve: (Int32) -> VPNPageInstance? = instance) async -> VPNPageIdentity {
         var identity = VPNPageIdentity()
         let processes = await run("/bin/ps", ["-axo", "pid=,uid=,lstart=,comm="])
@@ -187,18 +211,19 @@ enum VPNPageCollector {
             if let value = resolve(row.pid) { identity.instances.append(value) }
             else { identity.enumerationComplete = false }
         }
-        let port = await run("/usr/sbin/lsof", ["-nP", "-iTCP:7892", "-sTCP:LISTEN", "-Fpn"])
-        var ownerPIDs = lsof(port) ?? []
+        let port = await run("/usr/sbin/lsof", ["-nP", "-iTCP:7892", "-sTCP:LISTEN", "-Fptn"])
+        var bindings = lsof(port) ?? [:]
         let cores = identity.instances.filter { $0.role == .core }
         if cores.count > 8 { identity.enumerationComplete = false }
         for core in cores.prefix(8) {
             if Task.isCancelled { identity.enumerationComplete = false; break }
             let result = await run("/usr/bin/nettop", ["-n", "-L", "1", "-p", String(core.pid), "-J", "interface,state"])
             if let listeners = nettop(result, pid: core.pid) {
-                if listeners.endpoint { ownerPIDs.insert(core.pid) }
+                for host in listeners.hosts { bindings[host, default: []].insert(core.pid) }
                 identity.tunnelListeners[core.pid] = listeners.tunnels
             }
         }
+        let ownerPIDs = Set(hosts.flatMap { bindings[$0] ?? [] })
         for pid in ownerPIDs.sorted() {
             if let value = resolve(pid) {
                 identity.owners.append(value)
@@ -208,7 +233,8 @@ enum VPNPageCollector {
             } else { identity.enumerationComplete = false }
         }
         // Root-invisible lsof emptiness alone never proves absence of listeners.
-        identity.ownershipKnown = !identity.owners.isEmpty || (reachability == .refused && ownerPIDs.isEmpty)
+        identity.ownershipKnown = bindings["*"] == nil && ((!identity.owners.isEmpty && hosts.allSatisfy { bindings[$0]?.isEmpty == false })
+            || (reachability == .refused && ownerPIDs.isEmpty))
         var invalidPIDs: Set<Int32> = []
         for value in identity.instances + identity.owners {
             if resolve(value.pid) != value {

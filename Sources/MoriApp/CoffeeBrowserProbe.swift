@@ -7,6 +7,7 @@ import WebKit
 @MainActor
 final class CoffeeBrowserProbe: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
     private var webView: WKWebView?
+    private var navigation: WKNavigation?
     private var completion: CheckedContinuation<CoffeeResult<CoffeeBrowserSnapshot>, Never>?
     private var timeout: Task<Void, Never>?
     private var identifier = ""
@@ -21,15 +22,19 @@ final class CoffeeBrowserProbe: NSObject, WKScriptMessageHandler, WKNavigationDe
             await withCheckedContinuation { continuation in
                 guard !Task.isCancelled else { continuation.resume(returning: .failure("浏览器检测已取消")); return }
                 completion = continuation
-                let configuration = WKWebViewConfiguration()
-                configuration.websiteDataStore = .nonPersistent()
-                configuration.userContentController.add(self, name: "coffee")
-                let view = WKWebView(frame: .zero, configuration: configuration)
-                webView = view
+                let view: WKWebView
+                if let webView { view = webView }
+                else {
+                    let configuration = WKWebViewConfiguration()
+                    configuration.websiteDataStore = .nonPersistent()
+                    view = WKWebView(frame: .zero, configuration: configuration)
+                    webView = view
+                }
+                view.configuration.userContentController.add(self, name: "coffee")
                 view.navigationDelegate = self
                 let html = "<!doctype html><html><meta charset='utf-8'><body><script>const probeID = '"
                     + identifier + "';" + Self.script + "</script></body></html>"
-                view.loadHTMLString(html, baseURL: CoffeeInspector.sourceURL)
+                navigation = view.loadHTMLString(html, baseURL: CoffeeInspector.sourceURL)
                 timeout = Task { [weak self] in
                     // Allow WebKit's first process launch in addition to the site's 5s ICE collection.
                     do { try await Task.sleep(nanoseconds: 20_000_000_000) } catch { return }
@@ -48,12 +53,15 @@ final class CoffeeBrowserProbe: NSObject, WKScriptMessageHandler, WKNavigationDe
     func cancel() { finish(.failure("浏览器检测已取消")) }
 
     private func finish(_ result: CoffeeResult<CoffeeBrowserSnapshot>) {
+        guard completion != nil else { return }
+        identifier = ""
+        navigation = nil
         timeout?.cancel()
         timeout = nil
         webView?.configuration.userContentController.removeScriptMessageHandler(forName: "coffee")
         webView?.stopLoading()
         webView?.navigationDelegate = nil
-        webView = nil
+        webView?.loadHTMLString("", baseURL: nil)
         let pending = completion
         completion = nil
         pending?.resume(returning: result)
@@ -71,16 +79,16 @@ final class CoffeeBrowserProbe: NSObject, WKScriptMessageHandler, WKNavigationDe
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        if self.webView === webView { phase = "等待浏览器检测结果" }
+        if self.webView === webView, self.navigation === navigation { phase = "等待浏览器检测结果" }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        guard webView === self.webView else { return }
+        guard webView === self.webView, self.navigation === navigation else { return }
         finish(.failure("无法建立浏览器检测环境"))
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        guard webView === self.webView else { return }
+        guard webView === self.webView, self.navigation === navigation else { return }
         finish(.failure("浏览器检测环境加载失败"))
     }
 

@@ -3,7 +3,7 @@ import CFNetwork
 import Network
 import SystemConfiguration
 
-public struct ProxyEndpoint: Equatable {
+public struct ProxyEndpoint: Equatable, Codable, Sendable {
     public let host: String
     public let port: Int
 
@@ -22,7 +22,7 @@ public struct ProxyEndpoint: Equatable {
     }
 }
 
-public enum NetworkTransport: Equatable {
+public enum NetworkTransport: Equatable, Codable, Sendable {
     case tunnel([String])
     case systemHTTPS(ProxyEndpoint)
 
@@ -196,6 +196,11 @@ public enum LocalInspector {
         }
     }
 
+    public static func currentConnection() async -> NetworkInspection {
+        let work = Task.detached { inspectConnection() }
+        return await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
+    }
+
     public static func inspectConnection() -> NetworkInspection {
         guard let values = SCDynamicStoreCopyProxies(nil) as? [String: Any] else {
             return NetworkInspection(health: .unknown("无法读取 macOS 系统代理设置。"))
@@ -228,8 +233,11 @@ public enum LocalInspector {
             }
         }
         connection.start(queue: DispatchQueue(label: "mori.proxy-probe"))
-        let status = semaphore.wait(timeout: .now() + 2)
-        connection.cancel()
-        return status == .success ? outcome.get() : .unavailable
+        defer { connection.cancel() }
+        let end = DispatchTime.now() + 2
+        while !Task.isCancelled && DispatchTime.now() < end {
+            if semaphore.wait(timeout: min(end, DispatchTime.now() + .milliseconds(100))) == .success { return outcome.get() }
+        }
+        return .unavailable
     }
 }

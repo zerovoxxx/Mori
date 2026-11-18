@@ -1,10 +1,15 @@
 import AppKit
+import Darwin
 import Foundation
 
 public struct ClaudeInstallations {
     public var desktopApplications: [URL]
     public var cliCommands: [URL]
     public var nativeExecutables: Set<String>
+    public var incomplete = false
+    var requestedCLI: String?
+    var runtimeDirectory: String?
+    var nativeVersionDirectory: String?
     public var scriptEntrypoints: Set<String>
 
     public init(desktopApplications: [URL] = [], cliCommands: [URL] = [],
@@ -16,6 +21,7 @@ public struct ClaudeInstallations {
     }
 
     public func containsDesktopExecutable(_ path: String) -> Bool {
+        guard !desktopApplications.isEmpty, path.range(of: ".app/", options: .caseInsensitive) != nil else { return false }
         let path = InstallationDiscovery.canonical(path)
         return desktopApplications.contains {
             let root = InstallationDiscovery.canonical($0.appendingPathComponent("Contents").path) + "/"
@@ -29,6 +35,17 @@ public struct ClaudeInstallations {
         var result = self
         var seen = Set(desktopApplications.map(\.path))
         for process in processes where process.uid == getuid() && process.executableVerified {
+            if let root = nativeVersionDirectory, process.executable.hasPrefix(root + "/"),
+               URL(fileURLWithPath: process.executable).deletingLastPathComponent().path == root,
+               InstallationDiscovery.isNativeExecutable(process.executable) {
+                result.nativeExecutables.insert(process.executable)
+            }
+            if incomplete, URL(fileURLWithPath: process.executable).lastPathComponent == "claude",
+               InstallationDiscovery.packageEntrypoint(containing: process.executable) != nil,
+               InstallationDiscovery.isNativeExecutable(process.executable) {
+                result.nativeExecutables.insert(InstallationDiscovery.canonical(process.executable))
+            }
+            guard process.executable.range(of: ".app/", options: .caseInsensitive) != nil else { continue }
             if let app = InstallationDiscovery.desktopApplication(containingExecutable: process.executable),
                seen.insert(app.path).inserted {
                 result.desktopApplications.append(app)
@@ -49,8 +66,7 @@ public enum InstallationDiscovery {
     }
 
     static func readJSON(_ url: URL) -> [String: Any]? {
-        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-              size <= 1_048_576, let data = try? Data(contentsOf: url),
+        guard let data = try? PrivateFile.read(url, limit: 1_048_576),
               let values = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         return values
     }
@@ -75,16 +91,42 @@ public enum InstallationDiscovery {
         return nil
     }
 
-    private static func versionBinDirectories(_ root: URL, suffix: String = "bin") -> [URL] {
-        guard let children = try? FileManager.default.contentsOfDirectory(at: root,
-            includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return [] }
-        return children.sorted { $0.lastPathComponent > $1.lastPathComponent }.prefix(256).compactMap {
-            guard (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return nil }
-            return $0.appendingPathComponent(suffix, isDirectory: true)
+    /// Stream immediate children. Hitting the budget is an incomplete inventory.
+    private static func children(_ root: URL, incomplete: inout Bool) -> [URL] {
+        guard let directory = opendir(root.path) else {
+            if errno != ENOENT { incomplete = true }
+            return []
         }
+        defer { closedir(directory) }
+        var result: [URL] = []
+        var scanned = 0
+        while true {
+            errno = 0
+            guard let entry = readdir(directory) else {
+                if errno != 0 { incomplete = true }
+                break
+            }
+            scanned += 1
+            if scanned > 258 { incomplete = true; break }
+            let name = withUnsafeBytes(of: &entry.pointee.d_name) { buffer in
+                String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+            }
+            if !name.hasPrefix(".") { result.append(root.appendingPathComponent(name)) }
+        }
+        return result
     }
 
     static func commandCandidates(home: URL, environment: [String: String], customPath: String) -> [URL] {
+        var incomplete = false
+        return commandCandidates(home: home, environment: environment, customPath: customPath, incomplete: &incomplete)
+    }
+
+    private static func commandCandidates(home: URL, environment: [String: String], customPath: String,
+                                          incomplete: inout Bool) -> [URL] {
+        func versionBinDirectories(_ root: URL, suffix: String = "bin") -> [URL] {
+            children(root, incomplete: &incomplete).sorted { $0.lastPathComponent.compare($1.lastPathComponent, options: .numeric) == .orderedDescending }
+                .map { $0.appendingPathComponent(suffix, isDirectory: true) }
+        }
         var candidates: [URL] = []
         if !customPath.isEmpty { candidates.append(URL(fileURLWithPath: canonical(customPath))) }
         var directories = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
@@ -161,14 +203,20 @@ public enum InstallationDiscovery {
     }
 
     static func isNativeExecutable(_ path: String) -> Bool {
-        guard !["node", "bun"].contains(URL(fileURLWithPath: path).lastPathComponent.lowercased()),
-              let handle = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else { return false }
-        defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: 4), data.count == 4 else { return false }
+        !["node", "bun"].contains(URL(fileURLWithPath: path).lastPathComponent.lowercased()) && hasMachOMagic(path)
+    }
+
+    static func hasMachOMagic(_ path: String) -> Bool {
+        guard let data = try? PrivateFile.read(URL(fileURLWithPath: path), limit: 4, prefixOnly: true),
+              data.count == 4 else { return false }
+        return hasMachOMagic(data)
+    }
+
+    private static func hasMachOMagic(_ data: Data) -> Bool {
         let magic = [UInt8](data)
         return [[0xcf, 0xfa, 0xed, 0xfe], [0xce, 0xfa, 0xed, 0xfe], [0xfe, 0xed, 0xfa, 0xcf],
                 [0xfe, 0xed, 0xfa, 0xce], [0xca, 0xfe, 0xba, 0xbe], [0xbe, 0xba, 0xfe, 0xca],
-                [0xca, 0xfe, 0xba, 0xbf]].contains(magic)
+                [0xca, 0xfe, 0xba, 0xbf], [0xbf, 0xba, 0xfe, 0xca]].contains(magic)
     }
 
     public static func discover(settings: MoriSettings = MoriSettings(),
@@ -176,6 +224,7 @@ public enum InstallationDiscovery {
                                 environment: [String: String] = ProcessInfo.processInfo.environment,
                                 home: URL = FileManager.default.homeDirectoryForCurrentUser) -> ClaudeInstallations {
         var result = ClaudeInstallations()
+        if !settings.cliExecutablePath.isEmpty { result.requestedCLI = canonical(settings.cliExecutablePath) }
         var desktopCandidates: [URL] = []
         if !settings.desktopApplicationPath.isEmpty {
             desktopCandidates.append(URL(fileURLWithPath: canonical(settings.desktopApplicationPath)))
@@ -187,25 +236,28 @@ public enum InstallationDiscovery {
             .filter { desktopSeen.insert($0.path).inserted }
 
         var executableSeen: Set<String> = []
-        for command in commandCandidates(home: home, environment: environment, customPath: settings.cliExecutablePath) {
+        for command in commandCandidates(home: home, environment: environment, customPath: settings.cliExecutablePath, incomplete: &result.incomplete) {
             guard FileManager.default.isExecutableFile(atPath: command.path) else { continue }
             let actual = canonical(command.path)
             guard executableSeen.insert(actual).inserted else { continue }
-            result.cliCommands.append(command.standardizedFileURL)
+            guard let header = try? PrivateFile.read(URL(fileURLWithPath: actual), limit: 4, prefixOnly: true) else {
+                result.incomplete = true
+                continue
+            }
             if let script = packageEntrypoint(containing: actual) {
                 result.scriptEntrypoints.insert(script)
-            } else if isNativeExecutable(actual) {
+            } else if !["node", "bun"].contains(URL(fileURLWithPath: actual).lastPathComponent.lowercased()), hasMachOMagic(header) {
                 result.nativeExecutables.insert(actual)
-            }
+            } else { continue }
+            if result.cliCommands.isEmpty { result.runtimeDirectory = command.deletingLastPathComponent().path }
+            result.cliCommands.append(URL(fileURLWithPath: actual))
         }
         // Keep older native installations observable after the current symlink changes on upgrade.
         let versions = home.appendingPathComponent(".local/share/claude/versions")
-        if let files = try? FileManager.default.contentsOfDirectory(at: versions,
-            includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
-            for file in files.prefix(256) where (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
-                && FileManager.default.isExecutableFile(atPath: file.path) && isNativeExecutable(file.path) {
-                result.nativeExecutables.insert(canonical(file.path))
-            }
+        result.nativeVersionDirectory = canonical(versions.path)
+        for file in children(versions, incomplete: &result.incomplete)
+            where FileManager.default.isExecutableFile(atPath: file.path) && isNativeExecutable(file.path) {
+            result.nativeExecutables.insert(canonical(file.path))
         }
         return result.includingRunningDesktopApplications(from: processes)
     }

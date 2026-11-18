@@ -33,21 +33,27 @@ let runStandard = !arguments.contains("--nolock") ||
 if runStandard {
     let connection = LocalInspector.inspectConnection()
     print("代理与路由：\(connection.health.summary)")
-    let settings = (try? StateStore().load().settings) ?? MoriSettings()
-    let installations = InstallationDiscovery.discover(settings: settings)
-    let inspection = ProcessInspector.inspect(settings: settings, installations: installations)
-    print("进程检查：\(inspection.health.summary)")
-    if CommandLine.arguments.contains("--list-processes") {
-        for target in inspection.targets {
-            print("已识别 PID \(target.pid)：\(target.executable)")
+    do {
+        let store = StateStore()
+        let settings = try store.load().settings
+        print(FileManager.default.fileExists(atPath: store.url.path) ? "保护规则来源：已保存的用户设置" : "保护规则来源：首次运行默认设置")
+        let installations = InstallationDiscovery.discover(settings: settings)
+        let inspection = ProcessInspector.inspect(settings: settings, installations: installations)
+        print("进程检查：\(inspection.health.summary)")
+        if CommandLine.arguments.contains("--list-processes") {
+            for target in inspection.targets {
+                print("已识别 PID \(target.pid)：\(target.executable)")
+            }
         }
+        print("安装发现：Desktop \(installations.desktopApplications.count) 处 · CLI 命令 \(installations.cliCommands.count) 个 · 原生文件 \(installations.nativeExecutables.count) 个")
+        if CommandLine.arguments.contains("--list-installations") {
+            for app in installations.desktopApplications { print("Desktop 安装：\(app.path)") }
+            for command in installations.cliCommands { print("CLI 入口：\(command.path)") }
+        }
+        print("Claude Code：\(installations.cliCommands.isEmpty ? "未找到" : "已找到")")
+    } catch {
+        print("保护设置读取失败：\(error.localizedDescription)；安装范围与进程检查结果未知。")
     }
-    print("安装发现：Desktop \(installations.desktopApplications.count) 处 · CLI 命令 \(installations.cliCommands.count) 个 · 原生文件 \(installations.nativeExecutables.count) 个")
-    if CommandLine.arguments.contains("--list-installations") {
-        for app in installations.desktopApplications { print("Desktop 安装：\(app.path)") }
-        for command in installations.cliCommands { print("CLI 入口：\(command.path)") }
-    }
-    print("Claude Code：\(installations.cliCommands.isEmpty ? "未找到" : "已找到")")
     if CommandLine.arguments.contains("--network") {
         let result: ExitHealth
         if let transport = connection.transport {

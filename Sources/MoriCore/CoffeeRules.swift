@@ -79,8 +79,11 @@ public enum CoffeeRules {
         }
         let country = (claudeCountry ?? "").lowercased()
         let claudeInChina = country.contains("china") || country.contains("中国")
-        let leaked = !claudeInChina && resolvers.contains { $0.geo?.countryCode == "cn" }
-        return CoffeeVerdict(leaked ? "可能泄露" : "未检测到泄露", leaked ? .warning : .safe)
+        let codes = resolvers.compactMap { $0.geo?.countryCode?.uppercased() }.filter { $0.count == 2 && $0 != "XX" }
+        guard !country.isEmpty else { return CoffeeVerdict("出口地区未知", .unknown) }
+        if !claudeInChina && country != "cn" && codes.contains("CN") { return CoffeeVerdict("可能泄露", .warning) }
+        guard codes.count == resolvers.count else { return CoffeeVerdict("DNS 地区未完全核实", .unknown) }
+        return CoffeeVerdict("未检测到泄露", .safe)
     }
 
     public static func publicUDPAddresses(_ candidates: [String]) -> [String] {

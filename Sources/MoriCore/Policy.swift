@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-public struct MoriSettings: Codable, Equatable {
+public struct MoriSettings: Codable, Equatable, Sendable {
     public var country = "JP"
     public var pinnedIP = ""
     public var pinEnabled = false
@@ -28,6 +28,8 @@ public struct MoriSettings: Codable, Equatable {
     }
 
     public var validationError: String? {
+        guard desktopApplicationPath.utf8.count < Int(MAXPATHLEN), cliExecutablePath.utf8.count < Int(MAXPATHLEN),
+              pinnedIP.utf8.count < Int(INET6_ADDRSTRLEN) else { return "地址或安装路径过长。" }
         if country.count != 2 || !country.utf8.allSatisfy({ (65...90).contains($0) }) {
             return "目标地区需要填写两位大写国家代码，例如 JP。"
         }
@@ -50,6 +52,7 @@ public struct MoriSettings: Codable, Equatable {
 public enum IPAddress {
     public static func normalized(_ value: String) -> String? {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.contains("\0") else { return nil }
         var ipv4 = in_addr()
         var ipv6 = in6_addr()
         var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
@@ -65,19 +68,35 @@ public enum IPAddress {
 
     public static func isPublic(_ value: String) -> Bool {
         guard let normalized = normalized(value) else { return false }
-        if normalized.contains(":") {
-            guard let first = normalized.split(separator: ":").first,
-                  let prefix = UInt16(first, radix: 16) else { return false }
-            return (0x2000...0x3fff).contains(prefix) && !normalized.hasPrefix("2001:db8:")
+        var v4 = in_addr()
+        if inet_pton(AF_INET, normalized, &v4) == 1 {
+            let ip = UInt32(bigEndian: v4.s_addr)
+            if ip == 0xc0000009 || ip == 0xc000000a { return true }
+            let reserved: [(UInt32, Int)] = [
+                (0x00000000, 8), (0x0a000000, 8), (0x64400000, 10), (0x7f000000, 8),
+                (0xa9fe0000, 16), (0xac100000, 12), (0xc0000000, 24), (0xc0000200, 24),
+                (0xc0586300, 24), (0xc0a80000, 16), (0xc6120000, 15), (0xc6336400, 24),
+                (0xcb007100, 24), (0xe0000000, 3)
+            ]
+            return !reserved.contains { ip >> (32 - $0.1) == $0.0 >> (32 - $0.1) }
         }
-        let bytes = normalized.split(separator: ".").compactMap { Int($0) }
-        guard bytes.count == 4 else { return false }
-        return !(bytes[0] == 0 || bytes[0] == 10 || bytes[0] == 127 || bytes[0] >= 224
-            || (bytes[0] == 169 && bytes[1] == 254)
-            || (bytes[0] == 172 && (16...31).contains(bytes[1]))
-            || (bytes[0] == 192 && bytes[1] == 168)
-            || (bytes[0] == 100 && (64...127).contains(bytes[1]))
-            || (bytes[0] == 198 && (18...19).contains(bytes[1])))
+        var v6 = in6_addr()
+        guard inet_pton(AF_INET6, normalized, &v6) == 1 else { return false }
+        let words = withUnsafeBytes(of: &v6) {
+            (UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)), Array($0[4...]))
+        }
+        let prefix = words.0
+        guard prefix >> 29 == 1, prefix != 0x20010db8, prefix >> 12 != 0x3fff0,
+              prefix >> 16 != 0x2002 else { return false }
+        if prefix >> 23 == 0x20010000 >> 23 {
+            // Globally reachable exceptions within the IETF protocol-assignment block.
+            if prefix == 0x20010001 && words.1.dropLast().allSatisfy({ $0 == 0 }) {
+                return [1, 2, 3].contains(words.1.last!)
+            }
+            return (prefix == 0x20010003 || (prefix == 0x20010004 && words.1.starts(with: [1, 0x12])))
+                || prefix >> 4 == 0x2001002 || prefix >> 4 == 0x2001003
+        }
+        return true
     }
 }
 
@@ -172,8 +191,8 @@ public enum MoriPolicy {
     public static func evaluate(settings: MoriSettings, local: LocalHealth,
                                 exit: ExitHealth, processes: ProcessHealth? = nil, previousIP: String? = nil,
                                 now: Date = Date()) -> Decision {
-        if let error = settings.validationError { return .wait(error) }
         if case .unsafe(let reason) = local { return .trip(reason) }
+        if let error = settings.validationError { return .wait(error) }
         if case .known(let observation) = exit {
             guard now.timeIntervalSince(observation.timestamp) >= -5,
                   now.timeIntervalSince(observation.timestamp) <= 25 else {
@@ -200,7 +219,7 @@ public enum MoriPolicy {
     }
 }
 
-public struct ProtectionState: Codable {
+public struct ProtectionState: Codable, Sendable {
     public var settings = MoriSettings()
     public var enabled = false
     public var lockedReason: String?
@@ -226,7 +245,7 @@ public struct ProtectionState: Codable {
     }
 }
 
-public struct StateStore {
+public struct StateStore: Sendable {
     private let preferredDirectory: URL
     private let legacyDirectory: URL?
 
@@ -265,16 +284,50 @@ public struct StateStore {
         try FileManager.default.moveItem(at: legacyDirectory, to: preferredDirectory)
     }
 
+    static let maximumBytes = 65_536
+
+    public func acquireWriter() throws -> StateWriter {
+        let parent = preferredDirectory.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let fd = open(parent.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { throw PrivateFile.posixError() }
+        defer { close(fd) }
+        // Hold the old directory's lease across its rename, including concurrent development instances.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+            guard errno == EWOULDBLOCK, ContinuousClock.now < deadline else { throw PrivateFile.posixError() }
+            usleep(5_000)
+        }
+        if !FileManager.default.fileExists(atPath: preferredDirectory.path), let legacyDirectory,
+           FileManager.default.fileExists(atPath: legacyDirectory.path) {
+            let writer = try StateWriter(directory: preferredDirectory, opening: legacyDirectory)
+            try migrateLegacyData()
+            return writer
+        }
+        try migrateLegacyData()
+        if mkdir(preferredDirectory.path, 0o700) != 0 && errno != EEXIST { throw PrivateFile.posixError() }
+        return try StateWriter(directory: preferredDirectory)
+    }
+
     public func load() throws -> ProtectionState {
-        guard FileManager.default.fileExists(atPath: url.path) else { return ProtectionState() }
-        return try JSONDecoder().decode(ProtectionState.self, from: Data(contentsOf: url))
+        let data: Data
+        do { data = try PrivateFile.read(url, limit: Self.maximumBytes) }
+        catch let error as POSIXError where error.code == .ENOENT {
+            let evidence = [".initialized", "events.json", "coffee-history.json"]
+            if evidence.contains(where: { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }) {
+                throw StateStoreError.missing
+            }
+            return ProtectionState()
+        }
+        let state = try JSONDecoder().decode(ProtectionState.self, from: data)
+        guard (state.lockedReason?.utf8.count ?? 0) <= 4096, (state.lastIP?.utf8.count ?? 0) < Int(INET6_ADDRSTRLEN) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        if let error = state.settings.validationError { throw StateStoreError.invalid(error) }
+        return state
     }
 
     public func save(_ state: ProtectionState) throws {
-        try migrateLegacyData()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                               attributes: [.posixPermissions: 0o700])
-        try JSONEncoder().encode(state).write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try acquireWriter().save(state)
     }
 }

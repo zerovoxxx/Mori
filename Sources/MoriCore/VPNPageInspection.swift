@@ -27,6 +27,7 @@ struct VPNPageIdentity: Equatable {
     var enumerationComplete = true
     var owners: [VPNPageInstance] = []
     var ownershipKnown = false
+    var selectedHost: String?
     var tunnelListeners: [Int32: Set<String>] = [:]
 
     func instances(_ client: VPNPageClient, _ role: VPNPageRole) -> [VPNPageInstance] {
@@ -184,6 +185,11 @@ public enum VPNPageInspector {
         guard let client = id.client else { return nil }
         if case .https(let endpoint)? = sample.local.proxy {
             guard isFixedEndpoint(endpoint), sample.local.endpointReachability == .reachable, id.owns(client) else { return nil }
+            if endpoint.host == "localhost" {
+                guard let host = id.selectedHost, ["127.0.0.1", "::1"].contains(host),
+                      let numeric = ProxyEndpoint(host: host, port: endpoint.port) else { return nil }
+                return .systemHTTPS(numeric)
+            }
             return .systemHTTPS(endpoint)
         }
         guard let proxy = sample.local.proxy else { return nil }

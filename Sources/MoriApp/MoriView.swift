@@ -33,11 +33,11 @@ struct MoriView: View {
     @State private var confirmRealTest = false
     private let accent = Color(red: 0.13, green: 0.37, blue: 0.78)
 
-    private var mascot: NSImage {
+    private static let mascot: NSImage = {
         if let url = Bundle.main.url(forResource: "MoriMascot", withExtension: "png"),
            let image = NSImage(contentsOf: url) { return image }
         return NSApplication.shared.applicationIconImage
-    }
+    }()
 
     init(model: MoriModel, coffee: CoffeeModel, vpn: VPNPageModel) {
         self.model = model
@@ -194,7 +194,7 @@ struct MoriView: View {
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 28) {
             HStack(spacing: 11) {
-                Image(nsImage: mascot).resizable().interpolation(.high)
+                Image(nsImage: Self.mascot).resizable().interpolation(.high)
                     .frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("ACCOUNT").font(.system(size: 10, weight: .bold)).tracking(2)
@@ -228,7 +228,7 @@ struct MoriView: View {
                     if model.state.lockedReason != nil {
                         Image(systemName: "lock.shield.fill").font(.system(size: 38)).foregroundStyle(statusColor)
                     } else {
-                        Image(nsImage: mascot).resizable().interpolation(.high)
+                        Image(nsImage: Self.mascot).resizable().interpolation(.high)
                             .frame(width: 58, height: 58)
                     }
                     VStack(alignment: .leading, spacing: 9) {

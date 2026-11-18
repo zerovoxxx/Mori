@@ -182,7 +182,7 @@ struct CoffeeView: View {
                 HStack {
                     Text("最近 6 条，仅保存在本机；同一 IP 在 24 小时内不重复记录。").font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    Button("清除") { model.clearHistory() }.disabled(model.history.isEmpty)
+                    Button("清除") { model.clearHistory() }.disabled(model.history.isEmpty && model.historyError == nil)
                 }
                 if model.history.isEmpty { Text("暂无记录").font(.caption).foregroundStyle(.secondary) }
                 ForEach(model.history) { entry in
