@@ -48,14 +48,14 @@ final class ProbeHTTPTests: XCTestCase {
     private let transport = NetworkTransport.tunnel(["test-loopback"])
 
     private func server(body: Data, status: Int = 200, extraHeaders: String = "",
-                        stall: Bool = false, connected: XCTestExpectation? = nil,
+                        cacheControl: String = "no-store", stall: Bool = false, connected: XCTestExpectation? = nil,
                         capture: HTTPRequestCapture? = nil) async throws -> (NWListener, URL, HTTPConnectionCounter) {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
         let ready = expectation(description: "Loopback HTTP ready")
         let counter = HTTPConnectionCounter()
-        let header = "HTTP/1.1 \(status) Test\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\(extraHeaders)\r\n"
+        let header = "HTTP/1.1 \(status) Test\r\nContent-Length: \(body.count)\r\nCache-Control: \(cacheControl)\r\nConnection: keep-alive\r\n\(extraHeaders)\r\n"
         let response = Data(header.utf8) + body
         listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
         listener.newConnectionHandler = { connection in
@@ -113,6 +113,41 @@ final class ProbeHTTPTests: XCTestCase {
             XCTAssertEqual(response.url, url)
         }
         XCTAssertEqual(connections.value, 2, "A keep-alive server must still see a new TCP connection on every probe")
+    }
+
+    func testCoffeeRequestsUseTheSelectedProxy() async throws {
+        let received = expectation(description: "Coffee request reached the proxy")
+        let capture = HTTPRequestCapture(received)
+        let (proxy, url, _) = try await server(body: Data(), status: 403, capture: capture)
+        defer { proxy.cancel() }
+        let port = try XCTUnwrap(url.port)
+        let endpoint = try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: port))
+
+        let report = await CoffeeInspector.inspect(transport: .systemHTTPS(endpoint))
+        await fulfillment(of: [received], timeout: 3)
+        XCTAssertTrue(capture.text.contains("CONNECT claude.ai:443 "))
+        XCTAssertNil(report.claude.value)
+    }
+
+    func testCacheableResponseIsRequestedAgainWithoutReusingCookies() async throws {
+        let received = expectation(description: "Proxy received request headers")
+        let capture = HTTPRequestCapture(received)
+        let (proxy, proxyURL, proxyConnections) = try await server(body: Data("proxy".utf8),
+            extraHeaders: "Set-Cookie: test=value; Path=/\r\n", cacheControl: "public, max-age=3600", capture: capture)
+        defer { proxy.cancel() }
+        let (origin, url, directConnections) = try await server(body: Data("origin".utf8))
+        defer { origin.cancel() }
+        let port = try XCTUnwrap(proxyURL.port)
+        let endpoint = try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: port))
+
+        for _ in 0..<2 {
+            let response = try await ProbeHTTP.request(url, transport: .systemHTTPS(endpoint), timeout: 2, maximumBytes: 1024)
+            XCTAssertEqual(response.data, Data("proxy".utf8))
+        }
+        await fulfillment(of: [received], timeout: 3)
+        XCTAssertEqual(proxyConnections.value, 2)
+        XCTAssertEqual(directConnections.value, 0)
+        XCTAssertFalse(capture.text.lowercased().contains("\r\ncookie:"))
     }
 
     func testNoRedirectModeReturnsOriginalResponse() async throws {

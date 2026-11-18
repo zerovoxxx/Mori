@@ -172,12 +172,13 @@ final class MoriModel: ObservableObject {
         defer { checkingLocal = false }
         let settings = state.settings
         let capturedRevision = revision
-        let result = await Task.detached {
-            (LocalInspector.inspectConnection(), ProcessInspector.inspect(settings: settings),
-             InstallationDiscovery.discover(settings: settings))
+        let (connection, inspection, installations) = await Task.detached {
+            let connection = LocalInspector.inspectConnection()
+            let installations = InstallationDiscovery.discover(settings: settings)
+            let inspection = ProcessInspector.inspect(settings: settings, installations: installations)
+            return (connection, inspection, installations)
         }.value
         guard revision == capturedRevision else { return }
-        let connection = result.0
         if connection.transport != transport {
             revision += 1
             exit = .unknown("网络路径已变化，等待新的出口检测。")
@@ -197,9 +198,9 @@ final class MoriModel: ObservableObject {
         local = connection.health
         localChecked = Date()
         localRevision += 1
-        updateProcessHealth(result.1)
-        desktopAvailable = !result.2.desktopApplications.isEmpty
-        cliAvailable = !result.2.cliCommands.isEmpty
+        updateProcessHealth(inspection)
+        desktopAvailable = !installations.desktopApplications.isEmpty
+        cliAvailable = !installations.cliCommands.isEmpty
         applyDecision()
         persist()
         if state.enabled, state.lockedReason != nil { await enforceLock() }

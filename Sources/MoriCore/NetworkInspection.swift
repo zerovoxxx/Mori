@@ -33,17 +33,6 @@ public enum NetworkTransport: Equatable {
         }
     }
 
-    public var proxyDictionary: [AnyHashable: Any] {
-        var result: [AnyHashable: Any] = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0,
-                                        "ProxyAutoConfigEnable": 0, "ProxyAutoDiscoveryEnable": 0]
-        if case .systemHTTPS(let endpoint) = self {
-            result["HTTPSEnable"] = 1
-            result["HTTPSProxy"] = endpoint.host
-            result["HTTPSPort"] = endpoint.port
-        }
-        return result
-    }
-
     public func cliEnvironment(from environment: [String: String]) -> [String: String] {
         var result = environment
         for key in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",

@@ -102,10 +102,12 @@ final class VPNPageModelTests: XCTestCase {
     @MainActor func testHiddenPageDoesNotStartFullInspection() async throws {
         let driver = VPNPageTestDriver(F.active(.noLock)); let model = driver.model()
         defer { model.cancel() }
-        model.startAutomatically()
+        let owner = UUID()
+        model.registerVisibilityOwner(owner)
+        model.windowVisibilityChanged(owner, false)
         try await Task.sleep(nanoseconds: 20_000_000)
         XCTAssertEqual(driver.samples, 0); XCTAssertEqual(driver.inspections.count, 0)
-        model.setVisible(true)
+        model.windowVisibilityChanged(owner, true)
         try await vpnEventually { model.report?.overallLevel == .pass }
         XCTAssertEqual(driver.inspections, [.noLock])
     }

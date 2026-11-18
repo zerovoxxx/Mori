@@ -224,18 +224,19 @@ public enum ProcessInspector {
         return ProcessInspection(targets: targets, failureReason: reason)
     }
 
-    public static func inspect(settings: MoriSettings) -> ProcessInspection {
-        guard let processes = snapshot() else {
-            return ProcessInspection(targets: [], failureReason: "无法读取系统进程列表，启动门禁保持关闭。")
-        }
-        let installations = InstallationDiscovery.discover(settings: settings, processes: processes)
-        return evaluate(processes, settings: settings, installations: installations,
-                        arguments: arguments, lifecycle: lifecycle, workingDirectory: workingDirectory)
+    public static func inspect(settings: MoriSettings, installations: ClaudeInstallations? = nil) -> ProcessInspection {
+        inspect(snapshot(), settings: settings, installations: installations)
     }
 
-    public static func protectedProcesses(settings: MoriSettings) -> [ProcessIdentity]? {
-        let result = inspect(settings: settings)
-        return result.failureReason == nil ? result.targets : nil
+    static func inspect(_ processes: [ProcessIdentity]?, settings: MoriSettings,
+                        installations: ClaudeInstallations?) -> ProcessInspection {
+        guard let processes else {
+            return ProcessInspection(targets: [], failureReason: "无法读取系统进程列表，启动门禁保持关闭。")
+        }
+        let matchingInstallations = installations?.includingRunningDesktopApplications(from: processes)
+            ?? InstallationDiscovery.discover(settings: settings, processes: processes)
+        return evaluate(processes, settings: settings, installations: matchingInstallations,
+                        arguments: arguments, lifecycle: lifecycle, workingDirectory: workingDirectory)
     }
 }
 
@@ -274,19 +275,6 @@ public enum ProcessStopper {
 }
 
 public enum ExitInspector {
-    public static func configuration(transport: NetworkTransport) -> URLSessionConfiguration {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 8
-        config.timeoutIntervalForResource = 10
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.httpCookieStorage = nil
-        config.httpShouldSetCookies = false
-        config.urlCredentialStorage = nil
-        config.urlCache = nil
-        config.connectionProxyDictionary = transport.proxyDictionary
-        return config
-    }
-
     public static func inspect(transport: NetworkTransport) async -> ExitHealth {
         do {
             let response = try await ProbeHTTP.request(URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!,

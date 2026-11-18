@@ -103,12 +103,8 @@ final class NetworkInspectionTests: XCTestCase {
         }
     }
 
-    func testProbeConfigurationAndCLIUseSelectedProxy() {
+    func testCLIUsesSelectedProxyAndClearsBypassEnvironment() {
         let transport = NetworkTransport.systemHTTPS(endpoint)
-        let configuration = ExitInspector.configuration(transport: transport)
-        XCTAssertEqual(configuration.connectionProxyDictionary?["HTTPSProxy"] as? String, endpoint.host)
-        XCTAssertEqual(configuration.connectionProxyDictionary?["HTTPSPort"] as? Int, endpoint.port)
-        XCTAssertEqual(configuration.connectionProxyDictionary?["ProxyAutoConfigEnable"] as? Int, 0)
         let environment = ["PATH": "/usr/bin", "HTTPS_PROXY": "http://old:123", "ALL_PROXY": "socks5://old:123", "no_proxy": "*"]
         let proxyEnvironment = transport.cliEnvironment(from: environment)
         XCTAssertEqual(proxyEnvironment["HTTPS_PROXY"], endpoint.url)
@@ -117,7 +113,6 @@ final class NetworkInspectionTests: XCTestCase {
         XCTAssertNil(proxyEnvironment["no_proxy"])
         let tunnel = NetworkTransport.tunnel(["utun7"])
         XCTAssertEqual(tunnel.cliEnvironment(from: environment), ["PATH": "/usr/bin"])
-        XCTAssertEqual(tunnel.proxyDictionary["HTTPSEnable"] as? Int, 0)
     }
 
     func testEndpointValidationAndIPv6URL() {

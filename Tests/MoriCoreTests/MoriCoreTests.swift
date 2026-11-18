@@ -5,6 +5,7 @@ import Darwin
 final class MoriPolicyTests: XCTestCase {
     private let healthy = LocalHealth.healthy(interface: "utun1500")
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let unreadableProcesses = ProcessInspection(targets: [], failureReason: "process list unavailable").health
 
     private func exit(_ ip: String = "8.8.8.8", _ country: String = "JP") -> ExitHealth {
         .known(ExitObservation(ip: ip, country: country, timestamp: now))
@@ -63,7 +64,7 @@ final class MoriPolicyTests: XCTestCase {
     }
 
     func testUnknownProcessesBlockLaunchWithoutChangingHealthyNetwork() {
-        let processes = ProcessHealth(targets: nil)
+        let processes = unreadableProcesses
         XCTAssertNil(processes.count)
         let result = MoriPolicy.evaluate(settings: MoriSettings(), local: healthy,
             exit: exit(), processes: processes, now: now)
@@ -83,18 +84,18 @@ final class MoriPolicyTests: XCTestCase {
     }
 
     func testZeroProcessesAreSuccessfulInspectionNotUnknown() {
-        let processes = ProcessHealth(targets: [])
+        let processes = ProcessInspection(targets: []).health
         XCTAssertEqual(processes, .healthy(count: 0))
         XCTAssertEqual(processes.count, 0)
         XCTAssertEqual(processes.summary, "进程检查已完成 · 已识别 0 个受保护进程")
         XCTAssertEqual(MoriPolicy.evaluate(settings: MoriSettings(), local: healthy,
             exit: exit(), processes: processes, now: now), .allow)
         let target = ProcessIdentity(pid: 100, uid: 501, started: "today", executable: "/bin/sleep")
-        XCTAssertEqual(ProcessHealth(targets: [target]), .healthy(count: 1))
+        XCTAssertEqual(ProcessInspection(targets: [target]).health, .healthy(count: 1))
     }
 
     func testUnknownProcessesDoNotHideConfirmedNetworkOrExitFaults() {
-        let processes = ProcessHealth(targets: nil)
+        let processes = unreadableProcesses
         XCTAssertEqual(MoriPolicy.evaluate(settings: MoriSettings(), local: .unsafe("proxy refused"),
             exit: .unknown("timeout"), processes: processes, now: now), .trip("proxy refused"))
         guard case .trip = MoriPolicy.evaluate(settings: MoriSettings(), local: healthy,
@@ -119,7 +120,7 @@ final class MoriPolicyTests: XCTestCase {
         for settings in [MoriSettings(), pinned] {
             for local in [healthy, .unknown("route unavailable"), .unsafe("proxy refused")] {
                 for observation in [exit(), exit("8.8.8.8", "US"), .unknown("timeout"), staleExit] {
-                    for processes in [ProcessHealth.healthy(count: 0), ProcessHealth(targets: nil)] {
+                    for processes in [ProcessHealth.healthy(count: 0), unreadableProcesses] {
                         var legacyLocal = local
                         if case .healthy = local, case .unknown(let reason) = processes {
                             legacyLocal = .unknown(reason)

@@ -34,14 +34,14 @@ if runStandard {
     let connection = LocalInspector.inspectConnection()
     print("代理与路由：\(connection.health.summary)")
     let settings = (try? StateStore().load().settings) ?? MoriSettings()
-    let inspection = ProcessInspector.inspect(settings: settings)
+    let installations = InstallationDiscovery.discover(settings: settings)
+    let inspection = ProcessInspector.inspect(settings: settings, installations: installations)
     print("进程检查：\(inspection.health.summary)")
     if CommandLine.arguments.contains("--list-processes") {
         for target in inspection.targets {
             print("已识别 PID \(target.pid)：\(target.executable)")
         }
     }
-    let installations = InstallationDiscovery.discover(settings: settings)
     print("安装发现：Desktop \(installations.desktopApplications.count) 处 · CLI 命令 \(installations.cliCommands.count) 个 · 原生文件 \(installations.nativeExecutables.count) 个")
     if CommandLine.arguments.contains("--list-installations") {
         for app in installations.desktopApplications { print("Desktop 安装：\(app.path)") }

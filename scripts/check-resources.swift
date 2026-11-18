@@ -111,8 +111,9 @@ enum ResourceStress {
                         case "local-polls":
                             await Task.detached {
                                 _ = LocalInspector.inspectConnection()
-                                _ = ProcessInspector.inspect(settings: MoriSettings())
-                                _ = InstallationDiscovery.discover()
+                                let settings = MoriSettings()
+                                let installations = InstallationDiscovery.discover(settings: settings)
+                                _ = ProcessInspector.inspect(settings: settings, installations: installations)
                             }.value
                         default:
                             let directory = output.appendingPathComponent("state-\(UUID().uuidString)", isDirectory: true)

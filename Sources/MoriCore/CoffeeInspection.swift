@@ -130,16 +130,6 @@ public struct CoffeeInspector {
         self.pause = pause
     }
 
-    public static func configuration(transport: NetworkTransport) -> URLSessionConfiguration {
-        let configuration = ExitInspector.configuration(transport: transport)
-        configuration.timeoutIntervalForRequest = 10
-        configuration.timeoutIntervalForResource = 12
-        configuration.requestCachePolicy = .useProtocolCachePolicy
-        // Memory only; honor the server's cache headers without persisting IP queries on disk.
-        configuration.urlCache = URLCache(memoryCapacity: 2 * 1024 * 1024, diskCapacity: 0)
-        return configuration
-    }
-
     public static func inspect(transport: NetworkTransport,
                                progress: @escaping @Sendable (String) async -> Void = { _ in }) async -> CoffeeReport {
         let inspector = CoffeeInspector { url, timeout in

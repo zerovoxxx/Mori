@@ -22,6 +22,20 @@ public struct ClaudeInstallations {
             return path.hasPrefix(root)
         }
     }
+
+    /// Running helpers can identify Desktop bundles outside the list of launchable installations.
+    func includingRunningDesktopApplications(from processes: [ProcessIdentity]) -> Self {
+        guard !processes.isEmpty else { return self }
+        var result = self
+        var seen = Set(desktopApplications.map(\.path))
+        for process in processes where process.uid == getuid() && process.executableVerified {
+            if let app = InstallationDiscovery.desktopApplication(containingExecutable: process.executable),
+               seen.insert(app.path).inserted {
+                result.desktopApplications.append(app)
+            }
+        }
+        return result
+    }
 }
 
 public enum InstallationDiscovery {
@@ -168,8 +182,6 @@ public enum InstallationDiscovery {
         }
         desktopCandidates += NSWorkspace.shared.urlsForApplications(withBundleIdentifier: desktopBundleIdentifier)
         desktopCandidates += NSRunningApplication.runningApplications(withBundleIdentifier: desktopBundleIdentifier).compactMap(\.bundleURL)
-        desktopCandidates += processes.filter { $0.uid == getuid() && $0.executableVerified }
-            .compactMap { desktopApplication(containingExecutable: $0.executable) }
         var desktopSeen: Set<String> = []
         result.desktopApplications = desktopCandidates.compactMap(validatedDesktopApplication)
             .filter { desktopSeen.insert($0.path).inserted }
@@ -195,6 +207,6 @@ public enum InstallationDiscovery {
                 result.nativeExecutables.insert(canonical(file.path))
             }
         }
-        return result
+        return result.includingRunningDesktopApplications(from: processes)
     }
 }

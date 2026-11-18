@@ -84,16 +84,6 @@ final class CoffeeInspectionTests: XCTestCase {
         XCTAssertEqual(CoffeeRules.availability(reachable, risk: try risk(["countryCode": "CN"])).text, "不可访问")
     }
 
-    func testCoffeeUsesSelectedProxyAndNoPersistentCookieOrDiskCache() throws {
-        let endpoint = try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: 7890))
-        let configuration = CoffeeInspector.configuration(transport: .systemHTTPS(endpoint))
-        XCTAssertEqual(configuration.connectionProxyDictionary?["HTTPSProxy"] as? String, "127.0.0.1")
-        XCTAssertEqual(configuration.connectionProxyDictionary?["HTTPSPort"] as? Int, 7890)
-        XCTAssertEqual(configuration.connectionProxyDictionary?["ProxyAutoConfigEnable"] as? Int, 0)
-        XCTAssertNil(configuration.httpCookieStorage)
-        XCTAssertEqual(configuration.urlCache?.diskCapacity, 0)
-    }
-
     func testFullInspectionKeepsMeasuredIPUsesFallbacksAndMakesNoSessionUpload() async throws {
         let server = CoffeeFixtureServer()
         let inspector = CoffeeInspector(request: { url, _ in try await server.response(url) }, pause: { _ in })

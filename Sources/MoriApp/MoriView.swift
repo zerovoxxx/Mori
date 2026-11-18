@@ -5,7 +5,7 @@ import MoriCore
 private enum Page: String, CaseIterable {
     case overview = "保护概览"
     case coffee = "Coffee检测"
-    case nolock = "VPN检测"
+    case vpn = "VPN检测"
     case settings = "出口与规则"
     case tests = "保护测试"
     case activity = "事件记录"
@@ -14,7 +14,7 @@ private enum Page: String, CaseIterable {
         switch self {
         case .overview: return "square.grid.2x2"
         case .coffee: return "cup.and.saucer"
-        case .nolock: return "network"
+        case .vpn: return "network"
         case .settings: return "slider.horizontal.3"
         case .tests: return "checkmark.shield"
         case .activity: return "clock.arrow.circlepath"
@@ -25,7 +25,7 @@ private enum Page: String, CaseIterable {
 struct MoriView: View {
     @ObservedObject var model: MoriModel
     @ObservedObject private var coffee: CoffeeModel
-    @ObservedObject private var nolock: VPNPageModel
+    @ObservedObject private var vpn: VPNPageModel
     @State private var page: Page = .overview
     @State private var draft: MoriSettings
     @State private var confirmEnable = false
@@ -39,10 +39,10 @@ struct MoriView: View {
         return NSApplication.shared.applicationIconImage
     }
 
-    init(model: MoriModel, coffee: CoffeeModel, nolock: VPNPageModel) {
+    init(model: MoriModel, coffee: CoffeeModel, vpn: VPNPageModel) {
         self.model = model
         self.coffee = coffee
-        self.nolock = nolock
+        self.vpn = vpn
         _draft = State(initialValue: model.state.settings)
     }
 
@@ -96,8 +96,8 @@ struct MoriView: View {
             Divider()
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    if page == .nolock {
-                        VPNPageHeading(model: nolock)
+                    if page == .vpn {
+                        VPNPageHeading(model: vpn)
                     } else {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(page.rawValue).font(.system(size: 26, weight: .semibold))
@@ -117,8 +117,8 @@ struct MoriView: View {
                         Button { coffee.start() } label: {
                             Label(coffee.report == nil ? "开始检测" : "重新检测", systemImage: "arrow.clockwise")
                         }.disabled(coffee.checking)
-                    } else if page == .nolock {
-                        VPNPageActions(model: nolock)
+                    } else if page == .vpn {
+                        VPNPageActions(model: vpn)
                     }
                 }.padding(28)
                 Divider()
@@ -132,7 +132,7 @@ struct MoriView: View {
                         switch page {
                         case .overview: overview
                         case .coffee: CoffeeView(model: coffee)
-                        case .nolock: VPNPageView(model: nolock)
+                        case .vpn: VPNPageView(model: vpn)
                         case .settings: settings
                         case .tests: tests
                         case .activity: activity
@@ -151,12 +151,12 @@ struct MoriView: View {
         .tint(accent)
         .onChange(of: model.transport) {
             coffee.transportChanged($0)
-            nolock.transportChanged($0)
+            vpn.transportChanged($0)
         }
         .onChange(of: model.lastChecked) { _ in
             if let ip = model.currentObservation?.ip {
                 coffee.observedIPChanged(ip)
-                nolock.observedIPChanged(ip)
+                vpn.observedIPChanged(ip)
             }
         }
         .alert("启用保护与自动急停？", isPresented: $confirmEnable) {
@@ -184,7 +184,7 @@ struct MoriView: View {
         switch page {
         case .overview: return "为 Claude 的每次启动与持续运行检查代理环境。"
         case .coffee: return "复用 Net.Coffee 检测结果，仅展示与提醒，不参与自动急停。"
-        case .nolock: return nolock.subtitle
+        case .vpn: return vpn.subtitle
         case .settings: return "参考地区检查规则，可额外固定一个出口 IP。"
         case .tests: return "先安全演练，再按需验证真实急停。"
         case .activity: return "查看检测变化、锁定原因与恢复操作。"

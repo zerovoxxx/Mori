@@ -313,7 +313,7 @@ final class VPNPagePresentationTests: XCTestCase {
             styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .aqua)
         defer { window.close() }
-        window.contentView = NSHostingView(rootView: MoriView(model: protection, coffee: coffee, nolock: vpn)
+        window.contentView = NSHostingView(rootView: MoriView(model: protection, coffee: coffee, vpn: vpn)
             .frame(width: 1080, height: 800).environment(\.colorScheme, .light))
         window.makeKeyAndOrderFront(nil); window.display()
         try await Task.sleep(nanoseconds: 60_000_000)

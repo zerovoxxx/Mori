@@ -27,15 +27,14 @@ struct MoriApp: App {
     @NSApplicationDelegateAdaptor(MoriAppDelegate.self) private var appDelegate
     @StateObject private var model = MoriModel()
     @StateObject private var coffee = CoffeeModel()
-    @StateObject private var nolock = VPNPageModel()
+    @StateObject private var vpn = VPNPageModel()
 
     var body: some Scene {
         Window("Mori", id: "main") {
-            MoriView(model: model, coffee: coffee, nolock: nolock)
+            MoriView(model: model, coffee: coffee, vpn: vpn)
                 .frame(minWidth: 980, minHeight: 720)
                 .modifier(MainWindowReopenHandler(delegate: appDelegate))
                 .task { coffee.startAutomatically() }
-                .task { nolock.startAutomatically() }
         }
         .defaultSize(width: 1080, height: 800)
         .commands {
@@ -61,7 +60,7 @@ struct MoriApp: App {
         }
         model.pauseProtection()
         coffee.cancel()
-        nolock.cancel()
+        vpn.cancel()
         NSApplication.shared.terminate(nil)
     }
 }

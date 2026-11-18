@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 #if canImport(MoriCore)
 @testable import MoriCore
 #endif
@@ -91,5 +92,22 @@ func discoveryRegressionChecks() throws -> Int {
     try require(ProcessInspector.isProtected(child, settings: MoriSettings(), uid: 501, installations: discovered), "Custom Desktop helper must match")
     let other = ProcessIdentity(pid: 103, uid: 502, started: "now", executable: native.path)
     try require(!ProcessInspector.isProtected(other, settings: MoriSettings(), uid: 501, installations: discovered), "Other user remains excluded")
+
+    let listed = ClaudeInstallations(cliCommands: [native], nativeExecutables: [oldNative.path])
+    let runningHelper = ProcessIdentity(pid: Int32.max - 1, uid: getuid(), started: "now", executable: helper.path)
+    let runningCLI = ProcessIdentity(pid: Int32.max, uid: getuid(), started: "now", executable: oldNative.path)
+    let checked = ProcessInspector.inspect([runningHelper, runningCLI], settings: custom, installations: listed)
+    try require(checked.targets == [runningHelper, runningCLI] && checked.failureReason == nil,
+                "Process matching must combine running Desktop evidence with the existing CLI inventory")
+    let matching = listed.includingRunningDesktopApplications(from: [runningHelper, runningHelper])
+    try require(matching.desktopApplications.map(\.path) == [bundle.path] && listed.desktopApplications.isEmpty,
+                "A process-only Desktop bundle must be deduplicated and kept out of launch listings")
+    let unverified = ProcessIdentity(pid: 106, uid: getuid(), started: "now", executable: helper.path, executableVerified: false)
+    let otherUser = ProcessIdentity(pid: 107, uid: getuid() == 0 ? 1 : 0, started: "now", executable: helper.path)
+    try require(listed.includingRunningDesktopApplications(from: [unverified, otherUser]).desktopApplications.isEmpty,
+                "Only verified executable paths from the current user may extend the matching inventory")
+    let unavailable = ProcessInspector.inspect(nil, settings: custom, installations: listed)
+    try require(unavailable.health.blockingReason != nil && unavailable.targets.isEmpty && listed.cliCommands == [native],
+                "An unreadable process list must block the gate while the launchable CLI stays available")
     return checks
 }

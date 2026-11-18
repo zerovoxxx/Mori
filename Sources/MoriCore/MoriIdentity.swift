@@ -1,7 +1,6 @@
 import Foundation
 
 public enum MoriIdentity {
-    public static let name = "Mori"
     public static let bundleIdentifier = "dev.local.mori"
     public static let legacyBundleIdentifier = "dev.local.agent-account-guardian"
     public static let cliArgument = "--session-cli"

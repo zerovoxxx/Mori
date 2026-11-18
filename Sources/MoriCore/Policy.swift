@@ -99,14 +99,6 @@ public enum ProcessHealth: Equatable {
     case partial(count: Int, reason: String)
     case unknown(String)
 
-    public init(targets: [ProcessIdentity]?) {
-        if let targets {
-            self = .healthy(count: targets.count)
-        } else {
-            self = .unknown("无法读取受保护进程，启动门禁保持关闭。")
-        }
-    }
-
     public var count: Int? {
         switch self {
         case .healthy(let count), .partial(let count, _): return count

@@ -16,7 +16,7 @@ A native macOS desktop app that checks the proxy environment used by Claude with
 - Confirmed faults terminate selected processes and lock protection until manual recovery.
 - Network timeouts leave existing Claude processes running while blocking new managed launches.
 - The second sidebar tab, Coffee检测, reuses Net.Coffee APIs and verdict rules for diagnostic display and alerts only. It does not affect managed launching or emergency stops.
-- The third sidebar tab, NoLock检测, checks NoLock configuration and runtime state without changing them. Its profile requires both System proxy and TUN, independently of the existing protection policy.
+- The third sidebar tab, VPN检测, identifies NoLock or AKClash and checks that client's system proxy, TUN and ChatGPT connectivity. The NoLock page also checks saved DNS settings.
 - Overview status text uses green for healthy results, red for confirmed faults, and orange for unavailable results. The existing status-icon colors are retained.
 - Isolated fault simulations, an explicitly confirmed real emergency-stop test, a read-only diagnostic tool, and local event history.
 
@@ -81,7 +81,7 @@ A lock remains until the user requests recovery and fresh checks pass. Changing 
 
 ## Client-independent network detection
 
-- The client-independent protection checks do not read client processes, installation paths, subscriptions, or configuration files. No external controller is required. The separate NoLock diagnostic reads only the specific settings described below.
+- The network checks used by protection rely on macOS proxy settings and routes. They require no proxy-client process information, installation paths, configuration files, subscriptions or external controller. The VPN tab also checks client identity and ownership. Only its NoLock page reads the saved settings described below.
 - Prefers a static macOS HTTPS proxy, checks its TCP endpoint, and explicitly routes the exit probe through that same proxy. Proxy rejection does not fall back to a direct request.
 - With no system proxy, verifies that routes to both `1.1.1.1` and `8.8.8.8` use existing `utun`, `tun`, `ppp`, `ipsec`, or `wg` interfaces. An unrelated virtual interface alone does not pass.
 - PAC/autodiscovery, SOCKS-only, HTTP-only, conflicting per-interface settings, and ambiguous bypass rules remain unknown. The native macOS proxy API confirms routing for Claude and the exit probe. Unrelated domain or wildcard exceptions (such as `*zhihu.com` and `10.*`) do not block inspection. Protected-target bypasses and IP/CIDR exceptions remain conservatively blocked. Compatibility depends on network mode, not client branding.
@@ -136,17 +136,23 @@ The **Protection Tests (保护测试)** page offers:
 
 Additional acceptance steps and verification results are in [docs/testing.md](docs/testing.md) and [docs/verification.md](docs/verification.md), currently in Chinese.
 
-## NoLock diagnostics
+## VPN diagnostics
 
-The **NoLock检测** tab runs once at app startup and supports manual refresh and cancellation. Switching tabs or reopening the window does not repeat the startup run. Its requirement that **both System proxy and TUN remain enabled** applies to this diagnostic profile only. It does not change the existing client-independent launch policy or trigger emergency stops.
+While the **VPN检测** tab is visible, it samples local state about every five seconds. Once it confirms a stable NoLock or AKClash core and network state, it shows that client's page and runs one full check. The page reuses a completed result while that state is stable. You can refresh manually or cancel a check and let local observation continue. Leaving the page or hiding or closing its window stops observation and cancels pending work. Showing it again triggers a local check first.
 
-Checks cover DNS settings on physical network services, NoLock's saved DNS override, `redir-host` and Cloudflare DoH main-resolver settings, system HTTPS proxy configuration, and actual local routes. DNS inspection reads saved settings rather than the configuration actually loaded by the core; it cannot prove the DNS resolver or DoH used by a query. Missing evidence remains unknown. An enabled application switch alone does not prove a working route.
+Both clients use local port 7892. The page checks the core instance, listener ownership and tunnel routes. A passing configuration requires **both System proxy and TUN to be active and owned by the identified client**. If both cores are running, the page shows a conflict. Once one exits, it automatically identifies the remaining client. The AKClash page reports live network state and ChatGPT connectivity over a confirmed path. These diagnostics are independent of the launch and emergency-stop policy.
+
+### NoLock saved settings
+
+The NoLock page also checks DNS settings on physical network services, NoLock's saved DNS override, `redir-host` and Cloudflare DoH main-resolver settings. The DNS results describe the saved configuration. Identifying the resolver or DoH used by an actual query requires separate evidence. Unreadable settings appear as unknown.
 
 `Default nameserver` bootstraps DNS-server hostnames, while `Proxy nameserver` resolves proxy-node hostnames. The profile allows the AliDNS DoH bootstrap addresses `https://223.5.5.5/dns-query#DIRECT` and `https://223.6.6.6/dns-query#DIRECT`. They are not automatically treated as website DNS leaks. `#DIRECT` bypasses the proxy for that connection while retaining HTTPS encryption. AliDNS can see the bootstrap/node-hostname queries sent to it; this setup must not be described as routing every DNS query through Cloudflare.
 
 In the current NoLock version, manual testing confirmed that Campus Network Mode controls at least DNS override and Use hosts; disabling campus mode disables both. The information item does not equate campus mode with DNS override or infer its live state or a fault from that setting. The diagnostic does not switch these settings, refresh subscriptions, edit network DNS, or stop/restart NoLock.
 
-The GUI and script share one inspection engine:
+### NoLock command-line diagnostics
+
+`scripts/check-nolock.sh` runs `mori-diagnostics --nolock`. Both entry points check saved settings and local network state under the NoLock CLI rules. Automatic client selection, ownership checks for the selected client and handoff are features of the graphical interface.
 
 ```sh
 bash scripts/check-nolock.sh               # Saved settings, local state and ChatGPT HTTP connectivity

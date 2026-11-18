@@ -23,7 +23,7 @@ TYPE_PREFIXES = ("Mori", "Coffee", "NoLock", "Process", "Proxy", "Probe", "Netwo
 TYPE_NAMES = {
     "Command", "CommandResult", "CommandCancellation", "IPAddress", "Decision",
     "LocalHealth", "LocalInspector", "ExitObservation", "ExitHealth", "ExitInspector",
-    "InstallationDiscovery", "DiscoveredInstallations", "StateStore", "ProtectionState",
+    "InstallationDiscovery", "StateStore", "ProtectionState",
     "StopReport", "CLIEntry", "MenuContents", "MainWindowReopenHandler",
 }
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")

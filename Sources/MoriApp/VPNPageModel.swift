@@ -121,9 +121,6 @@ final class VPNPageModel: ObservableObject {
         if checking { return "正在检测 \(client?.name ?? "代理客户端") 状态…" }
         return report?.summary ?? "等待识别代理客户端"
     }
-    // Entry may schedule this while hidden; only actual page visibility starts work.
-    func startAutomatically() { if visible { startReview() } }
-
     /// Registration never publishes during a Representable update. Only the latest mounted
     /// observer may deliver visibility, so a detached instance cannot hide its replacement.
     func registerVisibilityOwner(_ owner: UUID) {
