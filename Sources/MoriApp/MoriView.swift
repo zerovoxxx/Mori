@@ -39,6 +39,25 @@ struct MoriView: View {
         return NSApplication.shared.applicationIconImage
     }()
 
+    private static let appVersion: String? = {
+        let key = "CFBundleShortVersionString"
+        if let version = Bundle.main.object(forInfoDictionaryKey: key) as? String {
+            return version
+        }
+        #if DEBUG
+        // SwiftPM development runs do not have an app bundle.
+        let infoURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("packaging/Info.plist")
+        let info = try? NSDictionary(contentsOf: infoURL, error: ())
+        return info?[key] as? String
+        #else
+        return nil
+        #endif
+    }()
+
     init(model: MoriModel, coffee: CoffeeModel, vpn: VPNPageModel) {
         self.model = model
         self.coffee = coffee
@@ -193,12 +212,27 @@ struct MoriView: View {
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 28) {
-            HStack(spacing: 11) {
+            HStack(spacing: 8) {
                 Image(nsImage: Self.mascot).resizable().interpolation(.high)
                     .frame(width: 44, height: 44)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("ACCOUNT").font(.system(size: 10, weight: .bold)).tracking(2)
-                    Text("Mori").font(.system(size: 21, weight: .semibold))
+                    HStack(spacing: 5) {
+                        Text("Mori")
+                            .font(.system(size: 21, weight: .semibold))
+                            .fixedSize(horizontal: true, vertical: false)
+                        if let version = Self.appVersion {
+                            Text(verbatim: version)
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .foregroundStyle(Color.primary.opacity(0.8))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 3)
+                                .background(Color.primary.opacity(0.08), in: Capsule())
+                                .accessibilityLabel("版本 \(version)")
+                        }
+                    }
                 }
             }.padding(.top, 12)
             VStack(alignment: .leading, spacing: 7) {
