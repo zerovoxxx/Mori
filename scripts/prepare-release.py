@@ -16,10 +16,17 @@ import sys
 
 
 SENSITIVE = re.compile(
-    r"claude|anthropic|guardian|guarded|account|nolock|coffee|noapp|守护|保护|急停|锁定|出口|代理",
+    r"claude|anthropic|guardian|guarded|account|守护|保护|急停|锁定|出口|代理|门禁|受限",
     re.IGNORECASE,
 )
-TYPE_PREFIXES = ("Mori", "Coffee", "NoLock", "Process", "Proxy", "Probe", "Network", "SystemProxy")
+TYPE_PREFIXES = (
+    "Mori", "Process", "Proxy", "Probe", "Network", "SystemProxy",
+    "Audit", "Gate", "Host", "STUN", "IPIntelligence",
+    "OfflineCN", "Restricted", "BrowserRender", "EnvironmentGate",
+    "ExitHistory", "DNSLeak", "EgressConsistency", "DiagnosticsExporter",
+    "NetCoffee", "CustomHTTPS", "IP2Proxy", "ASNFallback",
+    "PhysicalNIC", "RawPhysicalNIC", "Check", "Ecosystem",
+)
 TYPE_NAMES = {
     "Command", "CommandResult", "CommandCancellation", "IPAddress", "Decision",
     "LocalHealth", "LocalInspector", "ExitObservation", "ExitHealth", "ExitInspector",

@@ -4,6 +4,20 @@ import XCTest
 @testable import MoriCore
 
 @MainActor
+func waitUntil(_ message: String = "condition", timeout: TimeInterval = 5,
+               file: StaticString = #filePath, line: UInt = #line,
+               _ predicate: @MainActor () -> Bool) async throws {
+    let deadline = Date().addingTimeInterval(timeout)
+    while !predicate() {
+        if Date() >= deadline {
+            XCTFail("Timed out waiting for \(message)", file: file, line: line)
+            return
+        }
+        try await Task.sleep(nanoseconds: 10_000_000)
+    }
+}
+
+@MainActor
 private final class GateFixture {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let path = NetworkTransport.tunnel(["utun4"])
@@ -13,6 +27,8 @@ private final class GateFixture {
     var observation: ExitHealth = .known(ExitObservation(ip: "8.8.8.8", country: "JP"))
     var exits = 0
     var reads = 0
+    var intelligenceCalls = 0
+    var cliAuthEnvKeys: [String] = []
     var stops: [[ProcessIdentity]] = []
     var holdExit = false
     var holdInventory = false
@@ -22,6 +38,7 @@ private final class GateFixture {
 
     init() { inspection = ProcessInspection(targets: [target]) }
     deinit { try? FileManager.default.removeItem(at: root) }
+
     func model() -> MoriModel {
         var probes = ProtectionProbes()
         probes.connection = { self.reads += 1; return self.connection }
@@ -37,6 +54,79 @@ private final class GateFixture {
             return (installations, self.inspection, LaunchTarget.select(installations))
         }
         probes.stop = { targets, _ in self.stops.append(targets); return StopReport() }
+        probes.auditProbes = GateAuditRunner.Probes(
+            consistency: { _ in
+                let current = await MainActor.run { self.observation }
+                switch current {
+                case .known(let obs):
+                    return EgressConsistencyObservation(cloudflare: .success(obs), claude: .success(obs))
+                case .unknown(let reason):
+                    return EgressConsistencyObservation(cloudflare: .failure(reason), claude: .failure(reason))
+                }
+            },
+            ecosystem: { _ in
+                EcosystemObservation(
+                    endpoints: [
+                        EcosystemEndpointProbe(host: "claude.ai", httpStatus: 200, milliseconds: 80, reachable: true),
+                        EcosystemEndpointProbe(host: "api.anthropic.com", httpStatus: 401, milliseconds: 90, reachable: true),
+                        EcosystemEndpointProbe(host: "www.anthropic.com", httpStatus: 200, milliseconds: 85, reachable: true),
+                    ],
+                    serviceIndicator: "none"
+                )
+            },
+            intelligence: { ip, _, _, _ in
+                await MainActor.run { self.intelligenceCalls += 1 }
+                return .success(IPIntelligenceData(
+                    providerName: "Net.Coffee", providerKind: .netCoffee, ip: ip,
+                    country: "Japan", countryCode: "JP", city: "Tokyo",
+                    asn: 15169, organization: "Example ISP", timezone: "Asia/Tokyo",
+                    trustScore: 95, isResidential: true, isDatacenter: false,
+                    isVPN: false, isProxy: false, isTor: false, isCrawler: false, isAbuser: false
+                ))
+            },
+            dnsLeak: { _ in
+                .success(DNSLeakObservation(resolvers: [
+                    DNSLeakResolver(ip: "1.1.1.1", countryCode: "US", country: "United States")
+                ]))
+            },
+            stun: { _, _ in
+                let current = await MainActor.run { self.observation }
+                if case .known(let obs) = current {
+                    return STUNObservation(mode: .autoTunnel, mappedIPs: [obs.ip], respondedServers: ["stun.cloudflare.com:3478"])
+                }
+                return STUNObservation(mode: .autoTunnel)
+            },
+            ipv6: {
+                HostIPv6Observation(activeServices: [HostIPv6Service(name: "Wi-Fi", device: "en0", ipv6Enabled: false, active: true)])
+            },
+            nicDNS: {
+                HostNICDNSObservation(services: [
+                    RawPhysicalNICDNS(serviceName: "Wi-Fi", hardwarePort: "Wi-Fi", device: "en0",
+                                      priority: 1, state: .active, staticDNS: ["1.1.1.1"])
+                ])
+            },
+            hostTimezone: {
+                HostTimezoneObservation(identifier: "Asia/Tokyo", localtimeLink: "/var/db/timezone/zoneinfo/Asia/Tokyo", offsetMinutes: 540)
+            },
+            hostLocale: {
+                HostLocaleObservation(appleLocale: "ja_JP", systemLanguages: ["ja-JP"], desktopLanguages: ["ja-JP"])
+            },
+            hostDevice: {
+                HostDeviceObservation(matchedChineseFonts: [], vmPresent: false, gpuModel: "Apple M3", resolution: "2560x1600", virtualGPUDetected: false)
+            },
+            browserRender: {
+                .success(BrowserRenderSnapshot(
+                    timeZone: "Asia/Tokyo", offsetMinutes: 540, languages: ["ja-JP"],
+                    platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+                    webglState: "passed", webglVendor: "Apple", webglRenderer: "Apple GPU", webglHash: "AABBCCDD",
+                    canvasState: "passed", canvasHash: "11223344"
+                ))
+            },
+            cliEnv: { _, _, _ in
+                let keys = await MainActor.run { self.cliAuthEnvKeys }
+                return HostCLIEnvObservation(cliInstallationPaths: ["/opt/homebrew/bin/claude"], detectedAuthEnvKeys: keys)
+            }
+        )
         return MoriModel(store: store, startMonitoring: false, probes: probes)
     }
 
@@ -45,7 +135,7 @@ private final class GateFixture {
     func enabled() async throws -> MoriModel {
         let model = model()
         model.enableProtection()
-        try await vpnEventually { model.decision.mayLaunch && !model.checking }
+        try await waitUntil { model.decision.mayLaunch && !model.checking }
         return model
     }
 }
@@ -110,7 +200,7 @@ final class ProtectionGateTests: XCTestCase {
         let model = try await f.enabled()
         f.holdExit = true
         let work = Task { await model.authorizeCLI(pid: getpid()) }
-        try await vpnEventually { f.pendingExit != nil }
+        try await waitUntil { f.pendingExit != nil }
         f.connection = NetworkInspection(health: .healthy(interface: "utun5"), transport: .tunnel(["utun5"]))
         f.releaseExit()
         let result = await work.value
@@ -123,10 +213,10 @@ final class ProtectionGateTests: XCTestCase {
         let model = try await f.enabled()
         f.holdInventory = true
         let request = Task { await model.authorizeCLI(pid: getpid()) }
-        try await vpnEventually { f.pendingInventory != nil }
+        try await waitUntil { f.pendingInventory != nil }
         f.connection = NetworkInspection(health: .unsafe("fixture route failure"))
         await model.refreshLocal()
-        try await vpnEventually { !f.stops.isEmpty }
+        try await waitUntil { !f.stops.isEmpty }
         XCTAssertEqual(f.stops.first, [f.target])
         XCTAssertNotNil(model.state.lockedReason)
         XCTAssertNotNil(f.pendingInventory)
@@ -146,7 +236,7 @@ final class ProtectionGateTests: XCTestCase {
         f.observation = .known(ExitObservation(ip: "8.8.8.8", country: "US"))
         let wrong = await model.authorizeCLI(pid: getpid())
         XCTAssertNil(wrong)
-        try await vpnEventually { !f.stops.isEmpty }
+        try await waitUntil { !f.stops.isEmpty }
         XCTAssertNotNil(try f.store.load().lockedReason)
     }
 
@@ -157,41 +247,120 @@ final class ProtectionGateTests: XCTestCase {
         model.realStopTest()
         f.holdExit = true
         model.recover()
-        try await vpnEventually { f.pendingExit != nil }
+        try await waitUntil { f.pendingExit != nil }
         model.realStopTest()
         f.releaseExit()
-        try await vpnEventually { model.notice.contains("尚不能解除") }
+        try await waitUntil { model.notice.contains("尚不能解除") }
         XCTAssertNotNil(model.state.lockedReason)
         try FileManager.default.removeItem(at: f.store.url)
         try FileManager.default.createDirectory(at: f.store.url, withIntermediateDirectories: false)
         model.recover()
-        try await vpnEventually { model.savingError != nil }
+        try await waitUntil { model.savingError != nil }
         XCTAssertNotNil(model.state.lockedReason)
         XCTAssertFalse(model.events.contains { $0.text.contains("已解除锁定") })
         let permit = await model.authorizeCLI(pid: getpid())
         XCTAssertNil(permit)
     }
 
-    @MainActor func testAlternatingCoffeeAddressesDeduplicateAcrossHistoryForOneDay() {
+    @MainActor func testAlternatingExitAddressesDeduplicateAcrossHistoryForOneDay() {
         let now = Date()
-        let entries = ["1.1.1.1", "8.8.8.8"].map { CoffeeHistoryEntry(ip: $0, country: "JP", city: "", time: now) }
-        XCTAssertTrue(CoffeeModel.recorded("8.8.8.8", at: now.addingTimeInterval(3600), in: entries))
-        XCTAssertFalse(CoffeeModel.recorded("8.8.8.8", at: now.addingTimeInterval(86400), in: entries))
+        let entries = ["1.1.1.1", "8.8.8.8"].map { ExitHistoryEntry(ip: $0, country: "JP", city: "", time: now) }
+        XCTAssertTrue(ExitHistoryStore.recorded("8.8.8.8", at: now.addingTimeInterval(3600), in: entries))
+        XCTAssertFalse(ExitHistoryStore.recorded("8.8.8.8", at: now.addingTimeInterval(86400), in: entries))
     }
 
-    @MainActor func testHiddenVPNPageDropsCachedHTTPResultWhenIPChanges() async throws {
-        let driver = VPNPageTestDriver(VPNPageAppFixtures.active(.noLock))
-        let model = driver.model()
-        defer { model.cancel() }
-        model.observedIPChanged("1.1.1.1")
-        model.setVisible(true)
-        try await vpnEventually { model.report?.overallLevel == .pass }
-        model.setVisible(false)
-        let count = driver.requests
-        model.observedIPChanged("8.8.8.8")
-        try await Task.sleep(for: .milliseconds(20))
-        XCTAssertEqual(driver.requests, count)
-        model.setVisible(true)
-        try await vpnEventually { driver.requests > count && model.report?.overallLevel == .pass }
+    @MainActor func testExitIPAndPolicyChangeInvalidateUnifiedGateCacheAndPermit() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled()
+        let firstOffer = await model.authorizeCLI(pid: getpid())
+        let first = try XCTUnwrap(firstOffer)
+        XCTAssertEqual(f.intelligenceCalls, 1)
+
+        // Repeated L2 authorization with identical (fingerprint, transport, exitIP) reuses cached intelligence.
+        let secondOffer = await model.authorizeCLI(pid: getpid())
+        let second = try XCTUnwrap(secondOffer)
+        XCTAssertEqual(f.intelligenceCalls, 1)
+        XCTAssertEqual(first.configFingerprint, second.configFingerprint)
+
+        // Changing exit IP invalidates L2 cache and re-queries intelligence.
+        f.observation = .known(ExitObservation(ip: "1.1.1.1", country: "JP"))
+        let thirdOffer = await model.authorizeCLI(pid: getpid())
+        let third = try XCTUnwrap(thirdOffer)
+        XCTAssertEqual(f.intelligenceCalls, 2)
+
+        // Inline policy mutation changes configFingerprint and revokes previously issued permit.
+        model.updateCheckAction(.block, for: .leakNICDNS)
+        XCTAssertFalse(model.confirmCLI(third, pid: getpid()))
+        XCTAssertNotEqual(model.currentConfigFingerprint, third.configFingerprint)
+    }
+
+    @MainActor func testPollingAfterFullAuditAndDuringCLIAuthorizeConfirmRetainsAllL2Observations() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled()
+
+        model.startFullAudit(forceRefresh: true)
+        try await waitUntil("full audit completes") { !model.auditRunning && model.auditReport.isCompleteL2 }
+        XCTAssertEqual(model.auditReport.check(.leakNICDNS)?.status, .pass)
+        XCTAssertEqual(model.auditReport.check(.leakNICDNS)?.nicDNSDetails.count, 1)
+        XCTAssertEqual(model.auditReport.check(.ipTrustScore)?.status, .pass)
+        XCTAssertEqual(model.auditReport.check(.fpBrowserRender)?.status, .pass)
+        XCTAssertEqual(model.auditReport.l2Decision, .allow)
+
+        // Simulate 2s local & 10s exit background polling: L2 observations must NEVER be wiped back to .unknown.
+        await model.refreshLocal()
+        await model.refreshExit()
+        XCTAssertTrue(model.auditReport.isCompleteL2)
+        XCTAssertEqual(model.auditReport.check(.leakNICDNS)?.status, .pass)
+        XCTAssertEqual(model.auditReport.check(.leakNICDNS)?.nicDNSDetails.count, 1)
+        XCTAssertEqual(model.auditReport.check(.ipTrustScore)?.status, .pass)
+        XCTAssertEqual(model.auditReport.check(.fpBrowserRender)?.status, .pass)
+        XCTAssertEqual(model.auditReport.l2Decision, .allow)
+
+        // Simulate 2s local poll hitting between authorizeCLI() and confirmCLI(): permit must still confirm cleanly!
+        var strict = model.state.settings
+        strict.auditPolicy.setAction(.block, for: .leakNICDNS)
+        strict.auditPolicy.setAction(.block, for: .ipTrustScore)
+        model.saveSettings(strict)
+        try await waitUntil("exit ready after saveSettings") { model.decision.mayLaunch && !model.checking }
+
+        let offer = await model.authorizeCLI(pid: getpid())
+        let permit = try XCTUnwrap(offer)
+        await model.refreshLocal()
+        XCTAssertTrue(model.confirmCLI(permit, pid: getpid()),
+                      "2s polling between authorizeCLI and confirmCLI must preserve full L2 snapshot")
+    }
+
+    @MainActor func testInlineActionSwitchImmediatelyReevaluatesStatusAndL2Decision() async throws {
+        let f = GateFixture()
+        f.cliAuthEnvKeys = ["ANTHROPIC_API_KEY"]
+        let model = try await f.enabled()
+
+        model.startFullAudit(forceRefresh: true)
+        try await waitUntil("full audit completes") { !model.auditRunning && model.auditReport.isCompleteL2 }
+        XCTAssertEqual(model.auditReport.check(.gateCLIEnv)?.status, .warn)
+        XCTAssertTrue(model.auditReport.l2Decision.mayLaunch)
+
+        // Switching gate.cli_env from .warn to .block must immediately flip status to .fail and block L2.
+        model.updateCheckAction(.block, for: .gateCLIEnv)
+        XCTAssertEqual(model.auditReport.check(.gateCLIEnv)?.status, .fail)
+        XCTAssertFalse(model.auditReport.l2Decision.mayLaunch)
+
+        // Switching back to .warn restores .warn and allows launch; switching to .skip skips cleanly.
+        model.updateCheckAction(.warn, for: .gateCLIEnv)
+        XCTAssertEqual(model.auditReport.check(.gateCLIEnv)?.status, .warn)
+        XCTAssertTrue(model.auditReport.l2Decision.mayLaunch)
+
+        model.updateCheckAction(.skip, for: .gateCLIEnv)
+        XCTAssertEqual(model.auditReport.check(.gateCLIEnv)?.status, .skip)
+    }
+
+    @MainActor func testSaveCustomAPIKeyValidatesHTTPSAndReturnsResult() {
+        let f = GateFixture()
+        let model = f.model()
+        XCTAssertFalse(model.saveCustomAPIKey("sk-test-123", for: "http://insecure.example/check"))
+        XCTAssertFalse(model.notice.isEmpty)
+        model.notice = ""
+        XCTAssertTrue(model.saveCustomAPIKey("sk-test-123", for: "https://secure.example/check"))
+        XCTAssertTrue(model.hasConfiguredAPIKey(for: "https://secure.example/check"))
     }
 }

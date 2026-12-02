@@ -32,7 +32,9 @@ swiftc -O -target "$SWIFT_TARGET" -enable-testing -emit-library -emit-module -mo
     -emit-module-path "$RUN_DIR/MoriCore.swiftmodule" -o "$RUN_DIR/libMoriCore.dylib"
 swiftc -O -target "$SWIFT_TARGET" -I "$RUN_DIR" -L "$RUN_DIR" -lMoriCore \
     -Xlinker -rpath -Xlinker "$RUN_DIR" \
-    "$PROJECT_DIR/Sources/MoriApp/MoriModel.swift" "$PROJECT_DIR/scripts/check-resources.swift" \
+    "$PROJECT_DIR/Sources/MoriApp/BrowserRenderProbe.swift" \
+    "$PROJECT_DIR/Sources/MoriApp/MoriModel.swift" \
+    "$PROJECT_DIR/scripts/check-resources.swift" \
     -o "$RUN_DIR/check-resources"
 printf 'Resource stress output: %s\n' "$RUN_DIR"
 "$RUN_DIR/check-resources" "$ITERATIONS" "$RUN_DIR/ports.json" "$RUN_DIR"

@@ -65,29 +65,31 @@ final class NetworkInspectionTests: XCTestCase {
     }
 
     func testProtectedDomainBypassRulesBlockAuthorization() {
-        for exception in ["*.anthropic.com", ".claude.ai", "www.cloudflare.com", "*", "10.0.0.0/7",
+        for exception in ["*.anthropic.com", ".claude.ai", "www.cloudflare.com", "claude.com", "anthropic.com",
+                          "claudeusercontent.com", "challenges.cloudflare.com", "*", "10.0.0.0/7",
                           "0.0.0.0/0", "::/0", "*claude*", "*.com", "*.ai", "  CLAUDE.AI  "] {
             var settings = proxySettings
             settings["ExceptionsList"] = [exception]
             guard case .unsupported = SystemProxyParser.parse(settings) else { return XCTFail("Unsafe exception: \(exception)") }
         }
+        XCTAssertEqual(SystemProxyParser.protectedHosts.count, 8)
         var settings = proxySettings
         settings["ExceptionsList"] = ["<local>", "*.local", "example.org"]
         XCTAssertEqual(SystemProxyParser.parse(settings), .https(endpoint))
     }
 
     func testLocalPrivateIPAndCIDRBypassRulesAreAllowed() {
-        var akClashSettings = proxySettings
-        akClashSettings["HTTPEnable"] = 1
-        akClashSettings["HTTPProxy"] = endpoint.host
-        akClashSettings["HTTPPort"] = endpoint.port
-        akClashSettings["SOCKSEnable"] = 1
-        akClashSettings["SOCKSProxy"] = endpoint.host
-        akClashSettings["SOCKSPort"] = endpoint.port
-        akClashSettings["ExceptionsList"] = ["127.0.0.1", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12",
-                                             "localhost", "*.local", "*.crashlytics.com", "<local>"]
-        XCTAssertEqual(SystemProxyParser.parse(akClashSettings), .https(endpoint))
-        let evaluation = LocalInspector.evaluate(proxy: SystemProxyParser.parse(akClashSettings), routes: [], interfaces: nil,
+        var mixedProxySettings = proxySettings
+        mixedProxySettings["HTTPEnable"] = 1
+        mixedProxySettings["HTTPProxy"] = endpoint.host
+        mixedProxySettings["HTTPPort"] = endpoint.port
+        mixedProxySettings["SOCKSEnable"] = 1
+        mixedProxySettings["SOCKSProxy"] = endpoint.host
+        mixedProxySettings["SOCKSPort"] = endpoint.port
+        mixedProxySettings["ExceptionsList"] = ["127.0.0.1", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12",
+                                                "localhost", "*.local", "*.crashlytics.com", "<local>"]
+        XCTAssertEqual(SystemProxyParser.parse(mixedProxySettings), .https(endpoint))
+        let evaluation = LocalInspector.evaluate(proxy: SystemProxyParser.parse(mixedProxySettings), routes: [], interfaces: nil,
             reachability: { _ in .reachable })
         XCTAssertEqual(evaluation.transport, .systemHTTPS(endpoint))
 
@@ -142,13 +144,13 @@ final class NetworkInspectionTests: XCTestCase {
             }
         }
 
-        // Mixed AKClash defaults + any single unsafe entry must fail closed.
+        // Mixed proxy defaults + any single unsafe entry must fail closed.
         for dangerous in ["claude.ai", "0.0.0.0/0", "198.18.0.0/15", "104.16.0.0/12", "10.0.0.0/7"] {
             var settings = proxySettings
             settings["ExceptionsList"] = ["127.0.0.1", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12",
                                           "localhost", "*.local", "<local>", dangerous]
             guard case .unsupported = SystemProxyParser.parse(settings) else {
-                return XCTFail("Dangerous entry hidden by AKClash defaults: \(dangerous)")
+                return XCTFail("Dangerous entry hidden by mixed proxy defaults: \(dangerous)")
             }
         }
 
@@ -228,7 +230,9 @@ final class NetworkInspectionTests: XCTestCase {
             connection.start(queue: .global())
             connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, _ in
                 if let data, !data.isEmpty {
-                    XCTAssertTrue(String(decoding: data, as: UTF8.self).hasPrefix("CONNECT www.cloudflare.com:443"))
+                    let line = String(decoding: data, as: UTF8.self)
+                    let allowed = ["CONNECT www.cloudflare.com:443", "CONNECT 1.1.1.1:443", "CONNECT claude.ai:443"]
+                    XCTAssertTrue(allowed.contains(where: line.hasPrefix), "Unexpected proxy target: \(line)")
                     requested.fulfill()
                 }
                 connection.send(content: Data("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
