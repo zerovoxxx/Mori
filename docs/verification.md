@@ -1,5 +1,23 @@
 # 验证记录
 
+## Mori 0.6.5 build 21 正式 DMG 与本机安装（2026-11-26）
+
+- 按用户要求将版本元数据从 0.6.4（build 20）升级为 **0.6.5（build 21）**，功能源码与 0.6.4 保持一致。
+- `bash scripts/verify-protection.sh` 的转换输出对照通过，混淆后的 Release **199 项 XCTest** 全部通过（MoriCore 160 项、MoriApp 39 项）。`bash scripts/build-app.sh universal` 正式构建成功，两架构为 arm64 + x86_64，最低 macOS 13.0；选定静态标记、Hardened Runtime 和严格签名检查通过。
+- 按既有安装镜像布局生成 `dist/Mori-0.6.5-universal.dmg` 与 `Mori-0.6.5-universal.SHA256SUMS`。`hdiutil verify`、系统临时目录只读挂载、镜像内应用的全文件/权限/符号链接清单、版本与严格签名核验通过，Applications 链接正确；验收后卸载镜像并清理临时目录。应用沿用本机 ad-hoc 签名，未 Apple 公证。
+- 将经过同卷暂存校验的应用替换到 `/Applications/Mori.app`，安装副本与正式 DMG 内应用一致，严格签名通过，Launch Services 已刷新。按既有用户要求删除旧 0.6.4 应用，未保留本次旧版备份。
+- Mori 起点未运行，安装后保持关闭；用户数据文件在构建和替换前后哈希一致，配置、锁定、事件和历史保持原样。未修改系统网络或 NoLock 配置，未操作真实 Claude。
+- DMG SHA-256：`3881f15d14673fda3a09b9897b2cc8a9a26e441ab19b87fedccc74c15126db5e`。安装二进制 SHA-256：`fafa9fa76cd9df6259760b42e3a780a74bb6a83b24733764466def8388a45f33`。
+
+## Mori 0.6.4 build 20 中国域名 DNS 策略与正式安装（2026-11-26）
+
+- `nameserver-policy` 仅对 `geosite:cn` 接受指定的阿里 DoH `#DIRECT` 地址，支持单个字符串、单地址数组、双地址数组及与既有 Cloudflare DoH 的组合；其他匹配范围、未知或不符合约定的上游仍提醒或显示未知。通过文案明确中国域名使用阿里 DoH，主 DNS 与后备 DNS 的规则保持不变。
+- 普通开发源码和 `bash scripts/verify-protection.sh` 的混淆后 Release 各通过 **199 项 XCTest**（MoriCore 160 项、MoriApp 39 项）。Release 转换的 Unicode、转义、插值、raw value、多行字符串和 Codable 输出对照通过。
+- 版本更新为 **0.6.4（build 20）**。`bash scripts/build-installer.sh universal` 成功生成 arm64 + x86_64 应用、DMG、PKG 和 SHA-256 文件；两架构最低 macOS 13.0，Hardened Runtime 与严格签名验证通过。沿用项目本机 ad-hoc 应用签名、unsigned PKG 和未 Apple 公证方式。
+- SHA-256、`hdiutil verify`、只读挂载 DMG 和展开 PKG 检查通过。DMG/PKG 内应用与发布应用的全部文件、权限及符号链接一致；PKG 版本和固定 `/Applications` 安装目标核对通过。临时挂载已卸载，展开文件已清理，未修改系统安装收据。
+- 将同卷暂存并校验的正式应用替换到 `/Applications/Mori.app`，安装副本的全文件清单和严格签名再次通过，Launch Services 已刷新。按用户要求，在替换验证成功后删除旧 0.6.3（build 19）应用，未保留本次旧版备份。安装二进制 SHA-256：`6f9b60df374a8c4e051425d0643a5b42a2e3913285e8b0211b6b8bc72631d400`。
+- Mori 起点未运行，替换后保持关闭。用户数据文件在构建及安装前后哈希一致，配置、锁定、事件与历史保持原样；未修改系统代理、TUN、DNS 或 NoLock 配置，未操作真实 Claude。没有 Git 提交、推送或远端发布。
+
 ## Mori 0.6.1 build 17 双客户端正式构建与安装（2026-11-18）
 
 - 基于已提交并推送的 `ef3b398576d94448d08d0b0b0cc20b87f843df10`，沿用仓库 0.6.1（build 17）元数据，无版本号或功能代码修改。将 67 个 tracked 文件逐字节核对到 SSD 临时副本，在同源新缓存运行现有正式构建脚本；完成后删除副本和缓存。

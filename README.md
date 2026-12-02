@@ -149,6 +149,8 @@ NoLock 子页另行检查物理网卡的 `1.1.1.1` / `1.0.0.1` DNS 设置，以�
 
 `Default nameserver` 用于 DNS 服务器域名引导，`Proxy nameserver` 用于代理节点域名解析。这里配置阿里 DoH `https://223.5.5.5/dns-query#DIRECT` / `https://223.6.6.6/dns-query#DIRECT` 属于允许的加密引导，不会自动判成网站 DNS 泄露；`#DIRECT` 说明连接不经过代理，HTTPS 加密仍保留。阿里会看到交给它的引导/节点域名查询，不能将此配置描述为所有 DNS 都只经过 Cloudflare。
 
+`nameserver-policy` 中，`geosite:cn` 使用上述任一或两个阿里 DoH 直连地址时也符合约定，支持字符串或非空数组。该例外只适用于此中国域名分类；其他域名策略使用非 Cloudflare 上游、包含私网 DNS 或无法识别的配置时仍显示提醒或未知。主 DNS 与后备 DNS 的规则不变，检测也不会修改 NoLock 配置。
+
 当前 NoLock 的校内网模式已实测为组合开关，至少联动 DNS 复写与 Use hosts；关闭校内网模式会同时关闭这两项。说明项不把校内网模式等同于 DNS 复写，也不从复写开关推断校内网模式的实时状态或故障。检测不会切换这些开关、刷新订阅、改写网卡 DNS，也不会退出或重启 NoLock。
 
 ### NoLock 命令行诊断

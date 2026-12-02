@@ -148,6 +148,8 @@ The NoLock page also checks DNS settings on physical network services, NoLock's 
 
 `Default nameserver` bootstraps DNS-server hostnames, while `Proxy nameserver` resolves proxy-node hostnames. The profile allows the AliDNS DoH bootstrap addresses `https://223.5.5.5/dns-query#DIRECT` and `https://223.6.6.6/dns-query#DIRECT`. They are not automatically treated as website DNS leaks. `#DIRECT` bypasses the proxy for that connection while retaining HTTPS encryption. AliDNS can see the bootstrap/node-hostname queries sent to it; this setup must not be described as routing every DNS query through Cloudflare.
 
+For `nameserver-policy`, `geosite:cn` may also use either or both of these AliDNS DoH DIRECT addresses, as a string or a nonempty array. This exception applies only to that China domain category. Other policies with non-Cloudflare resolvers, private DNS, or unrecognized values still produce a warning or unknown result. Main and fallback DNS checks retain their existing rules, and the diagnostic does not edit NoLock settings.
+
 In the current NoLock version, manual testing confirmed that Campus Network Mode controls at least DNS override and Use hosts; disabling campus mode disables both. The information item does not equate campus mode with DNS override or infer its live state or a fault from that setting. The diagnostic does not switch these settings, refresh subscriptions, edit network DNS, or stop/restart NoLock.
 
 ### NoLock command-line diagnostics

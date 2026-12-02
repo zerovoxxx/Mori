@@ -21,6 +21,25 @@ final class NoLockPageInspectionTests: XCTestCase {
         }
         XCTAssertTrue(check(report, "campus-mode").detail.contains("Use hosts"))
     }
+
+    func testNoLockPageAcceptsAliDoHForChinaDomainPolicy() async {
+        var saved = F.local
+        var config = saved.configuration!
+        var patch = config["patchClashConfig"] as! [String: Any]
+        var dns = patch["dns"] as! [String: Any]
+        dns["nameserver-policy"] = ["geosite:cn": ["https://223.5.5.5/dns-query#DIRECT", "https://223.6.6.6/dns-query#DIRECT"]]
+        patch["dns"] = dns
+        config["patchClashConfig"] = patch
+        saved.configuration = config
+        let report = await VPNPageInspector.inspect(
+            sample: { VPNPageSample(local: F.local, identity: F.identity) },
+            configuration: { saved }, network: { _ in F.success })
+        XCTAssertEqual(report.overallLevel, .pass)
+        let policy = report.configurationChecks.first { $0.id == "dns-policy" }!
+        XCTAssertEqual(policy.level, .pass)
+        XCTAssertTrue(policy.summary.contains("中国域名使用阿里 DoH"))
+    }
+
     // A02 changed: AKClash now has its own page and owned probe; NoLock data stays isolated.
     func testA02AKClashHasOwnPageAndCannotBorrowNoLockConfiguration() async {
         var local = F.local; local.coreRunning = false

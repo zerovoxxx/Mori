@@ -65,7 +65,7 @@ final class NetworkInspectionTests: XCTestCase {
     }
 
     func testProtectedDomainBypassRulesBlockAuthorization() {
-        for exception in ["*.anthropic.com", ".claude.ai", "www.cloudflare.com", "*", "10.0.0.0/8",
+        for exception in ["*.anthropic.com", ".claude.ai", "www.cloudflare.com", "*", "10.0.0.0/7",
                           "0.0.0.0/0", "::/0", "*claude*", "*.com", "*.ai", "  CLAUDE.AI  "] {
             var settings = proxySettings
             settings["ExceptionsList"] = [exception]
@@ -74,6 +74,90 @@ final class NetworkInspectionTests: XCTestCase {
         var settings = proxySettings
         settings["ExceptionsList"] = ["<local>", "*.local", "example.org"]
         XCTAssertEqual(SystemProxyParser.parse(settings), .https(endpoint))
+    }
+
+    func testLocalPrivateIPAndCIDRBypassRulesAreAllowed() {
+        var akClashSettings = proxySettings
+        akClashSettings["HTTPEnable"] = 1
+        akClashSettings["HTTPProxy"] = endpoint.host
+        akClashSettings["HTTPPort"] = endpoint.port
+        akClashSettings["SOCKSEnable"] = 1
+        akClashSettings["SOCKSProxy"] = endpoint.host
+        akClashSettings["SOCKSPort"] = endpoint.port
+        akClashSettings["ExceptionsList"] = ["127.0.0.1", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12",
+                                             "localhost", "*.local", "*.crashlytics.com", "<local>"]
+        XCTAssertEqual(SystemProxyParser.parse(akClashSettings), .https(endpoint))
+        let evaluation = LocalInspector.evaluate(proxy: SystemProxyParser.parse(akClashSettings), routes: [], interfaces: nil,
+            reachability: { _ in .reachable })
+        XCTAssertEqual(evaluation.transport, .systemHTTPS(endpoint))
+
+        let safeEntries = [
+            "127.0.0.1", "127.0.0.1/32", "127.0.0.0/8", "127/8",
+            "10.0.0.0/8", "10/8", "10.20.30.0/24", "10.0.0.1",
+            "172.16.0.0/12", "172.16/12", "172.31.0.1",
+            "192.168.0.0/16", "192.168/16", "192.168.1.5/16", "192.168.31.1",
+            "169.254.0.0/16", "169.254/16",
+            "100.64.0.0/10", "100.100.100.100",
+            "::1", "[::1]", "::1/128", "[::1]/128",
+            "fe80::/10", "[fe80::]/10", "fe80::/64", "fe80::1", "febf::1",
+            "fc00::/7", "fd00::/8", "fd12:3456::1", " 127.0.0.1 "
+        ]
+        for entry in safeEntries {
+            XCTAssertTrue(IPAddress.isSafeLocalBypass(entry), "Expected safe bypass: \(entry)")
+            var settings = proxySettings
+            settings["ExceptionsList"] = ["*.local", entry]
+            XCTAssertEqual(SystemProxyParser.parse(settings), .https(endpoint), "Safe bypass rejected: \(entry)")
+        }
+    }
+
+    func testUnsafeOverflowFakeIPPublicAndMalformedIPCIDRBypassesBlockAuthorization() {
+        let unsafeEntries = [
+            // All-traffic and unspecified
+            "0.0.0.0/0", "::/0", "0.0.0.0", "0.0.0.0/8", "::", "::/128", "0.0.0.0/1", "::/1",
+            // Fake-IP (RFC 2544)
+            "198.18.0.0/15", "198.18.0.1", "198.18.0.0/16", "198.19.255.1",
+            // Public IP and CIDR
+            "1.1.1.1", "8.8.8.8/32", "104.16.0.0/12", "160.79.104.0/23",
+            "2606:4700::/32", "[2606:4700::1111]",
+            // Boundary overflow out of allowed private blocks
+            "10.0.0.0/7", "127.0.0.0/7", "172.16.0.0/11", "172.32.0.0/16",
+            "192.168.0.0/15", "169.254.0.0/15", "169.254/8", "100.64.0.0/9", "100.128.0.1",
+            "::1/127", "fe80::/9", "fec0::/10", "fc00::/6",
+            // IPv4-mapped and transition IPv6
+            "::ffff:0:0/96", "::ffff:127.0.0.1", "64:ff9b::/96", "2002::/16",
+            // Documentation, multicast, broadcast
+            "192.0.2.0/24", "2001:db8::/32", "224.0.0.0/4", "255.255.255.255",
+            // Malformed, ambiguous, and legacy inet_aton forms
+            "10.0.0.0/33", "10.0.0.0/-1", "10.0.0.0/", "10.0.0.0/08", "10.0.0.0/8/16",
+            "169.254/24", "10/16", "169.254", "012.0.0.1", "0x7f.0.0.1", "0x68100001", "2130706433",
+            "10.*.0.0/8", "fe80::1%en0", "[127.0.0.1]", "[::1", "::1]", "claude.ai/foo", "/8",
+            "127.0.0.1\n"
+        ]
+        for entry in unsafeEntries {
+            XCTAssertFalse(IPAddress.isSafeLocalBypass(entry), "Must reject unsafe bypass: \(entry)")
+            var settings = proxySettings
+            settings["ExceptionsList"] = [entry]
+            guard case .unsupported = SystemProxyParser.parse(settings) else {
+                return XCTFail("Unsafe IP/CIDR exception was allowed: \(entry)")
+            }
+        }
+
+        // Mixed AKClash defaults + any single unsafe entry must fail closed.
+        for dangerous in ["claude.ai", "0.0.0.0/0", "198.18.0.0/15", "104.16.0.0/12", "10.0.0.0/7"] {
+            var settings = proxySettings
+            settings["ExceptionsList"] = ["127.0.0.1", "192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12",
+                                          "localhost", "*.local", "<local>", dangerous]
+            guard case .unsupported = SystemProxyParser.parse(settings) else {
+                return XCTFail("Dangerous entry hidden by AKClash defaults: \(dangerous)")
+            }
+        }
+
+        // Non-string ExceptionsList must fail closed rather than silently treating as empty.
+        var malformed = proxySettings
+        malformed["ExceptionsList"] = [123]
+        guard case .unsupported = SystemProxyParser.parse(malformed) else {
+            return XCTFail("Malformed ExceptionsList type must not be ignored")
+        }
     }
 
     func testCommonProxyBypassListDoesNotBlockUnrelatedHTTPSHosts() {

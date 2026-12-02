@@ -233,18 +233,28 @@ public enum NoLockInspector {
         guard let policies = value as? [String: Any] else {
             return check("dns-policy", "域名 DNS 策略", .unknown, "无法读取域名策略")
         }
+        let chinaResolvers: Set<String> = ["https://223.5.5.5/dns-query#DIRECT", "https://223.6.6.6/dns-query#DIRECT"]
+        var hasChinaPolicy = false
         var privateExceptions = 0
-        for value in policies.values {
+        for (pattern, value) in policies {
             let servers: [String]
             if let string = value as? String { servers = [string] }
             else if let strings = value as? [String], !strings.isEmpty { servers = strings }
             else { return check("dns-policy", "域名 DNS 策略", .unknown, "包含无法识别的域名策略") }
             for server in servers {
                 if isCloudflareDoH(server) { continue }
+                if pattern == "geosite:cn", chinaResolvers.contains(server) {
+                    hasChinaPolicy = true
+                    continue
+                }
                 if isPrivateDNS(server) { privateExceptions += 1; continue }
                 return check("dns-policy", "域名 DNS 策略", .warning, "存在其他解析上游覆盖主 DNS",
                              "域名策略优先于主 DNS；请在 NoLock 内核对，未输出自定义域名或 URL。")
             }
+        }
+        if hasChinaPolicy, privateExceptions == 0 {
+            return check("dns-policy", "域名 DNS 策略", .pass, "中国域名使用阿里 DoH · DIRECT（符合约定）",
+                         "geosite:cn 使用允许的阿里 HTTPS 解析地址；其他策略仍按原约定检查。本项只核对保存配置，不证明实际 DNS 出口。")
         }
         return check("dns-policy", "域名 DNS 策略", privateExceptions == 0 ? .pass : .warning,
                      privateExceptions == 0 ? "域名策略使用 Cloudflare DoH" : "另有 \(privateExceptions) 项私网 DNS 策略，需核对匹配范围",

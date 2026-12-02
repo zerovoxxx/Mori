@@ -98,6 +98,113 @@ public enum IPAddress {
         }
         return true
     }
+
+    /// Identifies proxy exception entries that look like IP/CIDR literals (including bracketed
+    /// IPv6, slash rules, or legacy BSD `inet_aton` forms) so malformed or ambiguous rules
+    /// never silently fall through to domain-wildcard matching.
+    public static func isBypassAddressPattern(_ rawPattern: String) -> Bool {
+        let pattern = rawPattern.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+        if pattern.contains("/") || pattern.contains("[") || pattern.contains("]") { return true }
+        if pattern.filter({ $0 == ":" }).count >= 2 { return true }
+        if normalized(pattern) != nil { return true }
+        guard !pattern.isEmpty, !pattern.contains("\0") else { return false }
+        var legacy = in_addr()
+        return inet_aton(pattern, &legacy) != 0
+    }
+
+    /// Returns true only when `rawPattern` is a strictly valid local/private IP or CIDR
+    /// whose entire range falls inside the non-public bypass allowlist.
+    /// Explicitly excludes unspecified (0.0.0.0/8, ::/128), all-traffic (0.0.0.0/0, ::/0),
+    /// Fake-IP (198.18.0.0/15), public ranges, partial-overlap ranges, and transition IPv6 blocks.
+    public static func isSafeLocalBypass(_ rawPattern: String) -> Bool {
+        let trimmed = rawPattern.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))
+        guard !trimmed.isEmpty,
+              trimmed.utf8.allSatisfy({ $0 >= 0x21 && $0 <= 0x7e }),
+              !trimmed.contains("%") else { return false }
+
+        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 1 || parts.count == 2 else { return false }
+        let hostPart = String(parts[0])
+        let explicitPrefix: Int?
+        if parts.count == 2 {
+            guard let parsed = parseStrictUnsignedDecimal(parts[1], max: 128) else { return false }
+            explicitPrefix = parsed
+        } else {
+            explicitPrefix = nil
+        }
+
+        if hostPart.contains(":") {
+            let unbracketed: String
+            if hostPart.contains("[") || hostPart.contains("]") {
+                guard hostPart.hasPrefix("["), hostPart.hasSuffix("]") else { return false }
+                let inner = String(hostPart.dropFirst().dropLast())
+                guard !inner.contains("["), !inner.contains("]") else { return false }
+                unbracketed = inner
+            } else {
+                unbracketed = hostPart
+            }
+            let prefix = explicitPrefix ?? 128
+            guard (0...128).contains(prefix) else { return false }
+            var v6 = in6_addr()
+            guard inet_pton(AF_INET6, unbracketed, &v6) == 1 else { return false }
+            let bytes = withUnsafeBytes(of: &v6) { Array($0) }
+            guard bytes.count == 16 else { return false }
+            // ::1/128 (Loopback)
+            if prefix == 128 && bytes.prefix(15).allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return true }
+            // fe80::/10 (Link-Local Unicast)
+            if prefix >= 10 && bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80 { return true }
+            // fc00::/7 (Unique Local Address, includes fd00::/8)
+            if prefix >= 7 && (bytes[0] & 0xfe) == 0xfc { return true }
+            return false
+        }
+
+        guard !hostPart.contains("["), !hostPart.contains("]") else { return false }
+        let octets = hostPart.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...4).contains(octets.count) else { return false }
+        var values: [UInt32] = []
+        values.reserveCapacity(4)
+        for octet in octets {
+            guard let value = parseStrictUnsignedDecimal(octet, max: 255) else { return false }
+            values.append(UInt32(value))
+        }
+        let prefix: Int
+        if let explicitPrefix {
+            guard (0...32).contains(explicitPrefix) else { return false }
+            if octets.count < 4 {
+                // macOS CFNetwork abbreviated CIDR (e.g. 169.254/16, 10/8):
+                // omitted trailing octets must lie strictly in host bits to avoid ambiguity.
+                guard explicitPrefix >= 1 && explicitPrefix <= octets.count * 8 else { return false }
+            }
+            prefix = explicitPrefix
+        } else {
+            guard octets.count == 4 else { return false }
+            prefix = 32
+        }
+        while values.count < 4 { values.append(0) }
+        let address = (values[0] << 24) | (values[1] << 16) | (values[2] << 8) | values[3]
+        let allowedV4: [(UInt32, Int)] = [
+            (0x7f00_0000, 8),  // 127.0.0.0/8    Loopback (RFC 1122)
+            (0x0a00_0000, 8),  // 10.0.0.0/8     Private-Use (RFC 1918)
+            (0xac10_0000, 12), // 172.16.0.0/12  Private-Use (RFC 1918)
+            (0xc0a8_0000, 16), // 192.168.0.0/16 Private-Use (RFC 1918)
+            (0xa9fe_0000, 16), // 169.254.0.0/16 Link-Local (RFC 3927 / macOS default 169.254/16)
+            (0x6440_0000, 10)  // 100.64.0.0/10  Shared Address Space (RFC 6598)
+        ]
+        return allowedV4.contains { net, basePrefix in
+            prefix >= basePrefix && (address >> (32 - basePrefix)) == (net >> (32 - basePrefix))
+        }
+    }
+
+    private static func parseStrictUnsignedDecimal(_ text: Substring, max: Int) -> Int? {
+        guard (1...3).contains(text.count) else { return nil }
+        if text.count > 1 && text.first == "0" { return nil }
+        var result = 0
+        for byte in text.utf8 {
+            guard (48...57).contains(byte) else { return nil }
+            result = result * 10 + Int(byte - 48)
+        }
+        return result <= max ? result : nil
+    }
 }
 
 public enum LocalHealth: Equatable {

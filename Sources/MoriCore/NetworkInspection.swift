@@ -100,11 +100,21 @@ public enum SystemProxyParser {
                   let endpoint = ProxyEndpoint(host: host, port: port.intValue) else {
                 return .unsupported("系统 HTTPS 代理地址或端口无效。")
             }
-            for exception in values["ExceptionsList"] as? [String] ?? [] {
+            let exceptions: [String]
+            if let rawExceptions = values["ExceptionsList"] {
+                guard let list = rawExceptions as? [String] else {
+                    return .unsupported("系统代理例外规则格式无效，暂不能确认目标是否被绕过。")
+                }
+                exceptions = list
+            } else {
+                exceptions = []
+            }
+            for exception in exceptions {
                 let pattern = exception.lowercased().trimmingCharacters(in: .whitespaces)
                 if pattern == "<local>" { continue }
-                if pattern.contains("/") || IPAddress.normalized(pattern) != nil {
-                    return .unsupported("系统代理包含 IP / 网段绕过规则，暂不能确认目标是否被绕过。")
+                if IPAddress.isBypassAddressPattern(pattern) {
+                    if IPAddress.isSafeLocalBypass(pattern) { continue }
+                    return .unsupported("系统代理包含非私网或无法确认的 IP / 网段绕过规则，暂不能确认目标是否被绕过。")
                 }
                 // Some clients interpret wildcards more broadly than CFNetwork. Keep
                 // conservative overlap checks for protected targets, not unrelated hosts.

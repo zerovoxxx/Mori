@@ -105,7 +105,8 @@ final class NoLockInspectionTests: XCTestCase {
     func testResolverCredentialsAndCustomPolicyNamesAreNotDisplayed() throws {
         let value = changingDNS(snapshot) {
             $0["nameserver"] = ["https://user:VERY_PRIVATE_PASSWORD@custom.example/dns-query?token=SECRET_TOKEN"]
-            $0["nameserver-policy"] = ["private-company.example": "https://custom.example/dns-query?token=SECRET_TOKEN"]
+            $0["nameserver-policy"] = ["geosite:cn": bootstrap,
+                                       "private-company.example": "https://custom.example/dns-query?token=SECRET_TOKEN"] as [String: Any]
         }
         let report = NoLockReport(checks: NoLockInspector.evaluate(value))
         let encoded = String(decoding: try JSONEncoder().encode(report), as: UTF8.self)
@@ -121,6 +122,74 @@ final class NoLockInspectionTests: XCTestCase {
         XCTAssertEqual(result["dns-policy"]?.level, .warning)
         let privateValue = changingDNS(snapshot) { $0["nameserver-policy"] = ["geosite:cn": "10.0.0.1"] }
         XCTAssertEqual(checks(privateValue)["dns-policy"]?.level, .warning, "Private destination alone cannot prove policy matches only private domains")
+    }
+
+    func testChinaDomainPolicyAcceptsApprovedAliDoHInStringAndArrayForms() {
+        let values: [Any] = [bootstrap[0], bootstrap[1], [bootstrap[0]], [bootstrap[1]],
+                             bootstrap, Array(bootstrap.reversed()), [cf[0], bootstrap[0]]]
+        for servers in values {
+            let value = changingDNS(snapshot) {
+                $0["nameserver-policy"] = ["geosite:cn": servers, "+.example.com": cf] as [String: Any]
+            }
+            let result = checks(value)
+            XCTAssertEqual(result["dns-policy"]?.level, .pass)
+            XCTAssertTrue(result["dns-policy"]!.summary.contains("中国域名使用阿里 DoH"))
+            XCTAssertTrue(result["dns-policy"]!.detail.contains("不证明实际 DNS 出口"))
+            XCTAssertEqual(NoLockReport(checks: Array(result.values)).overallLevel, .pass)
+        }
+    }
+
+    func testChinaDomainPolicyExceptionDoesNotApplyToOtherDomainScopes() {
+        for pattern in ["+.example.com", "geosite:geolocation-!cn", "geosite:cn,geolocation-!cn", "geosite:cn-extra", "rule-set:cn"] {
+            let value = changingDNS(snapshot) { $0["nameserver-policy"] = [pattern: bootstrap] }
+            XCTAssertEqual(checks(value)["dns-policy"]?.level, .warning, pattern)
+        }
+        let mixed = changingDNS(snapshot) {
+            $0["nameserver-policy"] = ["geosite:cn": bootstrap, "+.example.com": bootstrap]
+        }
+        XCTAssertEqual(checks(mixed)["dns-policy"]?.level, .warning)
+    }
+
+    func testChinaDomainPolicyDoesNotAcceptUnapprovedOrChangedResolvers() {
+        for server in ["223.5.5.5", "http://223.5.5.5/dns-query#DIRECT", "tls://223.5.5.5#DIRECT",
+                       "https://223.5.5.5/dns-query", "https://223.6.6.6/dns-query#RULES",
+                       "https://223.5.5.5/dns-query#DIRECT&skip-cert-verify=true",
+                       "https://user:secret@223.5.5.5/dns-query#DIRECT",
+                       "https://223.5.5.5/dns-query?token=SECRET_TOKEN#DIRECT",
+                       "https://223.5.5.5:8443/dns-query#DIRECT", "https://223.5.5.5/other#DIRECT",
+                       "https://223.5.5.5.evil.example/dns-query#DIRECT", "https://doh.pub/dns-query#DIRECT"] {
+            let value = changingDNS(snapshot) { $0["nameserver-policy"] = ["geosite:cn": [bootstrap[0], server]] }
+            XCTAssertEqual(checks(value)["dns-policy"]?.level, .warning, server)
+        }
+    }
+
+    func testChinaDomainPolicyDoesNotHidePrivateOrMalformedExceptions() {
+        let privateValue = changingDNS(snapshot) {
+            $0["nameserver-policy"] = ["geosite:cn": bootstrap, "private-company.example": "10.0.0.1"] as [String: Any]
+        }
+        let privateCheck = checks(privateValue)["dns-policy"]!
+        XCTAssertEqual(privateCheck.level, .warning)
+        XCTAssertTrue(privateCheck.summary.contains("私网 DNS 策略"))
+
+        let malformedValues: [Any] = [[String](), 42, ["invalid": "value"]]
+        for malformed in malformedValues {
+            let value = changingDNS(snapshot) {
+                $0["nameserver-policy"] = ["geosite:cn": malformed]
+            }
+            XCTAssertEqual(checks(value)["dns-policy"]?.level, .unknown)
+        }
+    }
+
+    func testChinaPolicyExceptionDoesNotChangeMainDNSOrFallbackChecks() {
+        let value = changingDNS(snapshot) {
+            $0["nameserver-policy"] = ["geosite:cn": bootstrap]
+            $0["nameserver"] = bootstrap
+            $0["fallback"] = bootstrap
+        }
+        let result = checks(value)
+        XCTAssertEqual(result["dns-policy"]?.level, .pass)
+        XCTAssertEqual(result["main-dns"]?.level, .failure)
+        XCTAssertEqual(result["dns-fallback"]?.level, .warning)
     }
 
     func testUnencryptedBootstrapWarnsAndNeverClaimsOrdinarySiteLeak() {
