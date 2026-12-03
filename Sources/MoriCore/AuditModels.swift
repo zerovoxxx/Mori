@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Execution tier of a check in the 2x2 unified gate model.
@@ -39,6 +38,18 @@ public enum CheckDomain: String, Codable, CaseIterable, Sendable, Hashable, Iden
         case .fingerprint: return "系统与浏览器环境指纹审计"
         case .gateHygiene: return "进程、门禁与 CLI 运行卫生"
         case .proxyClient: return "代理客户端专属检测（预留）"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .network: return "L1 实时守卫 · 代理端点、隧道网卡与 8 域绕过校验"
+        case .egress: return "目标地区、10 国受限硬阻断、多目标出口与生态延迟"
+        case .ipIntelligence: return "信任分、代理/滥用标记与住宅/机房 ASN 属性（共享缓存）"
+        case .leakProtection: return "IPv6、多物理网卡逐卡 DNS、远端权威 DNS 与 RFC 5389 UDP STUN"
+        case .fingerprint: return "时区、语言、宿主机字体/VM/GPU 与无 WebRTC 轻量 WebKit 渲染"
+        case .gateHygiene: return "受保护进程完整性、状态锁指纹闭环与 CLI 环境变量审计"
+        case .proxyClient: return "代理客户端专属扩展检测（预留）"
         }
     }
 
@@ -129,7 +140,7 @@ public enum CheckStatus: String, Codable, CaseIterable, Sendable, Hashable {
     public var label: String {
         switch self {
         case .pass: return "通过"
-        case .warn: return "提醒"
+        case .warn: return "告警"
         case .fail: return "失败"
         case .unknown: return "未知"
         case .skip: return "已跳过"
@@ -243,6 +254,73 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .gateCLIEnv: return "CLI 安装冲突与环境变量卫生"
         }
     }
+
+    public var cadence: String {
+        switch self {
+        case .netTransport, .netPathStability, .gateProcessIntegrity: return "每 2s 现采"
+        case .egressCountry, .egressIPPin: return "每 10s / L2"
+        case .egressRestricted: return "零外网 · 离线表"
+        case .egressConsistency: return "L2 现采"
+        case .egressIPChurn, .leakIPv6: return "本地现采"
+        case .egressEcosystem: return "绑定缓存 3m"
+        case .ipTrustScore, .leakDNS, .leakWebRTCUDP: return "绑定缓存 10m"
+        case .ipRiskFlags, .ipNetworkType: return "共享缓存"
+        case .leakNICDNS: return "本地 <50ms"
+        case .fpTimezone, .fpLocaleLang: return "本地 + WebKit"
+        case .fpHostDevice, .fpBrowserRender: return "绑定缓存 30m"
+        case .gateStatePermit: return "2s + SessionGate"
+        case .gateCLIEnv: return "零网络现采"
+        }
+    }
+
+    public var explanation: String {
+        switch self {
+        case .netTransport:
+            return "核验 SCDynamicStoreCopyProxies、私网绕过白名单及 8 个 Claude 核心域名的代理路径，拒绝 PAC、仅 SOCKS 或非隧道直连。"
+        case .netPathStability:
+            return "比对当前网络传输路径与上次确认路径；端点切换或代理与隧道互切立即急停锁定，仅隧道网卡编号轮换则作废出口缓存。"
+        case .egressCountry:
+            return "经同一路径依次回退探测 cloudflare / 1.1.1.1 / claude.ai trace，核验公网 IP、25s 新鲜度及目标国家一致。"
+        case .egressRestricted:
+            return "离线二分查询 \(OfflineCNIPv4.rangeCount) 段 APNIC 中国大陆 IPv4 合并表 + 10 国受限地区名单（CN/HK/MO/RU/KP/IR/SY/CU/BY/VE），命中即急停。"
+        case .egressIPPin:
+            return "未启用固定 IP 时自动通过；启用严格 IP 匹配后，实际出口地址与固定 IP 不一致立即触发急停锁定。"
+        case .egressConsistency:
+            return "并发比对 claude.ai 与 1.1.1.1 trace 出口国家与地址；同步采集国内参照 IP 仅作展示元数据。"
+        case .egressIPChurn:
+            return "基于 exit-history.json 统计近 48 小时内不同出口公网 IP 数量，发生跳变或 48h 达 3 个及以上不同 IP 时提醒。"
+        case .egressEcosystem:
+            return "并发探测 claude.ai、api.anthropic.com、anthropic.com 连通性与毫秒延迟，并拉取官方服务健康状态。"
+        case .ipTrustScore:
+            return "从主 IP 信誉源获取归一化信任分或风险分（Net.Coffee ≥80 通过 / 25–79 告警 / <25 失败；受限区强制 0 分）。"
+        case .ipRiskFlags:
+            return "核验 VPN、Proxy、Tor、爬虫、滥用与黑名单命中数；任一关键字段缺失判未知，绝不当干净。"
+        case .ipNetworkType:
+            return "优先取主信誉源住宅/机房标识与 ASN，缺失时经同一路径回退 4 源 ASN + PeeringDB 识别；机房仅告警不判失败。"
+        case .leakIPv6:
+            return "扫描全部活跃物理网络服务 IPv6 开关、全局单播 2000::/3 地址及默认 IPv6 路由是否绕过隧道直连。"
+        case .leakNICDNS:
+            return "联合 networksetup 静态配置、scutil --dns scoped 实时 DHCP 下发与离线 CN IPv4 表，逐卡排查全部物理网卡（排除桥接与蓝牙）。"
+        case .leakDNS:
+            return "经受控路径发起随机子域权威查询，回收实际递归解析器 IP 与地理归属；返回空列表标告警而非通过。"
+        case .leakWebRTCUDP:
+            return "原生 Swift RFC 5389 四源并发 UDP STUN 探测（含国内 miwifi / bilibili 与国际 google / cloudflare 源）。系统 HTTPS 模式下默认防盲发。"
+        case .fpTimezone:
+            return "交叉核对系统时区、/etc/localtime 与 WebKit Intl.DateTimeFormat 时区，对照出口时区（容差 ±60 分钟），拒绝中国大陆时区。"
+        case .fpLocaleLang:
+            return "采集系统 AppleLocale / AppleLanguages、Claude Desktop 专属语言覆盖及 WebKit navigator.languages，对照目标地区映射。"
+        case .fpHostDevice:
+            return "扫描系统与用户字体目录常见中文办公字体包、kern.hv_vmm_present 虚拟化标志与 GPU 渲染器特征。"
+        case .fpBrowserRender:
+            return "非持久化单实例 WKWebView（已剥离 WebRTC）采集 UA/Client Hints 一致性、WebGL 4×4 真实着色器与 Canvas FNV-1a 哈希。"
+        case .gateProcessIntegrity:
+            return "完整枚举当前用户 Claude Desktop / Code 进程，核对内核微秒启动时间戳与已发现安装入口，不漏网不误杀无关 Node 进程。"
+        case .gateStatePermit:
+            return "验证独占状态写入文件锁、SessionGate 双向 UID 与可执行路径核验，以及会话许可配置指纹强一致。"
+        case .gateCLIEnv:
+            return "检测是否存在多份不同真实路径的 Claude Code 安装冲突，并审计 7 个认证/端点覆盖环境变量名（仅列键名，绝不读取变量值）。"
+        }
+    }
 }
 
 /// Active/disconnected/disabled state for a physical NIC service.
@@ -326,6 +404,15 @@ public struct AuditCheckResult: Codable, Equatable, Sendable, Identifiable {
         self.checkedAt = checkedAt
         self.fromCache = fromCache
     }
+
+    public var isBlocking: Bool {
+        let blocks: Bool
+        switch enforcement {
+        case .hard: blocks = true
+        case .configurable(let action): blocks = (action == .block)
+        }
+        return blocks && (status == .fail || status == .unknown)
+    }
 }
 
 /// Supported IP intelligence providers.
@@ -338,9 +425,9 @@ public enum IPIntelligenceProviderKind: String, Codable, CaseIterable, Sendable,
     public var label: String {
         switch self {
         case .netCoffee: return "Net.Coffee（默认）"
-        case .customHTTPS: return "自定义 HTTPS 接口"
+        case .customHTTPS: return "自定义 HTTPS 信誉源"
         case .localIP2Proxy: return "本地 IP2PROXY.BIN"
-        case .disabled: return "关闭"
+        case .disabled: return "关闭信誉源"
         }
     }
 }
@@ -354,10 +441,10 @@ public enum AuditPreset: String, Codable, CaseIterable, Sendable, Hashable {
 
     public var label: String {
         switch self {
-        case .standard: return "标准防护（默认）"
-        case .strict: return "严格防护"
+        case .standard: return "均衡守护（默认）"
+        case .strict: return "严格门禁"
         case .minimal: return "轻量快速"
-        case .custom: return "自定义"
+        case .custom: return "已逐项微调"
         }
     }
 }
@@ -598,16 +685,32 @@ public struct AuditReport: Codable, Equatable, Sendable {
     public var configurableChecks: [AuditCheckResult] { checks.filter { !$0.enforcement.isHard } }
     public var hardPassCount: Int { hardChecks.filter { $0.status == .pass }.count }
     public var hardTotalCount: Int { hardChecks.count }
+    public var passCount: Int { checks.filter { $0.status == .pass }.count }
+    public var warnCount: Int { checks.filter { $0.status == .warn }.count }
+    public var failCount: Int { checks.filter { $0.status == .fail }.count }
+    public var unknownCount: Int { checks.filter { $0.status == .unknown }.count }
+    public var skipCount: Int { checks.filter { $0.status == .skip }.count }
+    public var attentionCount: Int { checks.filter { $0.status != .pass && $0.status != .skip }.count }
 
     public var blockingFailures: [AuditCheckResult] {
+        checks.filter(\.isBlocking)
+    }
+
+    /// Blocking failures that are confirmed for the current inspection completeness:
+    /// before full L2 completes, only confirmed `.fail` blockers count (unprobed `.unknown` checks are pending).
+    public var confirmedBlockingFailures: [AuditCheckResult] {
+        isCompleteL2 ? blockingFailures : blockingFailures.filter { $0.status == .fail }
+    }
+
+    /// Count of non-blocking issues (warn / non-blocking fail, plus non-blocking unknown once L2 completes)
+    /// used for calm-pine vs warm-amber posture calibration and reminder badges.
+    public var nonBlockingIssueCount: Int {
         checks.filter { check in
-            let blocks: Bool
-            switch check.enforcement {
-            case .hard: blocks = true
-            case .configurable(let action): blocks = (action == .block)
+            if isCompleteL2 {
+                return !check.isBlocking && check.status != .pass && check.status != .skip
             }
-            return blocks && (check.status == .fail || check.status == .unknown)
-        }
+            return !(check.isBlocking && check.status == .fail) && (check.status == .fail || check.status == .warn)
+        }.count
     }
 
     public var overallStatus: CheckStatus {
@@ -618,6 +721,98 @@ public struct AuditReport: Codable, Equatable, Sendable {
         }
         return checks.contains(where: { $0.status == .pass }) ? .pass : .unknown
     }
+
+    public var riskFlags: [AuditRiskFlagItem] {
+        let meta = check(.ipRiskFlags)?.metadata ?? [:]
+        let defs: [(id: String, key: String, label: String, hitText: String)] = [
+            ("vpn", "vpn", "VPN", "命中"),
+            ("proxy", "proxy", "Proxy", "命中"),
+            ("tor", "tor", "Tor", "命中"),
+            ("crawler", "crawler", "爬虫", "命中"),
+            ("abuser", "abuser", "滥用", "有"),
+        ]
+        return defs.map { def in
+            let raw = meta[def.key]
+            let state: AuditRiskFlagState
+            let valueText: String
+            switch raw {
+            case "是":
+                state = .hit
+                valueText = def.hitText
+            case "否":
+                state = .clean
+                valueText = "无"
+            default:
+                state = .unknown
+                valueText = "—"
+            }
+            return AuditRiskFlagItem(id: def.id, label: def.label, valueText: valueText, state: state)
+        }
+    }
+
+    public var networkTypeLabel: String {
+        if let restricted = check(.egressRestricted), restricted.status == .fail {
+            return "受限地区直连"
+        }
+        guard let item = check(.ipNetworkType) else { return "画像待检" }
+        switch item.status {
+        case .pass: return "住宅宽带 / ISP"
+        case .warn: return "数据中心 / 机房"
+        case .skip: return "已跳过"
+        case .fail: return "异常网络"
+        case .unknown: return "画像待检"
+        }
+    }
+
+    public var isResidentialNetwork: Bool? {
+        if let restricted = check(.egressRestricted), restricted.status == .fail { return false }
+        guard let item = check(.ipNetworkType) else { return nil }
+        switch item.status {
+        case .pass: return true
+        case .warn, .fail: return false
+        case .unknown, .skip: return nil
+        }
+    }
+
+    public var asnOrgSummary: String? {
+        let meta = check(.ipNetworkType)?.metadata ?? [:]
+        let parts = [meta["asn"], meta["organization"] ?? meta["isp"]]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    public var asnCIDRSummary: String? {
+        let meta = check(.ipNetworkType)?.metadata ?? [:]
+        let parts = [meta["asn"], meta["organization"] ?? meta["isp"], meta["cidr"]]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    public var exitGeoSummary: String? {
+        let meta = check(.ipNetworkType)?.metadata ?? [:]
+        let parts = [meta["country"], meta["city"]]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        if !parts.isEmpty { return parts.joined(separator: " · ") }
+        return exitCountry.map { "地区 \($0)" }
+    }
+}
+
+public enum AuditRiskFlagState: Equatable, Sendable {
+    case clean
+    case hit
+    case unknown
+}
+
+public struct AuditRiskFlagItem: Equatable, Sendable, Identifiable {
+    public let id: String
+    public let label: String
+    public let valueText: String
+    public let state: AuditRiskFlagState
+
+    public var chipText: String { "\(label) \(valueText)" }
 }
 
 /// Generic probe result for L2 probes.

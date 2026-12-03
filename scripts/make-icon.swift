@@ -1,123 +1,117 @@
 import AppKit
+import CoreImage
+import Foundation
 
-func color(_ hex: UInt32) -> NSColor {
-    NSColor(calibratedRed: CGFloat((hex >> 16) & 255) / 255,
-            green: CGFloat((hex >> 8) & 255) / 255,
-            blue: CGFloat(hex & 255) / 255, alpha: 1)
+private func fail(_ message: String) -> Never {
+    fputs("make-icon error: \(message)\n", stderr)
+    exit(1)
 }
 
-let ink = color(0x354A43)
-let mint = color(0xB6DEC7)
-let paper = color(0xFFF6E5)
-
-func stroke(_ path: NSBezierPath, color: NSColor = ink, width: CGFloat = 24) {
-    color.setStroke()
-    path.lineWidth = width
-    path.lineCapStyle = .round
-    path.lineJoinStyle = .round
-    path.stroke()
+private func resolveSourceURL() -> URL {
+    if CommandLine.arguments.count >= 3 {
+        return URL(fileURLWithPath: CommandLine.arguments[2])
+    }
+    let cwdCandidate = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        .appendingPathComponent("assets/icon.png")
+    if FileManager.default.fileExists(atPath: cwdCandidate.path) {
+        return cwdCandidate
+    }
+    let scriptCandidate = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("assets/icon.png")
+    return scriptCandidate
 }
 
-func fill(_ path: NSBezierPath, color: NSColor, outlined: Bool = true) {
-    color.setFill()
-    path.fill()
-    if outlined { stroke(path) }
+private func renderScaledPNG(source: CGImage, pixels: Int, ciContext: CIContext) -> Data {
+    guard let srgb = CGColorSpace(name: CGColorSpace.sRGB) else {
+        fail("Unable to create sRGB color space")
+    }
+    let sourceWidth = source.width
+    let sourceHeight = source.height
+    guard sourceWidth > 0, sourceHeight > 0 else {
+        fail("Source image has invalid dimensions (\(sourceWidth)x\(sourceHeight))")
+    }
+    let renderedImage: CGImage
+
+    // CILanczosScaleTransform maps outHeight = inHeight * scale, outWidth = inWidth * scale * aspectRatio.
+    if pixels < sourceWidth, pixels < sourceHeight,
+       let filter = CIFilter(name: "CILanczosScaleTransform") {
+        let ciInput = CIImage(cgImage: source)
+        let scaleY = CGFloat(pixels) / CGFloat(sourceHeight)
+        let aspectRatio = CGFloat(sourceHeight) / CGFloat(sourceWidth)
+        filter.setValue(ciInput, forKey: kCIInputImageKey)
+        filter.setValue(scaleY, forKey: kCIInputScaleKey)
+        filter.setValue(aspectRatio, forKey: kCIInputAspectRatioKey)
+        let targetRect = CGRect(x: 0, y: 0, width: pixels, height: pixels)
+        if let output = filter.outputImage,
+           let cgOut = ciContext.createCGImage(output, from: targetRect, format: .RGBA8, colorSpace: srgb) {
+            renderedImage = cgOut
+        } else {
+            renderedImage = drawWithCGContext(source: source, pixels: pixels, colorSpace: srgb)
+        }
+    } else {
+        renderedImage = drawWithCGContext(source: source, pixels: pixels, colorSpace: srgb)
+    }
+
+    let rep = NSBitmapImageRep(cgImage: renderedImage)
+    rep.size = NSSize(width: pixels, height: pixels)
+    guard let data = rep.representation(using: .png, properties: [:]) else {
+        fail("Failed to encode \(pixels)x\(pixels) PNG")
+    }
+    return data
 }
 
-func drawMori(detailed: Bool) {
-    fill(NSBezierPath(roundedRect: NSRect(x: 44, y: 44, width: 936, height: 936),
-                      xRadius: 216, yRadius: 216), color: paper, outlined: false)
-
-    let shackle = NSBezierPath()
-    shackle.move(to: NSPoint(x: 354, y: 594))
-    shackle.line(to: NSPoint(x: 354, y: 714))
-    shackle.curve(to: NSPoint(x: 670, y: 714), controlPoint1: NSPoint(x: 354, y: 924),
-                 controlPoint2: NSPoint(x: 670, y: 924))
-    shackle.line(to: NSPoint(x: 670, y: 594))
-    stroke(shackle, width: 94)
-    stroke(shackle, color: mint, width: 47)
-
-    for footCenter in [CGFloat(401), CGFloat(623)] {
-        let foot = NSBezierPath()
-        foot.move(to: NSPoint(x: footCenter, y: 252))
-        foot.line(to: NSPoint(x: footCenter, y: 173))
-        foot.line(to: NSPoint(x: footCenter + (footCenter < 512 ? -42 : 42), y: 173))
-        stroke(foot, width: 31)
+private func drawWithCGContext(source: CGImage, pixels: Int, colorSpace: CGColorSpace) -> CGImage {
+    guard let ctx = CGContext(
+        data: nil,
+        width: pixels,
+        height: pixels,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else {
+        fail("Unable to create CGContext for \(pixels)x\(pixels)")
     }
-
-    let leftArm = NSBezierPath()
-    leftArm.move(to: NSPoint(x: 281, y: 467))
-    leftArm.curve(to: NSPoint(x: 189, y: 509), controlPoint1: NSPoint(x: 218, y: 457),
-                 controlPoint2: NSPoint(x: 186, y: 471))
-    stroke(leftArm, width: 26)
-    let rightArm = NSBezierPath()
-    rightArm.move(to: NSPoint(x: 743, y: 467))
-    rightArm.curve(to: NSPoint(x: 831, y: 549), controlPoint1: NSPoint(x: 807, y: 458),
-                  controlPoint2: NSPoint(x: 843, y: 502))
-    stroke(rightArm, width: 26)
-
-    let body = NSBezierPath(roundedRect: NSRect(x: 263, y: 250, width: 498, height: 398),
-                            xRadius: 104, yRadius: 104)
-    fill(body, color: mint)
-
-    if detailed {
-        let highlight = NSBezierPath()
-        highlight.move(to: NSPoint(x: 309, y: 543))
-        highlight.curve(to: NSPoint(x: 365, y: 601), controlPoint1: NSPoint(x: 308, y: 586),
-                        controlPoint2: NSPoint(x: 329, y: 600))
-        stroke(highlight, color: color(0xE6F5E9), width: 16)
+    ctx.interpolationQuality = .high
+    ctx.clear(CGRect(x: 0, y: 0, width: pixels, height: pixels))
+    ctx.draw(source, in: CGRect(x: 0, y: 0, width: pixels, height: pixels))
+    guard let cgImage = ctx.makeImage() else {
+        fail("Unable to extract CGImage for \(pixels)x\(pixels)")
     }
+    return cgImage
+}
 
-    for eyeCenter in [CGFloat(414), CGFloat(610)] {
-        fill(NSBezierPath(ovalIn: NSRect(x: eyeCenter - 18, y: 455, width: 36, height: 53)),
-             color: ink, outlined: false)
-    }
-    for cheekCenter in [CGFloat(359), CGFloat(665)] {
-        fill(NSBezierPath(ovalIn: NSRect(x: cheekCenter - 29, y: 405, width: 58, height: 27)),
-             color: color(0xE8A18F), outlined: false)
-    }
-    let smile = NSBezierPath()
-    smile.move(to: NSPoint(x: 461, y: 422))
-    smile.curve(to: NSPoint(x: 563, y: 422), controlPoint1: NSPoint(x: 480, y: 378),
-                controlPoint2: NSPoint(x: 544, y: 378))
-    stroke(smile, width: 19)
-
-    fill(NSBezierPath(ovalIn: NSRect(x: 480, y: 299, width: 64, height: 64)),
-         color: paper, outlined: false)
-    let check = NSBezierPath()
-    check.move(to: NSPoint(x: 496, y: 332))
-    check.line(to: NSPoint(x: 508, y: 320))
-    check.line(to: NSPoint(x: 529, y: 342))
-    stroke(check, width: 9)
-
-    if detailed {
-        let sparkle = NSBezierPath()
-        sparkle.move(to: NSPoint(x: 809, y: 683))
-        sparkle.line(to: NSPoint(x: 809, y: 741))
-        sparkle.move(to: NSPoint(x: 780, y: 712))
-        sparkle.line(to: NSPoint(x: 838, y: 712))
-        stroke(sparkle, color: color(0xDBB46D), width: 16)
-    }
+guard CommandLine.arguments.count >= 2 else {
+    fail("Usage: make-icon <destination.iconset> [source.png]")
 }
 
 let destination = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+let sourceURL = resolveSourceURL()
+
+guard let nsImage = NSImage(contentsOf: sourceURL),
+      let cgSource = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+    fail("Failed to load source icon PNG at \(sourceURL.path)")
+}
+
+do {
+    try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+} catch {
+    fail("Failed to create iconset directory: \(error.localizedDescription)")
+}
+
+let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 for size in [16, 32, 128, 256, 512] {
     for scale in [1, 2] {
         let pixels = size * scale
-        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-        NSGraphicsContext.current?.imageInterpolation = .high
-        let transform = NSAffineTransform()
-        transform.scale(by: CGFloat(pixels) / 1024)
-        transform.concat()
-        drawMori(detailed: pixels >= 64)
-        NSGraphicsContext.restoreGraphicsState()
+        let data = renderScaledPNG(source: cgSource, pixels: pixels, ciContext: ciContext)
         let suffix = scale == 2 ? "@2x" : ""
-        try bitmap.representation(using: .png, properties: [:])!
-            .write(to: destination.appendingPathComponent("icon_\(size)x\(size)\(suffix).png"))
+        let outURL = destination.appendingPathComponent("icon_\(size)x\(size)\(suffix).png")
+        do {
+            try data.write(to: outURL)
+        } catch {
+            fail("Failed to write \(outURL.lastPathComponent): \(error.localizedDescription)")
+        }
     }
 }

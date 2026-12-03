@@ -29,6 +29,7 @@ private final class GateFixture {
     var reads = 0
     var intelligenceCalls = 0
     var cliAuthEnvKeys: [String] = []
+    var nicDNSStatic: [String] = ["1.1.1.1"]
     var stops: [[ProcessIdentity]] = []
     var holdExit = false
     var holdInventory = false
@@ -108,9 +109,10 @@ private final class GateFixture {
                 HostIPv6Observation(activeServices: [HostIPv6Service(name: "Wi-Fi", device: "en0", ipv6Enabled: false, active: true)])
             },
             nicDNS: {
-                HostNICDNSObservation(services: [
+                let dns = await MainActor.run { self.nicDNSStatic }
+                return HostNICDNSObservation(services: [
                     RawPhysicalNICDNS(serviceName: "Wi-Fi", hardwarePort: "Wi-Fi", device: "en0",
-                                      priority: 1, state: .active, staticDNS: ["1.1.1.1"])
+                                      priority: 1, state: .active, staticDNS: dns)
                 ])
             },
             hostTimezone: {
@@ -397,5 +399,100 @@ final class ProtectionGateTests: XCTestCase {
         XCTAssertNil(permit, "In-flight L2 bound to old IP must be rejected when exit IP changes mid-flight")
         XCTAssertTrue(model.auditStale)
         XCTAssertFalse(model.validating)
+    }
+
+    @MainActor func testAC02_LegacyEventsAndMinimalPresetDecodeCleanly() throws {
+        // Legacy events.json with only (id, time, text) must decode cleanly with safe defaults.
+        let legacyID = UUID()
+        let legacyEventsJSON = """
+        [
+          {"id": "\(legacyID.uuidString)", "time": 1800000000, "text": "Legacy event entry"}
+        ]
+        """
+        let decodedEvents = try JSONDecoder().decode([MoriEvent].self, from: Data(legacyEventsJSON.utf8))
+        XCTAssertEqual(decodedEvents.count, 1)
+        XCTAssertEqual(decodedEvents[0].id, legacyID)
+        XCTAssertEqual(decodedEvents[0].text, "Legacy event entry")
+        XCTAssertEqual(decodedEvents[0].category, .audit)
+        XCTAssertEqual(decodedEvents[0].level, .info)
+
+        // Legacy state.json with minimal preset actions must load cleanly without repair and keep Hard checks immutable.
+        let f = GateFixture()
+        var legacyState = ProtectionState()
+        legacyState.settings.auditPolicy.apply(preset: .minimal)
+        try f.store.save(legacyState)
+
+        let model = f.model()
+        XCTAssertNil(model.savingError)
+        XCTAssertEqual(model.state.settings.auditPolicy.matchedPreset, .minimal)
+        for hard in CheckID.hardChecks {
+            model.updateCheckAction(.skip, for: hard)
+            model.updateCheckAction(.warn, for: hard)
+            XCTAssertEqual(model.state.settings.auditPolicy.enforcement(for: hard), .hard)
+        }
+    }
+
+    @MainActor func testAC03_CrossWindowNavigationRouteContractAndPostureCalibration() {
+        let f = GateFixture()
+        let model = f.model()
+        XCTAssertEqual(model.activePage, .overview)
+        XCTAssertNil(model.focusedCheckID)
+        XCTAssertEqual(model.focusRequestToken, 0)
+
+        model.navigateToGate(checkID: .leakNICDNS)
+        XCTAssertEqual(model.activePage, .environmentGate)
+        XCTAssertEqual(model.focusedCheckID, .leakNICDNS)
+        let firstToken = model.focusRequestToken
+        XCTAssertGreaterThan(firstToken, 0)
+
+        // Repeated jump to the exact same CheckID must increment focusRequestToken so views re-expand & re-scroll.
+        model.navigateToGate(checkID: .leakNICDNS)
+        XCTAssertEqual(model.focusedCheckID, .leakNICDNS)
+        XCTAssertGreaterThan(model.focusRequestToken, firstToken)
+
+        model.navigateToOverview()
+        XCTAssertEqual(model.activePage, .overview)
+
+        // Posture color calibration (SPEC 1 Round 2)
+        XCTAssertEqual(MoriTheme.postureTone(locked: true, enabled: true, l1Decision: .allow, hasConfirmedL2Block: false, nonBlockingIssueCount: 0), .fail)
+        XCTAssertEqual(MoriTheme.postureTone(locked: false, enabled: false, l1Decision: .allow, hasConfirmedL2Block: false, nonBlockingIssueCount: 0), .warn)
+        XCTAssertEqual(MoriTheme.postureTone(locked: false, enabled: true, l1Decision: .allow, hasConfirmedL2Block: true, nonBlockingIssueCount: 0), .fail)
+        XCTAssertEqual(MoriTheme.postureTone(locked: false, enabled: true, l1Decision: .allow, hasConfirmedL2Block: false, nonBlockingIssueCount: 1), .pass)
+        XCTAssertEqual(MoriTheme.postureTone(locked: false, enabled: true, l1Decision: .allow, hasConfirmedL2Block: false, nonBlockingIssueCount: 2), .pass)
+        XCTAssertEqual(MoriTheme.postureTone(locked: false, enabled: true, l1Decision: .allow, hasConfirmedL2Block: false, nonBlockingIssueCount: 3), .warn)
+    }
+
+    @MainActor func testColdStartConfirmedBlockersAndNonBlockingIssueAccounting() async throws {
+        // 1. Clean cold start (!isCompleteL2): unprobed egress.consistency (.unknown) must NOT count as confirmed blocking failure.
+        let f = GateFixture()
+        let model = try await f.enabled()
+        await model.runColdStartLocalAudit()
+        XCTAssertFalse(model.auditReport.isCompleteL2)
+        XCTAssertEqual(model.auditReport.check(.egressConsistency)?.status, .unknown)
+        XCTAssertTrue(model.auditReport.confirmedBlockingFailures.isEmpty)
+        XCTAssertFalse(model.hasConfirmedL2Block)
+        XCTAssertEqual(model.auditReport.nonBlockingIssueCount, 0)
+
+        // 2. Failing leak.nic_dns before full L2 completes:
+        //    - In standard mode (action == .warn): NOT blocking, counted in nonBlockingIssueCount even though warnCount == 0.
+        //    - In block mode (action == .block): hasConfirmedL2Block == true and l2BlockReason cites "物理网卡 DNS", NOT "多目标出口一致性".
+        let fFail = GateFixture()
+        fFail.nicDNSStatic = ["223.5.5.5"]
+        let failModel = try await fFail.enabled()
+        await failModel.runColdStartLocalAudit()
+        XCTAssertFalse(failModel.auditReport.isCompleteL2)
+        XCTAssertEqual(failModel.auditReport.check(.leakNICDNS)?.status, .fail)
+        XCTAssertEqual(failModel.auditReport.warnCount, 0)
+        XCTAssertEqual(failModel.auditReport.nonBlockingIssueCount, 1)
+        XCTAssertTrue(failModel.auditReport.confirmedBlockingFailures.isEmpty)
+        XCTAssertFalse(failModel.hasConfirmedL2Block)
+
+        failModel.updateCheckAction(.block, for: .leakNICDNS)
+        XCTAssertEqual(failModel.auditReport.confirmedBlockingFailures.map(\.id), [.leakNICDNS])
+        XCTAssertEqual(failModel.auditReport.nonBlockingIssueCount, 0)
+        XCTAssertTrue(failModel.hasConfirmedL2Block)
+        let reason = try XCTUnwrap(failModel.l2BlockReason)
+        XCTAssertTrue(reason.contains("物理网卡 DNS"), "Expected actual L2 blocker reason, got: \(reason)")
+        XCTAssertFalse(reason.contains("多目标出口一致性"), "Must not misreport unprobed egress.consistency as blocker: \(reason)")
     }
 }

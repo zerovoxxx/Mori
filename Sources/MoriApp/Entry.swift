@@ -40,6 +40,7 @@ struct MoriApp: App {
                 .frame(minWidth: 980, minHeight: 720)
                 .modifier(MainWindowReopenHandler(delegate: appDelegate))
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1080, height: 800)
         .commands {
             CommandGroup(replacing: .appTermination) {

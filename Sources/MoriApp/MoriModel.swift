@@ -2,10 +2,95 @@ import AppKit
 import Foundation
 import MoriCore
 
-struct MoriEvent: Identifiable, Codable, Sendable {
+enum MoriPage: String, CaseIterable, Sendable {
+    case overview
+    case environmentGate
+    case settings
+    case tests
+    case activity
+
+    var title: String {
+        switch self {
+        case .overview: return "保护概览"
+        case .environmentGate: return "环境门禁检测"
+        case .settings: return "出口与规则"
+        case .tests: return "保护测试"
+        case .activity: return "事件记录"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .overview: return "square.grid.2x2"
+        case .environmentGate: return "checkmark.shield"
+        case .settings: return "slider.horizontal.3"
+        case .tests: return "testtube.2"
+        case .activity: return "clock"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .overview: return "统一启动门禁与持续守卫状态。"
+        case .environmentGate: return "6 大域 22 项统一检测与多网卡 DNS 审计。"
+        case .settings: return "目标地区、10 国受限防护与 IP 信誉源配置。"
+        case .tests: return "隔离演练 L1/L2 边界，或验证真实急停。"
+        case .activity: return "门禁判定、策略变更与急停恢复流水。"
+        }
+    }
+}
+
+enum MoriEventCategory: String, Codable, CaseIterable, Sendable {
+    case audit
+    case gate
+    case policy
+    case process
+
+    var label: String {
+        switch self {
+        case .audit: return "门禁审计"
+        case .gate: return "启动许可"
+        case .policy: return "策略配置"
+        case .process: return "进程监测"
+        }
+    }
+}
+
+enum MoriEventLevel: String, Codable, CaseIterable, Sendable {
+    case pass
+    case info
+    case warn
+    case fail
+}
+
+struct MoriEvent: Identifiable, Codable, Sendable, Equatable {
     var id = UUID()
     var time = Date()
     var text: String
+    var category: MoriEventCategory = .audit
+    var level: MoriEventLevel = .info
+
+    init(id: UUID = UUID(), time: Date = Date(), text: String,
+         category: MoriEventCategory = .audit, level: MoriEventLevel = .info) {
+        self.id = id
+        self.time = time
+        self.text = text
+        self.category = category
+        self.level = level
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, time, text, category, level
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        time = try container.decode(Date.self, forKey: .time)
+        text = try container.decode(String.self, forKey: .text)
+        category = try container.decodeIfPresent(MoriEventCategory.self, forKey: .category) ?? .audit
+        level = try container.decodeIfPresent(MoriEventLevel.self, forKey: .level) ?? .info
+    }
 }
 
 private final class EventJournal: @unchecked Sendable {
@@ -83,6 +168,11 @@ final class MoriModel: ObservableObject {
     @Published private(set) var exitHistory: [ExitHistoryEntry] = []
     @Published private(set) var exitHistoryError: String?
     @Published var hideIP = false
+
+    // Cross-window navigation route contract (shared with main window & MenuBarExtra)
+    @Published var activePage: MoriPage = .overview
+    @Published var focusedCheckID: CheckID?
+    @Published private(set) var focusRequestToken = 0
 
     private let store: StateStore
     private let secretStore: AuditSecretStore
@@ -216,7 +306,7 @@ final class MoriModel: ObservableObject {
         self.auditReport = AuditEvaluator.evaluate(settings: state.settings, snapshot: makeAuditBaseSnapshot())
 
         guard let writer else { return }
-        record("应用已打开。监控处于观察模式，启用保护后才会执行急停。")
+        record("应用已打开。监控处于观察模式，启用保护后才会执行急停。", category: .policy, level: .info)
         guard startMonitoring else { return }
         do {
             gate = try SessionGate(store: store, writer: writer, confirm: { [weak self] permit, pid in
@@ -276,8 +366,32 @@ final class MoriModel: ObservableObject {
     }
 
     var currentConfigFingerprint: String {
-        let digest = secretStore.secretDigest(for: state.settings.auditPolicy.customReputationURL)
-        return state.settings.configFingerprint(secretDigest: digest)
+        configFingerprint(for: state.settings)
+    }
+
+    func configFingerprint(for settings: MoriSettings) -> String {
+        let digest = secretStore.secretDigest(for: settings.auditPolicy.customReputationURL)
+        return settings.configFingerprint(secretDigest: digest)
+    }
+
+    var configFingerprintShort: String {
+        String(currentConfigFingerprint.prefix(8))
+    }
+
+    var configFingerprint12: String {
+        String(currentConfigFingerprint.prefix(12))
+    }
+
+    func navigateToGate(checkID: CheckID? = nil) {
+        activePage = .environmentGate
+        focusedCheckID = checkID
+        if checkID != nil {
+            focusRequestToken &+= 1
+        }
+    }
+
+    func navigateToOverview() {
+        activePage = .overview
     }
 
     var currentAPIKey: String? {
@@ -292,18 +406,12 @@ final class MoriModel: ObservableObject {
         secretStore.hasConfiguredKey(for: url)
     }
 
-    func apiKeyReadError(for url: String) -> String? {
-        if case .unreadable(let message) = secretStore.loadKeyResult(for: url) {
-            return message
-        }
-        return nil
-    }
-
     @discardableResult
     func saveCustomAPIKey(_ apiKey: String, for url: String) -> Bool {
         do {
             try secretStore.saveKey(apiKey, for: url)
             invalidateAuditCache(reason: "自定义信誉源凭据已更新，请重新检测。")
+            record("已更新自定义 HTTPS 信誉源 API Key。", category: .policy, level: .info)
             return true
         } catch {
             notice = error.localizedDescription
@@ -315,6 +423,7 @@ final class MoriModel: ObservableObject {
         do {
             try secretStore.clear()
             invalidateAuditCache(reason: "已清除自定义信誉源 API Key。")
+            record("已清除自定义 HTTPS 信誉源 API Key。", category: .policy, level: .warn)
         } catch {
             notice = error.localizedDescription
         }
@@ -370,11 +479,50 @@ final class MoriModel: ObservableObject {
         return nil
     }
 
-    var networkGuidance: String {
-        if case .systemHTTPS = transport {
-            return "系统代理模式：Claude Code 请通过本应用启动，其他入口可能不跟随系统代理。"
+    var desktopPathDisplay: String {
+        if let desktop { return desktop.path }
+        let custom = state.settings.desktopApplicationPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !custom.isEmpty { return "\(custom)（未核实）" }
+        return desktopAvailable == false ? "未发现安装入口" : "正在发现…"
+    }
+
+    var cliPathDisplay: String {
+        if let cli { return cli.executable.path }
+        if let first = latestInstallations?.cliCommands.first { return first.path }
+        let custom = state.settings.cliExecutablePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !custom.isEmpty { return "\(custom)（未核实）" }
+        return cliAvailable == false ? "未发现安装入口" : "正在发现…"
+    }
+
+    var hasConfirmedL2Block: Bool {
+        guard state.lockedReason == nil else { return false }
+        if auditReport.isCompleteL2 {
+            return decision.mayLaunch && !auditReport.l2Decision.mayLaunch
         }
-        return "自动识别系统 HTTPS 代理或实际隧道路由，不依赖代理软件名称。"
+        return decision.mayLaunch && auditReport.blockingFailures.contains { $0.status == .fail && $0.tier == .l2 }
+    }
+
+    var l2BlockReason: String? {
+        guard hasConfirmedL2Block else { return nil }
+        if auditReport.isCompleteL2 {
+            if case .wait(let reason) = auditReport.l2Decision { return reason }
+            if case .trip(let reason) = auditReport.l2Decision { return reason }
+        }
+        if let blocker = auditReport.blockingFailures.first(where: { $0.status == .fail && $0.tier == .l2 })
+            ?? auditReport.blockingFailures.first(where: { $0.status == .fail }) {
+            return "\(blocker.id.title)：\(blocker.summary)"
+        }
+        return nil
+    }
+
+    var canLaunchManaged: Bool {
+        guard writer != nil, state.enabled, state.lockedReason == nil, savingError == nil,
+              !checking, !stopping, !validating else { return false }
+        guard decision.mayLaunch else { return false }
+        if auditReport.isCompleteL2 {
+            return auditReport.l2Decision.mayLaunch
+        }
+        return !auditReport.blockingFailures.contains { $0.status == .fail }
     }
 
     private func makeAuditBaseSnapshot(ignoreLockForRecovery: Bool = false) -> AuditObservationSnapshot {
@@ -405,9 +553,9 @@ final class MoriModel: ObservableObject {
         auditReport = updated
     }
 
-    func record(_ text: String) {
+    func record(_ text: String, category: MoriEventCategory = .audit, level: MoriEventLevel = .info) {
         guard events.first?.text != text else { return }
-        events.insert(MoriEvent(text: String(text.prefix(512))), at: 0)
+        events.insert(MoriEvent(text: String(text.prefix(512)), category: category, level: level), at: 0)
         if events.count > 200 { events.removeLast(events.count - 200) }
         if let writer, !needsRepair, canWriteEvents { journal.submit(events, writer: writer) }
     }
@@ -488,7 +636,7 @@ final class MoriModel: ObservableObject {
         processHealth = .unknown("系统刚刚唤醒，重新检查受保护进程。")
         cancelAudit()
         invalidateAuditCache(reason: "系统唤醒：旧门禁缓存已作废，等待重新检查。")
-        record("系统唤醒：旧检测结果已失效，等待重新检查。")
+        record("系统唤醒：旧检测结果已失效，等待重新检查。", category: .audit, level: .warn)
     }
 
     func refreshLocal() async { _ = await sampleLocal() }
@@ -533,7 +681,15 @@ final class MoriModel: ObservableObject {
             lastConfirmedTransport = path
         }
         if case .unsafe(let reason) = connection.health { trip(reason) }
-        if previous != local { record("网络检查：\(local.summary)") }
+        if previous != local {
+            let level: MoriEventLevel
+            switch local {
+            case .healthy: level = .pass
+            case .unsafe: level = .fail
+            case .unknown: level = .warn
+            }
+            record("网络检查：\(local.summary)", category: .audit, level: level)
+        }
         syncLiveAuditReport()
     }
 
@@ -558,7 +714,10 @@ final class MoriModel: ObservableObject {
             let pids = Set(result.targets.map(\.pid))
             self.cachedTargets = self.cachedTargets.filter { (result.failureReason != nil || added[$0.pid] != nil) && !pids.contains($0.pid)
                 && $0.kernelStart != nil && self.associated[$0.pid] == $0.kernelStart } + result.targets
-            if self.processHealth != result.health { self.record("进程检查：\(result.health.summary)") }
+            if self.processHealth != result.health {
+                let level: MoriEventLevel = (result.health.blockingReason == nil) ? .info : .warn
+                self.record("进程检查：\(result.health.summary)", category: .process, level: level)
+            }
             self.processHealth = result.health
             self.processChecked = start
             self.latestInstallations = installs
@@ -607,15 +766,20 @@ final class MoriModel: ObservableObject {
                     self.invalidateAuditCache(reason: "出口 IP 已变化，原门禁缓存已作废。")
                 }
                 if self.state.lastIP != observation.ip {
-                    if self.state.lastIP != nil { self.record("出口 IP 发生变化，当前地区 \(observation.country)。") }
+                    if self.state.lastIP != nil {
+                        self.record("出口 IP 发生变化，当前地区 \(observation.country)。", category: .audit, level: .warn)
+                    }
                     self.state.lastIP = observation.ip
                     self.saveObservation()
                 }
                 self.recordExitHistory(ip: observation.ip, country: observation.country, city: "")
-                let entry = "出口检测完成：\(observation.country) · \(self.decision.mayLaunch ? "规则通过" : "规则未通过")。"
-                if !self.events.prefix(5).contains(where: { $0.text == entry }) { self.record(entry) }
+                let passed = self.decision.mayLaunch
+                let entry = "出口检测完成：\(observation.country) · \(passed ? "规则通过" : "规则未通过")。"
+                if !self.events.prefix(5).contains(where: { $0.text == entry }) {
+                    self.record(entry, category: .audit, level: passed ? .pass : .fail)
+                }
             }
-            if case .unknown(let reason) = result { self.record(reason) }
+            if case .unknown(let reason) = result { self.record(reason, category: .audit, level: .warn) }
             self.syncLiveAuditReport()
             return true
         }
@@ -704,6 +868,12 @@ final class MoriModel: ObservableObject {
                 self.recordExitHistory(ip: ip, country: country, city: city)
             }
             self.auditStage = "全量 22 项检测完成 · \(self.transport?.summary ?? "未确认网络路径")"
+            let level: MoriEventLevel = output.report.blockingFailures.isEmpty ? (output.report.attentionCount > 0 ? .warn : .pass) : .fail
+            self.record(
+                "L2 统一门禁全检完成：硬门禁 \(output.report.hardPassCount)/\(output.report.hardTotalCount) 通过，通过 \(output.report.passCount) · 告警 \(output.report.warnCount) · 失败 \(output.report.failCount)。",
+                category: .audit,
+                level: level
+            )
         }
     }
 
@@ -740,7 +910,7 @@ final class MoriModel: ObservableObject {
         // Re-evaluate directly from the retained full observation snapshot via AuditEvaluator
         // so status transitions (e.g. fp.locale_lang / gate.cli_env warn <-> fail) stay exact.
         syncLiveAuditReport()
-        record("门禁策略更新：\(id.title) → \(action.label)")
+        record("门禁策略更新：\(id.title) → \(action.label)", category: .policy, level: .info)
     }
 
     private func recordExitHistory(ip: String, country: String, city: String) {
@@ -780,6 +950,11 @@ final class MoriModel: ObservableObject {
         )
     }
 
+    func exportDiagnosticsJSON(appVersion: String = "unknown") throws -> String {
+        let data = try exportRedactedDiagnosticsJSON(appVersion: appVersion)
+        return String(decoding: data, as: UTF8.self)
+    }
+
     // MARK: - Protection Trip / Stop / Lifecycle
 
     private func trip(_ reason: String) {
@@ -790,7 +965,7 @@ final class MoriModel: ObservableObject {
         scheduleStop()
         saveObservation()
         notice = "已触发保护：\(reason)"
-        record(notice)
+        record(notice, category: .gate, level: .fail)
         NSSound.beep()
         syncLiveAuditReport()
     }
@@ -814,7 +989,9 @@ final class MoriModel: ObservableObject {
             let result = await work.value
             guard let self, self.stopID == identifier else { return }
             self.stopping = false
-            self.record("急停结果：已终止 \(result.stopped)，已退出 \(result.gone)，身份变化 \(result.changed)，待核实 \(result.unreadable)，失败 \(result.failed)。")
+            let level: MoriEventLevel = result.failed > 0 ? .fail : .warn
+            self.record("急停结果：已终止 \(result.stopped)，已退出 \(result.gone)，身份变化 \(result.changed)，待核实 \(result.unreadable)，失败 \(result.failed)。",
+                        category: .process, level: level)
         }
     }
 
@@ -828,7 +1005,7 @@ final class MoriModel: ObservableObject {
         guard commit(candidate) else { return }
         revision += 1
         scheduleStop()
-        record("用户启用保护。")
+        record("用户启用保护。", category: .policy, level: .pass)
         recheck()
     }
 
@@ -836,7 +1013,7 @@ final class MoriModel: ObservableObject {
         revision += 1
         revokeStop()
         state.enabled = false
-        if commit(state) { record("用户暂停保护，已有锁定保持。") }
+        if commit(state) { record("用户暂停保护，已有锁定保持。", category: .policy, level: .warn) }
         syncLiveAuditReport()
     }
 
@@ -863,7 +1040,7 @@ final class MoriModel: ObservableObject {
         exit = .unknown("设置已更新，等待出口复核。")
         invalidateAuditCache(reason: "规则设置已更新，旧门禁缓存已作废。")
         notice = "设置已保存。"
-        record(notice)
+        record(notice, category: .policy, level: .info)
         recheck()
     }
 
@@ -989,7 +1166,7 @@ final class MoriModel: ObservableObject {
             revision += 1
             revokeStop()
             notice = "检查通过，已解除锁定。"
-            record(notice)
+            record(notice, category: .gate, level: .pass)
             syncLiveAuditReport()
         }
     }
@@ -1001,7 +1178,7 @@ final class MoriModel: ObservableObject {
         state.lockedReason = "用户触发真实急停测试。"
         scheduleStop()
         saveObservation()
-        record("用户确认真实急停测试，保护进入锁定。")
+        record("用户确认真实急停测试，保护进入锁定。", category: .gate, level: .fail)
         syncLiveAuditReport()
         Task { _ = await sampleProcesses(after: clock.now) }
     }
@@ -1020,11 +1197,12 @@ final class MoriModel: ObservableObject {
                 default: reason = "请检查保护状态和安装位置。"
                 }
                 notice = "Desktop 门禁未通过：\(reason)"
+                record("启动拦截（Claude Desktop）：\(reason)", category: .gate, level: .fail)
                 return
             }
             do {
                 _ = try await NSWorkspace.shared.openApplication(at: desktop, configuration: NSWorkspace.OpenConfiguration())
-                record("启动检查通过，已打开 Claude Desktop。")
+                record("启动检查通过，已打开 Claude Desktop。", category: .gate, level: .pass)
             } catch { notice = "无法启动 Claude：\(error.localizedDescription)" }
         }
     }
@@ -1042,6 +1220,7 @@ final class MoriModel: ObservableObject {
                 default: reason = "请检查保护状态及可核实的 CLI 安装位置。"
                 }
                 notice = "CLI 门禁未通过：\(reason)"
+                record("启动拦截（Claude Code）：\(reason)", category: .gate, level: .fail)
                 return
             }
             do {
@@ -1052,7 +1231,7 @@ final class MoriModel: ObservableObject {
                 if let launcher { try? FileManager.default.removeItem(at: launcher) }
                 launcher = script
                 _ = try await NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
-                record("已打开受管终端，执行前将向守护实例再次申请许可。")
+                record("已打开受管终端，执行前将向守护实例再次申请许可。", category: .gate, level: .pass)
             } catch { notice = "无法启动终端：\(error.localizedDescription)" }
         }
     }
@@ -1081,7 +1260,7 @@ final class MoriModel: ObservableObject {
             l1Result = MoriPolicy.evaluate(settings: settings, local: healthy,
                 exit: .known(ExitObservation(ip: "1.1.1.1", country: settings.country)))
             l2Result = l1Result
-        case "受限地区 (CN/HK)":
+        case "10国受限(CN)", "受限地区 (CN/HK)":
             l1Result = MoriPolicy.evaluate(settings: settings, local: healthy,
                 exit: .known(ExitObservation(ip: "223.5.5.5", country: "CN")))
             l2Result = l1Result
@@ -1108,19 +1287,36 @@ final class MoriModel: ObservableObject {
             l2Result = l1Result
         }
         sandbox.observe(l1Result)
+        let l1Summary: String = {
+            switch l1Result {
+            case .allow: return "允许（Decision.allow · L1 硬规则健康）"
+            case .warn(let reason): return "提醒（Decision.warn · \(reason)）"
+            case .wait(let reason): return "等待确认（Decision.wait · \(reason)）"
+            case .trip(let reason): return "L1 硬门禁触发（Decision.trip · \(reason)）"
+            }
+        }()
+        let l2Summary: String = {
+            switch l2Result {
+            case .allow, .warn: return "允许放行受管启动"
+            case .wait(let reason): return "L2 启动门禁阻断（Decision.wait · \(reason)）"
+            case .trip(let reason): return "急停并阻断启动与解锁（\(reason)）"
+            }
+        }()
         var lines = [
-            "模拟：\(scenario)",
-            "L1 实时守卫：\(sandbox.lockedReason == nil ? "保留运行，不急停" : "触发急停并锁定（本次不执行）")",
-            "L2 启动门禁：\(l2Result.mayLaunch ? "允许放行" : "阻止启动与解锁")",
-            "锁定状态：\(sandbox.lockedReason == nil ? "未锁定" : "已锁定")",
+            "模拟场景：\(scenario)（目标地区 \(settings.country)）",
+            "L1 实时守卫：\(l1Summary)",
+            "运行中进程：\(sandbox.lockedReason == nil ? "保留运行中的 Claude 进程，绝不触发 L1 急停" : "立即终止受保护进程（演练不执行）")",
+            "L2 启动门禁：\(l2Summary)",
+            "锁定状态：\(sandbox.lockedReason == nil ? "未触发急停锁定" : "进入持久化锁定 → 需修复后手动检查并解锁")",
         ]
         if sandbox.lockedReason != nil {
             sandbox.observe(.allow)
-            lines.append("网络恢复：\(sandbox.lockedReason != nil ? "仍锁定" : "已解锁")")
+            lines.append("网络恢复自动检查：\(sandbox.lockedReason != nil ? "仍保持锁定（fail-closed）" : "已解锁")")
             let recovered = sandbox.recover(.allow)
-            lines.append("手动恢复 + 检查通过：\(recovered ? "已解锁" : "失败")")
+            lines.append("手动恢复 + 复检通过：\(recovered ? "已解锁" : "失败")")
         }
-        lines.append("演练完成：真实设置、锁定状态和进程均未改变。")
+        lines.append("隔离声明：本演练使用独立沙盒状态，未改变真实设置、锁定状态与运行进程。")
         simulationOutput = lines
+        record("执行安全模拟演练「\(scenario)」完成（隔离沙盒，未改动真实状态）。", category: .audit, level: .info)
     }
 }
