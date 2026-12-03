@@ -33,7 +33,15 @@ public struct MoriSettings: Codable, Equatable, Sendable {
     public func configFingerprint(secretDigest: String = "") -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
-        var payload = (try? encoder.encode(self)) ?? Data()
+        var payload: Data
+        do {
+            payload = try encoder.encode(self)
+        } catch {
+            // Fail-closed: never collapse unencodable settings to a constant empty digest.
+            var randomBytes = [UInt8](repeating: 0, count: 32)
+            arc4random_buf(&randomBytes, randomBytes.count)
+            payload = Data(randomBytes)
+        }
         payload.append(0)
         payload.append(contentsOf: secretDigest.utf8)
         let digest = SHA256.hash(data: payload)

@@ -729,4 +729,194 @@ final class IPIntelligenceAndLeakTests: XCTestCase {
         // Outside range misses cleanly
         XCTAssertNotNil(reader.lookupSync(ip: "2606:4700:4700::3000").error)
     }
+
+    // MARK: - CR Fix Regressions (M4, M6, M7, M8, L5, L6, L8)
+
+    func testNICDNSGetInfoFailureFailsClosedWithInspectionError() {
+        let order = """
+        (1) Wi-Fi
+        (Hardware Port: Wi-Fi, Device: en0)
+        """
+        let scutil = """
+        DNS configuration (for scoped queries)
+        resolver #1
+          nameserver[0] : 223.5.5.5
+          if_index : 6 (en0)
+        """
+        let obs = HostEnvironmentInspector.inspectNICDNSInternal { exe, args, _ in
+            if exe == "/usr/sbin/networksetup" && args == ["-listnetworkserviceorder"] {
+                return CommandResult(status: 0, output: order)
+            }
+            if exe == "/usr/sbin/scutil" && args == ["--dns"] {
+                return CommandResult(status: 0, output: scutil)
+            }
+            if exe == "/usr/sbin/networksetup" && args == ["-getinfo", "Wi-Fi"] {
+                return CommandResult(status: -1, output: "")
+            }
+            return CommandResult(status: 0, output: "There aren't any DNS Servers set on Wi-Fi.")
+        }
+        XCTAssertNotNil(obs.inspectionError)
+        var settings = MoriSettings()
+        settings.auditPolicy.setAction(.block, for: .leakNICDNS)
+        var snap = AuditObservationSnapshot()
+        snap.nicDNS = obs
+        let report = AuditEvaluator.evaluate(settings: settings, snapshot: snap)
+        XCTAssertEqual(report.check(.leakNICDNS)?.status, .unknown)
+        XCTAssertFalse(report.l2Decision.mayLaunch)
+    }
+
+    func testCustomHTTPSDoesNotTreatTrustScoreAsRiskScore() {
+        let trustOnly = CustomHTTPSReputationProvider.normalizePayload(
+            ["trust_score": 10, "trustScore": 15, "is_proxy": false, "is_vpn": false, "is_tor": false, "blacklist_count": 0],
+            ip: "8.8.8.8"
+        )
+        XCTAssertNil(trustOnly.riskScore, "Reverse-polarity trust_score must never be misclassified as riskScore")
+
+        var settings = MoriSettings()
+        settings.auditPolicy.providerKind = .customHTTPS
+        settings.auditPolicy.customReputationURL = "https://rep.example/check"
+        var snap = AuditObservationSnapshot()
+        snap.intelligence = .success(trustOnly)
+        XCTAssertEqual(AuditEvaluator.evaluate(settings: settings, snapshot: snap).check(.ipTrustScore)?.status, .unknown)
+
+        // Exact "score" and explicit risk suffixes still parse normally.
+        XCTAssertEqual(CustomHTTPSReputationProvider.normalizePayload(["score": 85], ip: "8.8.8.8").riskScore, 85)
+        XCTAssertEqual(CustomHTTPSReputationProvider.normalizePayload(["ip_risk_score": 72], ip: "8.8.8.8").riskScore, 72)
+    }
+
+    func testIP2ProxyPX1CorruptPointerFailsClosedAndValidPX1HandlesHitAndMiss() throws {
+        func buildPX1(countryField: String?, corruptPointer: Bool = false) throws -> URL {
+            let dir = try tempDir()
+            let headerSize = 64
+            let colCount = 2
+            let rowSize = colCount * 4 // 8 bytes
+            var data = Data(repeating: 0, count: headerSize + rowSize + 4)
+            data[0] = 1              // PX1
+            data[1] = UInt8(colCount)
+            data[29] = 2             // IP2Proxy productCode
+            func putU32(_ value: UInt32, at offset: Int) {
+                var le = value.littleEndian
+                withUnsafeBytes(of: &le) { data.replaceSubrange(offset..<(offset + 4), with: $0) }
+            }
+            putU32(1, at: 5)                        // ipv4Count = 1
+            putU32(UInt32(headerSize + 1), at: 9)   // ipv4Base (1-based)
+            let startIP = OfflineCNIPv4.parseIPv4("8.8.8.0")!
+            let endIP = OfflineCNIPv4.parseIPv4("8.8.9.0")!
+            putU32(startIP, at: headerSize)
+            putU32(endIP, at: headerSize + rowSize)
+            if corruptPointer {
+                putU32(999_999, at: headerSize + 4)
+            } else if let text = countryField {
+                let offset = UInt32(data.count)
+                putU32(offset, at: headerSize + 4)
+                let bytes = Array(text.utf8)
+                data.append(UInt8(bytes.count))
+                data.append(contentsOf: bytes)
+            }
+            let url = dir.appendingPathComponent("PX1.BIN")
+            try data.write(to: url)
+            return url
+        }
+
+        var settings = MoriSettings()
+        settings.auditPolicy.providerKind = .localIP2Proxy
+
+        // 1. Corrupt out-of-bounds country pointer -> all proxy flags nil -> evaluator returns .unknown (fail-closed)
+        let corruptURL = try buildPX1(countryField: nil, corruptPointer: true)
+        let corruptHit = IP2ProxyBinaryReader(databasePath: corruptURL.path).lookupSync(ip: "8.8.8.8")
+        guard case .success(let corruptData) = corruptHit else { return XCTFail("Expected parsed row with nil flags") }
+        XCTAssertNil(corruptData.isProxy)
+        XCTAssertNil(corruptData.isVPN)
+        XCTAssertNil(corruptData.isTor)
+        var corruptSnap = AuditObservationSnapshot()
+        corruptSnap.intelligence = .success(corruptData)
+        XCTAssertEqual(AuditEvaluator.evaluate(settings: settings, snapshot: corruptSnap).check(.ipRiskFlags)?.status, .unknown)
+
+        // 2. Valid PX1 hit ("US") -> isProxy = true, isVPN/isTor = nil -> evaluator returns .fail
+        let hitURL = try buildPX1(countryField: "US")
+        let proxyHit = IP2ProxyBinaryReader(databasePath: hitURL.path).lookupSync(ip: "8.8.8.8")
+        guard case .success(let hitData) = proxyHit else { return XCTFail("Expected PX1 hit") }
+        XCTAssertEqual(hitData.isProxy, true)
+        XCTAssertNil(hitData.isVPN)
+        XCTAssertNil(hitData.isTor)
+        var hitSnap = AuditObservationSnapshot()
+        hitSnap.intelligence = .success(hitData)
+        XCTAssertEqual(AuditEvaluator.evaluate(settings: settings, snapshot: hitSnap).check(.ipRiskFlags)?.status, .fail)
+
+        // 3. Valid PX1 clean ("-") -> isProxy/isVPN/isTor = false -> evaluator returns .pass
+        let cleanURL = try buildPX1(countryField: "-")
+        let cleanHit = IP2ProxyBinaryReader(databasePath: cleanURL.path).lookupSync(ip: "8.8.8.8")
+        guard case .success(let cleanData) = cleanHit else { return XCTFail("Expected PX1 clean") }
+        XCTAssertEqual(cleanData.isProxy, false)
+        XCTAssertEqual(cleanData.isVPN, false)
+        XCTAssertEqual(cleanData.isTor, false)
+        var cleanSnap = AuditObservationSnapshot()
+        cleanSnap.intelligence = .success(cleanData)
+        XCTAssertEqual(AuditEvaluator.evaluate(settings: settings, snapshot: cleanSnap).check(.ipRiskFlags)?.status, .pass)
+    }
+
+    func testASNFallbackPeeringDBDoesNotMisclassifyNSPOrBlankAsDatacenter() async {
+        for infoType in ["NSP", "Enterprise", "Non-Profit", "Route Server", ""] {
+            let base = IPIntelligenceData(providerName: "Custom", providerKind: .customHTTPS, ip: "8.8.8.8", asn: 7018, organization: "AT&T", asnSource: "ipinfo.io")
+            let fallback = ASNFallbackInspector { _, _, _, _ in
+                (Data(#"{"data":[{"asn":7018,"info_type":"\#(infoType)"}]}"#.utf8), 200)
+            }
+            let enriched = await fallback.enrich(base, ip: "8.8.8.8", transport: .tunnel(["utun0"]))
+            XCTAssertNil(enriched.isDatacenter, "PeeringDB info_type '\(infoType)' must not be misclassified as datacenter")
+            XCTAssertNil(enriched.isResidential)
+            XCTAssertEqual(enriched.asnSource, "ipinfo.io")
+        }
+
+        let base = IPIntelligenceData(providerName: "Custom", providerKind: .customHTTPS, ip: "8.8.8.8", asn: 13335, organization: "Cloudflare", asnSource: "ipinfo.io")
+        let contentFallback = ASNFallbackInspector { _, _, _, _ in
+            (Data(#"{"data":[{"asn":13335,"info_type":"Content"}]}"#.utf8), 200)
+        }
+        let contentEnriched = await contentFallback.enrich(base, ip: "8.8.8.8", transport: .tunnel(["utun0"]))
+        XCTAssertEqual(contentEnriched.isDatacenter, true)
+        XCTAssertEqual(contentEnriched.asnSource, "ipinfo.io + PeeringDB")
+    }
+
+    func testDiagnosticsExporterRedactsAdjacentIPsAndNeverLeaksPinnedIPInFingerprint() throws {
+        let input = "出口8.8.8.8 IP1.1.1.1/24 Failed 9.9.9.9. CIDR 8.8.4.4/24. ver1.2.3.4.5 IPv6:2400:3200:0:0:0:0:0:1 IPv6:2400:3200::1 出口6:2400:3200::1 bad:2400:3200::1 addr:2606:4700:4700::1111 IPv6:fe80::1 时间10:30:06"
+        let redacted = DiagnosticsExporter.redact(input)
+        XCTAssertEqual(
+            redacted,
+            "出口[REDACTED_IP] IP[REDACTED_IP] Failed [REDACTED_IP]. CIDR [REDACTED_IP]. ver1.2.3.4.5 IPv6:[REDACTED_IPv6] IPv6:[REDACTED_IPv6] 出口6:[REDACTED_IPv6] bad:[REDACTED_IPv6] addr:[REDACTED_IPv6] IPv6:fe80::1 时间10:30:06"
+        )
+
+        var settingsA = MoriSettings()
+        settingsA.pinEnabled = true
+        settingsA.pinnedIP = "1.2.3.4"
+        var settingsB = settingsA
+        settingsB.pinnedIP = "5.6.7.8"
+        XCTAssertNotEqual(settingsA.configFingerprint(), settingsB.configFingerprint())
+
+        let reportA = AuditEvaluator.evaluate(settings: settingsA, snapshot: AuditObservationSnapshot())
+        let reportB = AuditEvaluator.evaluate(settings: settingsB, snapshot: AuditObservationSnapshot())
+        let exportedA = DiagnosticsExporter.makeReport(settings: settingsA, report: reportA, redactPublicIPs: true)
+        let exportedB = DiagnosticsExporter.makeReport(settings: settingsB, report: reportB, redactPublicIPs: true)
+        XCTAssertTrue(exportedA.configFingerprint.hasPrefix("redacted:"))
+        XCTAssertEqual(exportedA.configFingerprint, exportedB.configFingerprint, "Redacted configFingerprint must not depend on pinnedIP")
+        XCTAssertNotEqual(exportedA.configFingerprint, reportA.configFingerprint)
+
+        let unredactedA = DiagnosticsExporter.makeReport(settings: settingsA, report: reportA, redactPublicIPs: false)
+        XCTAssertEqual(unredactedA.configFingerprint, reportA.configFingerprint)
+    }
+
+    func testAuditSecretStoreDistinguishesNotConfiguredFromUnreadableCorruptFile() throws {
+        let dir = try tempDir()
+        let store = AuditSecretStore(directory: dir)
+        let target = "https://rep.example/check"
+
+        XCTAssertEqual(store.loadKeyResult(for: target), .notConfigured)
+        XCTAssertEqual(store.secretDigest(for: target), "")
+
+        try Data("not-valid-json".utf8).write(to: store.url)
+        let result = store.loadKeyResult(for: target)
+        guard case .unreadable(let msg) = result else {
+            return XCTFail("Expected .unreadable for corrupt audit-secret.json, got \(result)")
+        }
+        XCTAssertFalse(msg.isEmpty)
+        XCTAssertFalse(store.secretDigest(for: target).isEmpty, "Corrupt secret file digest must differ from notConfigured")
+    }
 }

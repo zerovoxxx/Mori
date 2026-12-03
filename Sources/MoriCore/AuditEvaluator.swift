@@ -43,6 +43,93 @@ public enum AuditEvaluator {
         "Asia/Shanghai", "Asia/Urumqi", "Asia/Chongqing", "Asia/Harbin", "Asia/Kashgar"
     ]
 
+    /// Canonical IANA alias map so Foundation and WebKit/ICU aliases (e.g. Europe/Kiev vs Europe/Kyiv)
+    /// compare equal without conflating distinct zones that happen to share an offset.
+    private static let timeZoneAliases: [String: String] = [
+        "Europe/Kiev": "Europe/Kyiv",
+        "Asia/Calcutta": "Asia/Kolkata",
+        "Asia/Saigon": "Asia/Ho_Chi_Minh",
+        "Asia/Katmandu": "Asia/Kathmandu",
+        "Asia/Rangoon": "Asia/Yangon",
+        "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
+        "Pacific/Ponape": "Pacific/Pohnpei",
+        "Pacific/Truk": "Pacific/Chuuk",
+        "Asia/Chongqing": "Asia/Shanghai",
+        "Asia/Chungking": "Asia/Shanghai",
+        "Asia/Harbin": "Asia/Shanghai",
+        "PRC": "Asia/Shanghai",
+        "Asia/Kashgar": "Asia/Urumqi",
+        "Asia/Ulan_Bator": "Asia/Ulaanbaatar",
+        "Asia/Macao": "Asia/Macau",
+        "Hongkong": "Asia/Hong_Kong",
+        "Japan": "Asia/Tokyo",
+        "ROK": "Asia/Seoul",
+        "ROC": "Asia/Taipei",
+        "Singapore": "Asia/Singapore",
+        "US/Eastern": "America/New_York",
+        "US/Central": "America/Chicago",
+        "US/Mountain": "America/Denver",
+        "US/Pacific": "America/Los_Angeles",
+        "US/Alaska": "America/Anchorage",
+        "US/Hawaii": "Pacific/Honolulu",
+        "Canada/Eastern": "America/Toronto",
+        "Canada/Central": "America/Winnipeg",
+        "Canada/Mountain": "America/Edmonton",
+        "Canada/Pacific": "America/Vancouver",
+        "Canada/Atlantic": "America/Halifax",
+        "Canada/Newfoundland": "America/St_Johns",
+        "America/Montreal": "America/Toronto",
+        "GB": "Europe/London",
+        "GB-Eire": "Europe/London",
+        "Europe/Belfast": "Europe/London",
+        "Eire": "Europe/Dublin",
+        "Etc/UTC": "UTC",
+        "Etc/GMT": "UTC",
+        "GMT": "UTC",
+        "Universal": "UTC",
+        "Zulu": "UTC",
+        "Australia/ACT": "Australia/Sydney",
+        "Australia/Canberra": "Australia/Sydney",
+        "Australia/NSW": "Australia/Sydney",
+        "Australia/Victoria": "Australia/Melbourne",
+        "Australia/Queensland": "Australia/Brisbane",
+        "Australia/West": "Australia/Perth",
+        "Brazil/East": "America/Sao_Paulo",
+        "Turkey": "Europe/Istanbul",
+        "Israel": "Asia/Jerusalem",
+        "Asia/Tel_Aviv": "Asia/Jerusalem",
+        "Iran": "Asia/Tehran",
+        "Poland": "Europe/Warsaw",
+        "Portugal": "Europe/Lisbon",
+        "W-SU": "Europe/Moscow",
+        "America/Godthab": "America/Nuuk",
+        "Atlantic/Faeroe": "Atlantic/Faroe",
+        "Asia/Thimbu": "Asia/Thimphu",
+        "Asia/Ashkhabad": "Asia/Ashgabat",
+        "Asia/Dacca": "Asia/Dhaka",
+        "Asia/Ujung_Pandang": "Asia/Makassar",
+    ]
+
+    /// Civilian timezones for multi-timezone countries when IP intelligence does not supply a city-level timezone.
+    private static let multiZoneCountries: [String: [String]] = [
+        "US": ["America/New_York", "America/Chicago", "America/Denver", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu"],
+        "CA": ["America/St_Johns", "America/Halifax", "America/Toronto", "America/Winnipeg", "America/Edmonton", "America/Vancouver"],
+        "AU": ["Australia/Sydney", "Australia/Brisbane", "Australia/Adelaide", "Australia/Darwin", "Australia/Perth"],
+        "BR": ["America/Noronha", "America/Sao_Paulo", "America/Manaus", "America/Rio_Branco"],
+        "MX": ["America/Cancun", "America/Mexico_City", "America/Chihuahua", "America/Tijuana"],
+        "RU": ["Europe/Kaliningrad", "Europe/Moscow", "Europe/Samara", "Asia/Yekaterinburg", "Asia/Omsk", "Asia/Krasnoyarsk", "Asia/Irkutsk", "Asia/Yakutsk", "Asia/Vladivostok", "Asia/Magadan", "Asia/Kamchatka"],
+        "ID": ["Asia/Jakarta", "Asia/Makassar", "Asia/Jayapura"],
+        "ES": ["Europe/Madrid", "Atlantic/Canary"],
+        "PT": ["Europe/Lisbon", "Atlantic/Azores"],
+        "CL": ["America/Santiago", "Pacific/Easter"],
+        "NZ": ["Pacific/Auckland", "Pacific/Chatham"],
+    ]
+
+    public static func canonicalTimeZoneIdentifier(_ identifier: String) -> String {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        return timeZoneAliases[trimmed] ?? trimmed
+    }
+
     public static func evaluate(settings: MoriSettings,
                                 snapshot: AuditObservationSnapshot,
                                 ignoreLockForRecovery: Bool = false) -> AuditReport {
@@ -94,6 +181,25 @@ public enum AuditEvaluator {
         let gateCLI = evalGateCLIEnv(policy: policy, snapshot: snapshot, now: now)
         checks.append(contentsOf: [gateProc, gateState, gateCLI])
 
+        if !snapshot.timedOutChecks.isEmpty {
+            checks = checks.map { item in
+                guard item.status != .skip, snapshot.timedOutChecks.contains(item.id) else { return item }
+                var meta = item.metadata
+                meta["timedOut"] = "true"
+                return AuditCheckResult(
+                    id: item.id,
+                    enforcement: item.enforcement,
+                    status: .unknown,
+                    summary: "检测超时（超过 L2 预算），按 fail-closed 判未知",
+                    detail: "本项探测未在 L2 超时预算内完成，已取消并按未知处理，未沿用旧结果。",
+                    metadata: meta,
+                    nicDNSDetails: item.nicDNSDetails,
+                    checkedAt: now,
+                    fromCache: false
+                )
+            }
+        }
+
         let l1 = aggregateL1(
             settings: settings,
             snapshot: snapshot,
@@ -111,12 +217,14 @@ public enum AuditEvaluator {
         let claudeExit = snapshot.consistency?.claude.value
         let cfExit = snapshot.consistency?.cloudflare.value
         let intel = snapshot.intelligence?.value
-        let displayedScore: Double? = {
-            guard let intel else { return nil }
+        let displayedScores: (trust: Double?, risk: Double?) = {
+            guard let intel else { return (nil, nil) }
             let restricted = RestrictedRegions.isRestricted(ip: claudeExit?.ip ?? freshExit?.ip ?? intel.ip,
                                                             countryCode: intel.countryCode ?? claudeExit?.country ?? freshExit?.country)
-            if restricted { return 0 }
-            return intel.trustScore ?? intel.riskScore
+            if intel.providerKind == .netCoffee || intel.trustScore != nil {
+                return (restricted ? 0 : intel.trustScore, intel.riskScore)
+            }
+            return (nil, restricted ? 100 : intel.riskScore)
         }()
 
         let fingerprint = snapshot.configFingerprint.isEmpty ? settings.configFingerprint() : snapshot.configFingerprint
@@ -131,7 +239,8 @@ public enum AuditEvaluator {
             domesticIP: snapshot.consistency?.domesticIP,
             cloudflareExit: cfExit,
             claudeExit: claudeExit,
-            trustScore: displayedScore,
+            trustScore: displayedScores.trust,
+            riskScore: displayedScores.risk,
             providerName: intel?.providerName,
             checks: checks,
             l1Decision: l1,
@@ -542,11 +651,14 @@ public enum AuditEvaluator {
         }
         let slow = eco.endpoints.filter { $0.milliseconds >= 500 }
         let degraded = eco.serviceIndicator != nil && eco.serviceIndicator != "none"
-        if !slow.isEmpty || degraded {
+        let statusUnavailable = eco.serviceIndicator == nil && eco.serviceError != nil
+        if !slow.isEmpty || degraded || statusUnavailable {
             var reasons: [String] = []
             if !slow.isEmpty { reasons.append("延迟较高（\(slow.map { "\($0.host) \($0.milliseconds)ms" }.joined(separator: "、"))）") }
             if let indicator = eco.serviceIndicator, indicator != "none" {
                 reasons.append("官方状态：\(serviceIndicatorLabel(indicator))")
+            } else if let err = eco.serviceError {
+                reasons.append("官方状态未确认（\(err)）")
             }
             return AuditCheckResult(
                 id: .egressEcosystem, enforcement: enf, status: .warn,
@@ -602,11 +714,16 @@ public enum AuditEvaluator {
             let activeIP = snapshot.consistency?.claude.value?.ip ?? freshExit?.ip ?? data.ip
             let activeCountry = data.countryCode ?? snapshot.consistency?.claude.value?.country ?? freshExit?.country
             if let reason = RestrictedRegions.restrictionReason(ip: activeIP, countryCode: activeCountry) {
+                let usesTrustScale = (data.providerKind == .netCoffee || data.trustScore != nil)
+                let summary = usesTrustScale ? "受限地区，信任分强制为 0" : "受限地区，风险分强制为 100"
+                let meta: [String: String] = usesTrustScale
+                    ? ["provider": data.providerName, "score": "0"]
+                    : ["provider": data.providerName, "riskScore": "100"]
                 return AuditCheckResult(
                     id: .ipTrustScore, enforcement: enf, status: .fail,
-                    summary: "受限地区，评分强制为 0",
+                    summary: summary,
                     detail: reason,
-                    metadata: ["provider": data.providerName, "score": "0"],
+                    metadata: meta,
                     checkedAt: now, fromCache: cached
                 )
             }
@@ -888,12 +1005,18 @@ public enum AuditEvaluator {
                     : (.warn, "本机代理 DNS（\(norm)），但代理路径未就绪")
             }
             if isPrivateOrLinkLocalIP(norm) {
+                if strict && allowedSet.contains(norm) {
+                    return (.pass, "自定义允许 DNS 白名单（\(norm)）")
+                }
                 return strict
                     ? (.fail, "严格模式禁止私网/路由器 DNS（\(norm)）")
                     : (.warn, "局域网/路由器私网 DNS（\(norm)）")
             }
             if norm.contains(":") {
                 // Public non-CN IPv6 DNS
+                if strict && allowedSet.contains(norm) {
+                    return (.pass, "自定义允许 DNS 白名单（\(norm)）")
+                }
                 return strict
                     ? (.fail, "严格模式禁止公网 IPv6 DNS（\(norm)）")
                     : (.warn, "公网 IPv6 DNS（\(norm)）")
@@ -1240,16 +1363,22 @@ public enum AuditEvaluator {
             meta["browserTimeZone"] = b.timeZone
             meta["browserOffsetMinutes"] = String(b.offsetMinutes)
         }
-        if chinaMainlandTimeZones.contains(host.identifier)
-            || (browser.map { chinaMainlandTimeZones.contains($0.timeZone) } ?? false) {
+        let hostCanonical = canonicalTimeZoneIdentifier(host.identifier)
+        let browserCanonical = browser.map { canonicalTimeZoneIdentifier($0.timeZone) }
+        let hostIsCN = chinaMainlandTimeZones.contains(host.identifier) || chinaMainlandTimeZones.contains(hostCanonical)
+        let browserIsCN = browser.map { chinaMainlandTimeZones.contains($0.timeZone) || chinaMainlandTimeZones.contains(browserCanonical ?? "") } ?? false
+        if hostIsCN || browserIsCN {
+            var cnSources: [String] = []
+            if hostIsCN { cnSources.append("系统 \(host.identifier)") }
+            if browserIsCN, let b = browser { cnSources.append("浏览器 \(b.timeZone)") }
             return AuditCheckResult(
                 id: .fpTimezone, enforcement: enf, status: .fail,
-                summary: "检测到中国大陆时区（\(host.identifier)）",
+                summary: "检测到中国大陆时区（\(cnSources.joined(separator: "、"))）",
                 detail: "建议将系统时区调整至目标出口地区对应时区。",
                 metadata: meta, checkedAt: now
             )
         }
-        if let b = browser, !b.timeZone.isEmpty, b.timeZone != host.identifier {
+        if let b = browser, !b.timeZone.isEmpty, browserCanonical != hostCanonical {
             return AuditCheckResult(
                 id: .fpTimezone, enforcement: enf, status: .fail,
                 summary: "系统时区（\(host.identifier)）与浏览器时区（\(b.timeZone)）不一致",
@@ -1257,14 +1386,31 @@ public enum AuditEvaluator {
             )
         }
         let targetCode = (snapshot.intelligence?.value?.countryCode ?? freshExit?.country ?? settings.country).uppercased()
-        let expectedName = snapshot.intelligence?.value?.timezone ?? representativeTimeZones[targetCode]
-        if let expectedName { meta["expectedTimeZone"] = expectedName }
-        if let expectedName, let expectedTZ = TimeZone(identifier: expectedName) {
-            let expectedOffset = expectedTZ.secondsFromGMT(for: now) / 60
-            if abs(expectedOffset - host.offsetMinutes) > 60 {
+        if let providerTZName = snapshot.intelligence?.value?.timezone, !providerTZName.isEmpty {
+            meta["expectedTimeZone"] = providerTZName
+            if let expectedTZ = TimeZone(identifier: providerTZName) {
+                let expectedOffset = expectedTZ.secondsFromGMT(for: now) / 60
+                if abs(expectedOffset - host.offsetMinutes) > 60 {
+                    return AuditCheckResult(
+                        id: .fpTimezone, enforcement: enf, status: .warn,
+                        summary: "系统时区（\(host.identifier)）与目标出口时区（\(providerTZName)）偏移超过 60 分钟",
+                        metadata: meta, checkedAt: now
+                    )
+                }
+            }
+        } else {
+            let candidateNames = multiZoneCountries[targetCode] ?? representativeTimeZones[targetCode].map { [$0] } ?? []
+            if let first = candidateNames.first {
+                meta["expectedTimeZone"] = candidateNames.count > 1 ? candidateNames.joined(separator: "/") : first
+            }
+            let candidates = candidateNames.compactMap { name -> (name: String, diff: Int)? in
+                guard let tz = TimeZone(identifier: name) else { return nil }
+                return (name, abs(tz.secondsFromGMT(for: now) / 60 - host.offsetMinutes))
+            }
+            if let nearest = candidates.min(by: { $0.diff < $1.diff }), nearest.diff > 60 {
                 return AuditCheckResult(
                     id: .fpTimezone, enforcement: enf, status: .warn,
-                    summary: "系统时区（\(host.identifier)）与目标出口时区（\(expectedName)）偏移超过 60 分钟",
+                    summary: "系统时区（\(host.identifier)）与目标地区参考时区（\(nearest.name)）偏移超过 60 分钟",
                     metadata: meta, checkedAt: now
                 )
             }
@@ -1326,6 +1472,12 @@ public enum AuditEvaluator {
             if let bp = browserPrimary, !bp.isEmpty, !expected.contains(prefix(bp)) {
                 warnings.append("浏览器语言（\(bp)）与目标地区 \(targetCode) 不符")
             }
+        } else {
+            return AuditCheckResult(
+                id: .fpLocaleLang, enforcement: enf, status: .unknown,
+                summary: "暂无目标地区 \(targetCode) 的语言映射表，无法校验语言一致性",
+                metadata: meta, checkedAt: now
+            )
         }
         if !warnings.isEmpty {
             let status: CheckStatus = (policy.configurableAction(for: .fpLocaleLang) == .block) ? .fail : .warn
@@ -1360,18 +1512,40 @@ public enum AuditEvaluator {
         if !dev.matchedChineseFonts.isEmpty {
             meta["chineseFonts"] = dev.matchedChineseFonts.prefix(12).joined(separator: ", ")
         }
+        let confirmedVirtualization = (dev.vmPresent == true || dev.virtualGPUDetected)
         var warnings: [String] = []
-        if dev.vmPresent == true || dev.virtualGPUDetected {
+        if confirmedVirtualization {
             warnings.append("检测到虚拟化/虚拟 GPU 特征（\(dev.gpuModel.isEmpty ? "kern.hv_vmm_present=1" : dev.gpuModel)）")
         }
         if !dev.matchedChineseFonts.isEmpty {
             warnings.append("检出 \(dev.matchedChineseFonts.count) 个中文办公字体（\(dev.matchedChineseFonts.prefix(4).joined(separator: "、"))）")
         }
+        // Fail-closed: if hardware VM/GPU probes did not complete and virtualization wasn't already confirmed,
+        // return .unknown even when Chinese fonts were found so `.block` enforcement cannot be bypassed.
+        if !confirmedVirtualization, let err = dev.inspectionError {
+            let fontNote = warnings.isEmpty ? "" : "；另：\(warnings.joined(separator: "；"))"
+            return AuditCheckResult(
+                id: .fpHostDevice, enforcement: enf, status: .unknown,
+                summary: err,
+                detail: "探测未完整完成，按 fail-closed 判未知，未视为物理机通过\(fontNote)。",
+                metadata: meta, checkedAt: now, fromCache: cached
+            )
+        }
+        if !confirmedVirtualization, dev.vmPresent == nil {
+            let fontNote = warnings.isEmpty ? "" : " · \(warnings.joined(separator: "；"))"
+            return AuditCheckResult(
+                id: .fpHostDevice, enforcement: enf, status: .unknown,
+                summary: "无法读取宿主机虚拟化标记（kern.hv_vmm_present），无法确认物理机环境",
+                detail: "GPU：\(meta["gpu"]!) · 分辨率：\(meta["resolution"]!)\(fontNote)",
+                metadata: meta, checkedAt: now, fromCache: cached
+            )
+        }
         if !warnings.isEmpty {
+            let extra = dev.inspectionError.map { " · 注：\($0)" } ?? ""
             return AuditCheckResult(
                 id: .fpHostDevice, enforcement: enf, status: .warn,
                 summary: warnings.joined(separator: "；"),
-                detail: "GPU：\(meta["gpu"]!) · 分辨率：\(meta["resolution"]!)",
+                detail: "GPU：\(meta["gpu"]!) · 分辨率：\(meta["resolution"]!)\(extra)",
                 metadata: meta, checkedAt: now, fromCache: cached
             )
         }

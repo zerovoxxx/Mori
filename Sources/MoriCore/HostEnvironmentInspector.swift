@@ -59,7 +59,23 @@ public enum HostEnvironmentInspector {
     }
 
     public static func inspectNICDNS() -> HostNICDNSObservation {
-        let orderResult = Command.run("/usr/sbin/networksetup", ["-listnetworkserviceorder"])
+        inspectNICDNS(isCancelled: { Task.isCancelled })
+    }
+
+    static func inspectNICDNS(isCancelled: @escaping @Sendable () -> Bool) -> HostNICDNSObservation {
+        inspectNICDNSInternal(isCancelled: isCancelled) { exe, args, timeout in
+            Command.run(exe, args, timeout: timeout, isCancelled: isCancelled)
+        }
+    }
+
+    static func inspectNICDNSInternal(
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        runCommand: (_ executable: String, _ arguments: [String], _ timeout: TimeInterval) -> CommandResult
+    ) -> HostNICDNSObservation {
+        guard !isCancelled() else {
+            return HostNICDNSObservation(inspectionError: "物理网卡 DNS 检查已取消。")
+        }
+        let orderResult = runCommand("/usr/sbin/networksetup", ["-listnetworkserviceorder"], 3)
         guard orderResult.status == 0 else {
             return HostNICDNSObservation(inspectionError: "无法读取 macOS 网络服务顺序（networksetup 失败）。")
         }
@@ -67,7 +83,10 @@ public enum HostEnvironmentInspector {
         guard !parsedServices.isEmpty else {
             return HostNICDNSObservation(inspectionError: "未识别到任何物理网卡服务（en*）。")
         }
-        let scutilResult = Command.run("/usr/sbin/scutil", ["--dns"])
+        guard !isCancelled() else {
+            return HostNICDNSObservation(inspectionError: "物理网卡 DNS 检查已取消。")
+        }
+        let scutilResult = runCommand("/usr/sbin/scutil", ["--dns"], 3)
         guard scutilResult.status == 0 else {
             return HostNICDNSObservation(inspectionError: "无法读取 macOS 实时 DNS 配置（scutil --dns 失败）。")
         }
@@ -76,16 +95,23 @@ public enum HostEnvironmentInspector {
         var rawServices: [RawPhysicalNICDNS] = []
         rawServices.reserveCapacity(parsedServices.count)
         for svc in parsedServices {
-            let infoResult = Command.run("/usr/sbin/networksetup", ["-getinfo", svc.serviceName])
+            guard !isCancelled() else {
+                return HostNICDNSObservation(inspectionError: "物理网卡 DNS 检查已取消。")
+            }
             let state: PhysicalNICState
             if svc.disabled {
                 state = .disabled
-            } else if infoResult.status == 0 && isServiceActive(fromGetInfo: infoResult.output) {
-                state = .active
             } else {
-                state = .disconnected
+                let infoResult = runCommand("/usr/sbin/networksetup", ["-getinfo", svc.serviceName], 3)
+                guard infoResult.status == 0 else {
+                    return HostNICDNSObservation(inspectionError: "无法读取物理网络服务 \(svc.serviceName) 的连接状态（networksetup -getinfo 失败）。")
+                }
+                state = isServiceActive(fromGetInfo: infoResult.output) ? .active : .disconnected
             }
-            let dnsResult = Command.run("/usr/sbin/networksetup", ["-getdnsservers", svc.serviceName])
+            guard !isCancelled() else {
+                return HostNICDNSObservation(inspectionError: "物理网卡 DNS 检查已取消。")
+            }
+            let dnsResult = runCommand("/usr/sbin/networksetup", ["-getdnsservers", svc.serviceName], 3)
             let parsedDNS: [String]? = dnsResult.status == 0 ? parseNetworksetupDNS(dnsResult.output) : nil
             let scoped = state == .active ? (scutilParsed.scopedByDevice[svc.device] ?? []) : []
             rawServices.append(RawPhysicalNICDNS(
@@ -264,7 +290,14 @@ public enum HostEnvironmentInspector {
     // MARK: - 2. IPv6 Bypass Protection (leak.ipv6)
 
     public static func inspectIPv6() -> HostIPv6Observation {
-        let orderResult = Command.run("/usr/sbin/networksetup", ["-listnetworkserviceorder"])
+        inspectIPv6(isCancelled: { Task.isCancelled })
+    }
+
+    static func inspectIPv6(isCancelled: @escaping @Sendable () -> Bool) -> HostIPv6Observation {
+        guard !isCancelled() else {
+            return HostIPv6Observation(inspectionError: "IPv6 旁路检查已取消。")
+        }
+        let orderResult = Command.run("/usr/sbin/networksetup", ["-listnetworkserviceorder"], timeout: 3, isCancelled: isCancelled)
         guard orderResult.status == 0 else {
             return HostIPv6Observation(inspectionError: "无法读取 macOS 网络服务列表（networksetup 失败）。")
         }
@@ -273,7 +306,10 @@ public enum HostEnvironmentInspector {
         var activeList: [HostIPv6Service] = []
         var fallbackPhysical: [HostIPv6Service] = []
         for svc in physicalServices where !svc.disabled {
-            let info = Command.run("/usr/sbin/networksetup", ["-getinfo", svc.serviceName])
+            guard !isCancelled() else {
+                return HostIPv6Observation(inspectionError: "IPv6 旁路检查已取消。")
+            }
+            let info = Command.run("/usr/sbin/networksetup", ["-getinfo", svc.serviceName], timeout: 3, isCancelled: isCancelled)
             guard info.status == 0 else {
                 return HostIPv6Observation(inspectionError: "无法读取物理网络服务 \(svc.serviceName) 的 IPv6 状态（networksetup 失败）。")
             }
@@ -288,12 +324,18 @@ public enum HostEnvironmentInspector {
         }
         let selectedServices = activeList.isEmpty ? fallbackPhysical : activeList
 
-        let ifconfigRes = Command.run("/sbin/ifconfig", ["-a"])
+        guard !isCancelled() else {
+            return HostIPv6Observation(inspectionError: "IPv6 旁路检查已取消。")
+        }
+        let ifconfigRes = Command.run("/sbin/ifconfig", ["-a"], timeout: 3, isCancelled: isCancelled)
         guard ifconfigRes.status == 0 else {
             return HostIPv6Observation(inspectionError: "无法读取本机网卡 IPv6 地址（ifconfig -a 失败）。")
         }
         let globalV6Ifaces = parseGlobalIPv6Interfaces(ifconfigRes.output)
-        let routeRes = Command.run("/sbin/route", ["-n", "get", "-inet6", "2606:4700:4700::1111"])
+        guard !isCancelled() else {
+            return HostIPv6Observation(inspectionError: "IPv6 旁路检查已取消。")
+        }
+        let routeRes = Command.run("/sbin/route", ["-n", "get", "-inet6", "2606:4700:4700::1111"], timeout: 3, isCancelled: isCancelled)
         let v6Route = routeRes.status == 0 ? LocalInspector.routeInterface(from: routeRes.output) : nil
 
         return HostIPv6Observation(
@@ -373,15 +415,19 @@ public enum HostEnvironmentInspector {
     }
 
     public static func inspectLocale() -> HostLocaleObservation {
-        let localeOut = Command.run("/usr/bin/defaults", ["read", "-g", "AppleLocale"])
+        inspectLocale(isCancelled: { Task.isCancelled })
+    }
+
+    static func inspectLocale(isCancelled: @escaping @Sendable () -> Bool) -> HostLocaleObservation {
+        let localeOut = Command.run("/usr/bin/defaults", ["read", "-g", "AppleLocale"], timeout: 3, isCancelled: isCancelled)
         let appleLocale = localeOut.status == 0
             ? localeOut.output.trimmingCharacters(in: .whitespacesAndNewlines)
             : Locale.current.identifier
 
-        let sysLangOut = Command.run("/usr/bin/defaults", ["read", "-g", "AppleLanguages"])
+        let sysLangOut = Command.run("/usr/bin/defaults", ["read", "-g", "AppleLanguages"], timeout: 3, isCancelled: isCancelled)
         let sysLangs = sysLangOut.status == 0 ? parseDefaultsStringArray(sysLangOut.output) : Locale.preferredLanguages
 
-        let desktopLangOut = Command.run("/usr/bin/defaults", ["read", InstallationDiscovery.desktopBundleIdentifier, "AppleLanguages"])
+        let desktopLangOut = Command.run("/usr/bin/defaults", ["read", InstallationDiscovery.desktopBundleIdentifier, "AppleLanguages"], timeout: 3, isCancelled: isCancelled)
         let desktopLangs = desktopLangOut.status == 0 ? parseDefaultsStringArray(desktopLangOut.output) : []
 
         return HostLocaleObservation(
@@ -403,6 +449,36 @@ public enum HostEnvironmentInspector {
     // MARK: - 4. Host Device (Fonts / VM / GPU)
 
     public static func inspectHostDevice(fontDirectories: [URL]? = nil) -> HostDeviceObservation {
+        inspectHostDevice(fontDirectories: fontDirectories, isCancelled: { Task.isCancelled })
+    }
+
+    static func inspectHostDevice(
+        fontDirectories: [URL]? = nil,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) -> HostDeviceObservation {
+        inspectHostDeviceInternal(
+            fontDirectories: fontDirectories,
+            isCancelled: isCancelled,
+            readVMPresent: {
+                var vmm: Int32 = 0
+                var size = MemoryLayout<Int32>.size
+                return (sysctlbyname("kern.hv_vmm_present", &vmm, &size, nil, 0) == 0) ? (vmm == 1) : nil
+            },
+            runCommand: { exe, args, timeout in
+                Command.run(exe, args, timeout: timeout, isCancelled: isCancelled)
+            }
+        )
+    }
+
+    static func inspectHostDeviceInternal(
+        fontDirectories: [URL]? = nil,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        readVMPresent: () -> Bool?,
+        runCommand: (_ executable: String, _ arguments: [String], _ timeout: TimeInterval) -> CommandResult
+    ) -> HostDeviceObservation {
+        guard !isCancelled() else {
+            return HostDeviceObservation(inspectionError: "宿主机设备体检已取消。")
+        }
         let dirs = fontDirectories ?? [
             URL(fileURLWithPath: "/Library/Fonts", isDirectory: true),
             FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Fonts", isDirectory: true),
@@ -425,20 +501,35 @@ public enum HostEnvironmentInspector {
         }
         matchedFonts.sort()
 
-        var vmm: Int32 = 0
-        var size = MemoryLayout<Int32>.size
-        let vmPresent: Bool? = (sysctlbyname("kern.hv_vmm_present", &vmm, &size, nil, 0) == 0) ? (vmm == 1) : nil
+        let vmPresent = readVMPresent()
 
-        let gpuRes = Command.run("/usr/sbin/system_profiler", ["SPDisplaysDataType"], timeout: 5)
-        let (gpuModel, resolution) = gpuRes.status == 0 ? parseDisplayProfile(gpuRes.output) : ("", "")
+        guard !isCancelled() else {
+            return HostDeviceObservation(
+                matchedChineseFonts: matchedFonts,
+                vmPresent: vmPresent,
+                inspectionError: "宿主机设备体检已取消。"
+            )
+        }
+        let gpuRes = runCommand("/usr/sbin/system_profiler", ["SPDisplaysDataType"], 5)
+        let gpuReadFailed = gpuRes.status != 0
+        let (gpuModel, resolution) = gpuReadFailed ? ("", "") : parseDisplayProfile(gpuRes.output)
         let virtualGPU = isVirtualGPU(gpuModel)
+
+        var errors: [String] = []
+        if vmPresent == nil {
+            errors.append("无法读取虚拟化标记（sysctl kern.hv_vmm_present 失败）")
+        }
+        if gpuReadFailed {
+            errors.append("无法读取显卡信息（system_profiler 失败或超时）")
+        }
 
         return HostDeviceObservation(
             matchedChineseFonts: matchedFonts,
             vmPresent: vmPresent,
             gpuModel: gpuModel,
             resolution: resolution,
-            virtualGPUDetected: virtualGPU
+            virtualGPUDetected: virtualGPU,
+            inspectionError: errors.isEmpty ? nil : errors.joined(separator: "；")
         )
     }
 

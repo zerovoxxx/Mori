@@ -161,14 +161,23 @@ public enum Command {
     // executor available for local protection checks while HTTP requests are pending.
     static func runAsync(_ executable: String, _ arguments: [String], timeout: TimeInterval,
                          maximumOutputBytes: Int, standardInput: Data? = nil) async -> CommandResult {
+        await runCancellable { isCancelled in
+            run(executable, arguments, timeout: timeout, maximumOutputBytes: maximumOutputBytes,
+                standardInput: standardInput, isCancelled: isCancelled)
+        }
+    }
+
+    /// Runs a blocking synchronous task on a utility Dispatch worker while propagating
+    /// Swift Task cancellation into the closure via `isCancelled`.
+    static func runCancellable<T: Sendable>(
+        _ work: @escaping @Sendable (@escaping @Sendable () -> Bool) -> T
+    ) async -> T {
         let cancellation = CommandCancellation()
         return await withTaskCancellationHandler(operation: {
             await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .utility).async {
                     let result = autoreleasepool {
-                        run(executable, arguments, timeout: timeout, maximumOutputBytes: maximumOutputBytes,
-                            standardInput: standardInput,
-                            isCancelled: { cancellation.isCancelled })
+                        work { cancellation.isCancelled }
                     }
                     continuation.resume(returning: result)
                 }

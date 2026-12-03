@@ -73,25 +73,34 @@ public actor GateAuditRunner {
                     await STUNProbe.inspect(transport: transport, force: force)
                 },
                 ipv6: {
-                    await Task.detached(priority: .utility) { HostEnvironmentInspector.inspectIPv6() }.value
+                    await Command.runCancellable { isCancelled in
+                        HostEnvironmentInspector.inspectIPv6(isCancelled: isCancelled)
+                    }
                 },
                 nicDNS: {
-                    await Task.detached(priority: .utility) { HostEnvironmentInspector.inspectNICDNS() }.value
+                    await Command.runCancellable { isCancelled in
+                        HostEnvironmentInspector.inspectNICDNS(isCancelled: isCancelled)
+                    }
                 },
                 hostTimezone: {
                     HostEnvironmentInspector.inspectTimezone()
                 },
                 hostLocale: {
-                    await Task.detached(priority: .utility) { HostEnvironmentInspector.inspectLocale() }.value
+                    await Command.runCancellable { isCancelled in
+                        HostEnvironmentInspector.inspectLocale(isCancelled: isCancelled)
+                    }
                 },
                 hostDevice: {
-                    await Task.detached(priority: .utility) { HostEnvironmentInspector.inspectHostDevice() }.value
+                    await Command.runCancellable { isCancelled in
+                        HostEnvironmentInspector.inspectHostDevice(isCancelled: isCancelled)
+                    }
                 },
                 browserRender: browserRender,
                 cliEnv: { settings, installs, env in
-                    await Task.detached(priority: .utility) {
-                        HostEnvironmentInspector.inspectCLIEnv(settings: settings, installations: installs, environment: env)
-                    }.value
+                    await Command.runCancellable { isCancelled in
+                        guard !isCancelled() else { return HostCLIEnvObservation() }
+                        return HostEnvironmentInspector.inspectCLIEnv(settings: settings, installations: installs, environment: env)
+                    }
                 }
             )
         }
@@ -190,7 +199,7 @@ public actor GateAuditRunner {
                 totalTimeoutSeconds: TimeInterval = 18,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.probes = probes
-        self.totalTimeoutSeconds = max(1, totalTimeoutSeconds)
+        self.totalTimeoutSeconds = max(0.05, totalTimeoutSeconds)
         self.nowProvider = now
     }
 
@@ -245,6 +254,7 @@ public actor GateAuditRunner {
         var snapshot = baseSnapshot
         snapshot.now = now
         snapshot.isCompleteL2 = false
+        snapshot.timedOutChecks = []
 
         let runIPv6 = !policy.isSkipped(.leakIPv6)
         let runNICDNS = !policy.isSkipped(.leakNICDNS)
@@ -338,6 +348,7 @@ public actor GateAuditRunner {
         var snapshot = baseSnapshot
         snapshot.now = now
         snapshot.isCompleteL2 = true
+        snapshot.timedOutChecks = []
 
         let exitIP: String? = {
             if case .known(let obs) = snapshot.exit { return obs.ip }
@@ -399,18 +410,19 @@ public actor GateAuditRunner {
         let probes = self.probes
         let timeoutNs = UInt64(totalTimeoutSeconds * 1_000_000_000)
 
-        var consistencyOut = snapshot.consistency
+        // Scheduled probes start at nil so deadline expiration never silently reuses stale baseSnapshot data.
+        var consistencyOut: EgressConsistencyObservation? = nil
         var ecoOut = cachedEco
         var intelOut = cachedIntel
         var dnsOut = cachedDNS
         var stunOut = cachedStunVal
-        var ipv6Out = snapshot.ipv6
-        var nicOut = snapshot.nicDNS
-        var tzOut = snapshot.hostTimezone
-        var localeOut = snapshot.hostLocale
+        var ipv6Out: HostIPv6Observation? = nil
+        var nicOut: HostNICDNSObservation? = nil
+        var tzOut: HostTimezoneObservation? = nil
+        var localeOut: HostLocaleObservation? = nil
         var devOut = cachedDev
         var browserOut = cachedBR
-        var cliOut = snapshot.cliEnv
+        var cliOut: HostCLIEnvObservation? = nil
         var deadlineExpired = false
 
         await withTaskGroup(of: TaskSlot.self) { group in
@@ -544,7 +556,7 @@ public actor GateAuditRunner {
             lastCacheKey = finalKey
             let cacheTime = nowProvider()
 
-            if let v = ecoOut, cachedEco == nil, !v.endpoints.isEmpty, v.endpoints.allSatisfy(\.reachable) {
+            if let v = ecoOut, cachedEco == nil, !v.endpoints.isEmpty, v.endpoints.allSatisfy(\.reachable), v.serviceError == nil {
                 cachedEcosystem = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
             }
             if let v = intelOut, cachedIntel == nil, case .success = v {
@@ -556,12 +568,30 @@ public actor GateAuditRunner {
             if let v = stunOut, (cachedStunVal == nil || forceSTUN), v.error == nil, v.mode != .skippedNoTransport {
                 cachedSTUN = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
             }
-            if let v = devOut, cachedDev == nil {
+            if let v = devOut, cachedDev == nil, v.inspectionError == nil, v.vmPresent != nil {
                 cachedHostDevice = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
             }
             if let v = browserOut, cachedBR == nil, case .success = v {
                 cachedBrowserRender = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
             }
+        }
+
+        var timedOut: Set<CheckID> = []
+        if deadlineExpired {
+            if transport != nil && consistencyOut == nil { timedOut.insert(.egressConsistency) }
+            if needEcosystem && transport != nil && ecoOut == nil { timedOut.insert(.egressEcosystem) }
+            if needIntelligence && transport != nil && intelOut == nil {
+                timedOut.formUnion([.ipTrustScore, .ipRiskFlags, .ipNetworkType])
+            }
+            if needDNSLeak && transport != nil && dnsOut == nil { timedOut.insert(.leakDNS) }
+            if needSTUN && transport != nil && stunOut == nil { timedOut.insert(.leakWebRTCUDP) }
+            if needIPv6 && ipv6Out == nil { timedOut.insert(.leakIPv6) }
+            if needNICDNS && nicOut == nil { timedOut.insert(.leakNICDNS) }
+            if needTZ && tzOut == nil { timedOut.insert(.fpTimezone) }
+            if needLocale && localeOut == nil { timedOut.insert(.fpLocaleLang) }
+            if needHostDevice && devOut == nil { timedOut.insert(.fpHostDevice) }
+            if needBrowser && browserOut == nil { timedOut.insert(.fpBrowserRender) }
+            if needCLI && cliOut == nil { timedOut.insert(.gateCLIEnv) }
         }
 
         snapshot.consistency = consistencyOut
@@ -577,6 +607,7 @@ public actor GateAuditRunner {
         snapshot.browserRender = browserOut
         snapshot.cliEnv = cliOut
         snapshot.cachedChecks = cachedSet
+        snapshot.timedOutChecks = timedOut
         // Preserve entry-time `snapshot.now` so up to 18s of L2 probe latency never falsely expires a fresh L1 exit.
         snapshot.now = now
 

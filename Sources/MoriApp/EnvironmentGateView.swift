@@ -87,7 +87,7 @@ struct EnvironmentGateView: View {
                     Label("立即全检", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(model.auditRunning)
+                .disabled(model.auditRunning || model.validating)
                 Toggle("隐藏 IP", isOn: $model.hideIP)
                     .toggleStyle(.checkbox)
                     .font(.caption)
@@ -138,13 +138,17 @@ struct EnvironmentGateView: View {
                 Text((report.claudeExit?.country ?? report.exitCountry).map { "地区 \($0) · 目标 \(model.state.settings.country)" } ?? "等待检测")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            GateCard("IP 信誉评分", icon: "gauge.with.dots.needle.50percent") {
-                let scoreText = report.trustScore.map { $0.formatted(.number.precision(.fractionLength(0...1))) } ?? "—"
+            let isRiskOnly = report.trustScore == nil && report.riskScore != nil
+            GateCard(isRiskOnly ? "IP 风险评分" : "IP 信誉评分", icon: "gauge.with.dots.needle.50percent") {
+                let numericScore = report.trustScore ?? report.riskScore
+                let scoreText = numericScore.map { $0.formatted(.number.precision(.fractionLength(0...1))) } ?? "—"
                 let scoreStatus = report.check(.ipTrustScore)?.status ?? .unknown
+                let directionHint = report.trustScore != nil ? "越高越纯净" : (report.riskScore != nil ? "越低越安全" : "")
+                let providerLabel = report.providerName ?? model.state.settings.auditPolicy.providerKind.label
                 Text(scoreText)
                     .font(.system(size: 26, weight: .semibold, design: .rounded))
                     .foregroundStyle(scoreStatus.color)
-                Text(report.providerName ?? model.state.settings.auditPolicy.providerKind.label)
+                Text(directionHint.isEmpty ? providerLabel : "\(providerLabel) · \(directionHint)")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -215,7 +219,7 @@ struct EnvironmentGateView: View {
                             model.runForcedSTUNProbe()
                         }
                         .font(.caption)
-                        .disabled(model.auditRunning)
+                        .disabled(model.auditRunning || model.validating)
                     }
 
                     if item.enforcement.isHard {

@@ -188,4 +188,24 @@ final class StateMigrationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: legacyFile), rawLegacy)
         XCTAssertFalse(FileManager.default.fileExists(atPath: historyStore.url.path))
     }
+
+    func testExitHistoryStorePreservesCorruptOriginalOnSubsequentSave() throws {
+        let paths = try directories()
+        defer { try? FileManager.default.removeItem(at: paths.root) }
+        try FileManager.default.createDirectory(at: paths.new, withIntermediateDirectories: true)
+        let historyStore = ExitHistoryStore(directory: paths.new)
+        let corruptBytes = Data("{broken-history-json".utf8)
+        try corruptBytes.write(to: historyStore.url)
+
+        let loaded = historyStore.load()
+        XCTAssertNotNil(loaded.error)
+        XCTAssertTrue(loaded.entries.isEmpty)
+
+        // Saving new entries (or clearing) must preserve the corrupt original as a hard-linked backup.
+        try historyStore.save([ExitHistoryEntry(ip: "8.8.8.8", country: "JP", city: "Tokyo", time: Date())])
+        let backup = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: paths.new, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasPrefix("exit-history.corrupt-") })
+        XCTAssertEqual(try Data(contentsOf: backup), corruptBytes)
+        XCTAssertEqual(historyStore.load().entries.map(\.ip), ["8.8.8.8"])
+    }
 }

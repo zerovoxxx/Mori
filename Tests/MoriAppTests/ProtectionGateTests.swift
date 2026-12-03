@@ -32,8 +32,10 @@ private final class GateFixture {
     var stops: [[ProcessIdentity]] = []
     var holdExit = false
     var holdInventory = false
+    var holdIntelligence = false
     var pendingExit: CheckedContinuation<Void, Never>?
     var pendingInventory: CheckedContinuation<Void, Never>?
+    var pendingIntelligence: CheckedContinuation<Void, Never>?
     var store: StateStore { StateStore(directory: root) }
 
     init() { inspection = ProcessInspection(targets: [target]) }
@@ -76,6 +78,12 @@ private final class GateFixture {
             },
             intelligence: { ip, _, _, _ in
                 await MainActor.run { self.intelligenceCalls += 1 }
+                let shouldHold = await MainActor.run { self.holdIntelligence }
+                if shouldHold {
+                    await withCheckedContinuation { continuation in
+                        Task { @MainActor in self.pendingIntelligence = continuation }
+                    }
+                }
                 return .success(IPIntelligenceData(
                     providerName: "Net.Coffee", providerKind: .netCoffee, ip: ip,
                     country: "Japan", countryCode: "JP", city: "Tokyo",
@@ -132,6 +140,7 @@ private final class GateFixture {
 
     func releaseExit() { holdExit = false; pendingExit?.resume(); pendingExit = nil }
     func releaseInventory() { holdInventory = false; pendingInventory?.resume(); pendingInventory = nil }
+    func releaseIntelligence() { holdIntelligence = false; pendingIntelligence?.resume(); pendingIntelligence = nil }
     func enabled() async throws -> MoriModel {
         let model = model()
         model.enableProtection()
@@ -362,5 +371,31 @@ final class ProtectionGateTests: XCTestCase {
         model.notice = ""
         XCTAssertTrue(model.saveCustomAPIKey("sk-test-123", for: "https://secure.example/check"))
         XCTAssertTrue(model.hasConfiguredAPIKey(for: "https://secure.example/check"))
+    }
+
+    @MainActor func testExitIPChangeDuringInFlightL2RejectsLaunchAndBlocksConcurrentUIAudit() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled()
+        f.holdIntelligence = true
+
+        let authTask = Task { await model.authorizeCLI(pid: getpid()) }
+        try await waitUntil("L2 intelligence probe pauses in flight") { f.pendingIntelligence != nil }
+
+        // L9: While launch gate L2 is validating, UI full-audit triggers must be ignored so browserProbe is not cancelled.
+        XCTAssertTrue(model.validating)
+        model.startFullAudit(forceRefresh: true)
+        XCTAssertFalse(model.auditRunning)
+
+        // M1: Same-country exit IP changes mid-flight -> invalidateAuditCache bumps auditRevision.
+        f.observation = .known(ExitObservation(ip: "1.1.1.1", country: "JP"))
+        await model.refreshExit()
+        XCTAssertTrue(model.auditStale)
+
+        // Release stale L2 probe (for old IP 8.8.8.8) -> freshCheck MUST reject instead of allowing or overwriting snapshot!
+        f.releaseIntelligence()
+        let permit = await authTask.value
+        XCTAssertNil(permit, "In-flight L2 bound to old IP must be rejected when exit IP changes mid-flight")
+        XCTAssertTrue(model.auditStale)
+        XCTAssertFalse(model.validating)
     }
 }

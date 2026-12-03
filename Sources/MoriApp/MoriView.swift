@@ -408,12 +408,21 @@ struct MoriView: View {
                 }
 
                 if draft.auditPolicy.providerKind == .customHTTPS {
+                    let keyLoadResult = model.apiKeyLoadResult(for: draft.auditPolicy.customReputationURL)
+                    let hasConfiguredKey: Bool = {
+                        if case .configured = keyLoadResult { return true }
+                        return false
+                    }()
+                    let keyReadError: String? = {
+                        if case .unreadable(let message) = keyLoadResult { return message }
+                        return nil
+                    }()
                     TextField("自定义 HTTPS 信誉接口 URL（例如 https://reputation.example/check）",
                               text: $draft.auditPolicy.customReputationURL)
                         .textFieldStyle(.roundedBorder)
                     HStack(spacing: 10) {
                         SecureField(
-                            model.hasConfiguredAPIKey(for: draft.auditPolicy.customReputationURL)
+                            hasConfiguredKey
                                 ? "API Key 已配置（留空保持当前绑定密钥；修改 URL 后须重新填写）"
                                 : "可选 API Key（仅经 stdin X-API-Key 发送，不落明文配置）",
                             text: $apiKeyDraft
@@ -425,9 +434,14 @@ struct MoriView: View {
                             }
                         }
                         .disabled(apiKeyDraft.isEmpty || !AuditSecretStore.isValidHTTPSURL(draft.auditPolicy.customReputationURL))
-                        if model.hasConfiguredAPIKey(for: draft.auditPolicy.customReputationURL) {
+                        if hasConfiguredKey || keyReadError != nil {
                             Button("清除密钥") { model.clearCustomAPIKey() }
                         }
+                    }
+                    if let keyReadError {
+                        Text(keyReadError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
                     }
                     HStack(spacing: 16) {
                         Stepper("风险阻断阈值：\(Int(draft.auditPolicy.customReputationThreshold))",

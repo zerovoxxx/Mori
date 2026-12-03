@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Local exit history entry persisted in `exit-history.json` (JSON-compatible with legacy `coffee-history.json`).
@@ -62,12 +63,25 @@ public struct ExitHistoryStore: Sendable {
         }
     }
 
-    public func save(_ entries: [ExitHistoryEntry]) throws {
+    public func save(_ entries: [ExitHistoryEntry], preservingCorruptOriginal: Bool = true) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let bounded = Array(entries.prefix(Self.maximumStoredEntries))
         let data = try JSONEncoder().encode(bounded)
         guard data.count <= Self.maximumBytes else { throw CocoaError(.fileWriteOutOfSpace) }
+        if preservingCorruptOriginal {
+            // Preserve any unreadable/corrupt existing history file via hard link before atomic replace.
+            do {
+                _ = try readEntries(from: url)
+            } catch let error as POSIXError where error.code == .ENOENT {
+                // No existing file to preserve.
+            } catch {
+                let backup = directory.appendingPathComponent("exit-history.corrupt-" + UUID().uuidString)
+                if link(url.path, backup.path) != 0 && errno != ENOENT {
+                    throw PrivateFile.posixError()
+                }
+            }
+        }
         try PrivateFile.write(data, to: url, mode: 0o600)
     }
 

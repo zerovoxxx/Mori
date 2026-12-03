@@ -2,7 +2,25 @@ import Darwin
 import Foundation
 import MoriCore
 
-let arguments = Set(CommandLine.arguments.dropFirst())
+let rawArguments = Array(CommandLine.arguments.dropFirst())
+let allowedFlags: Set<String> = [
+    "--help", "-h", "--audit", "--json", "--show-ip",
+    "--network", "--list-processes", "--list-installations",
+]
+let removedFlags: Set<String> = ["--nolock", "--coffee", "--local-only"]
+
+for arg in rawArguments {
+    if removedFlags.contains(arg) {
+        fputs("参数 \(arg) 已移除，请改用 --audit [--json] [--show-ip]。\n", stderr)
+        exit(64)
+    }
+    if !allowedFlags.contains(arg) {
+        fputs("未知参数：\(arg)。使用 --help 查看支持的选项。\n", stderr)
+        exit(64)
+    }
+}
+
+let arguments = Set(rawArguments)
 if arguments.contains("--help") || arguments.contains("-h") {
     print("""
     mori-diagnostics [--audit [--json] [--show-ip]] [--network [--show-ip]]
@@ -11,7 +29,7 @@ if arguments.contains("--help") || arguments.contains("-h") {
     --audit               运行统一 L1+L2 环境门禁审计（全量 22 项，含多物理网卡 DNS 明细）。
     --json                与 --audit 联用，输出 JSON（默认脱敏隐藏公网 IP，绝不输出 API Key）。
     --network             运行多源受控出口 trace 查询。
-    --show-ip             显示检测取得的公网 IP（仍绝不输出任何 API Key）。
+    --show-ip             显示检测取得的公网 IP（与 --audit 或 --network 联用，绝不输出任何 API Key）。
     --list-processes      列出已识别的受保护进程。
     --list-installations  列出已发现的 Desktop 与 CLI 安装路径。
 
@@ -24,6 +42,19 @@ if arguments.contains("--help") || arguments.contains("-h") {
 if arguments.contains("--json") && !arguments.contains("--audit") {
     fputs("--json 必须与 --audit 一起使用。\n", stderr)
     exit(64)
+}
+
+if arguments.contains("--show-ip") && !arguments.contains("--audit") && !arguments.contains("--network") {
+    fputs("--show-ip 必须与 --audit 或 --network 一起使用。\n", stderr)
+    exit(64)
+}
+
+if arguments.contains("--audit") {
+    let conflicting = ["--network", "--list-processes", "--list-installations"].filter { arguments.contains($0) }
+    if !conflicting.isEmpty {
+        fputs("--audit 不能与 \(conflicting.joined(separator: " / ")) 同时使用。\n", stderr)
+        exit(64)
+    }
 }
 
 let store = StateStore()
@@ -53,7 +84,16 @@ if arguments.contains("--audit") {
         exitResult = (.unknown("没有可确认的代理或隧道路径，未发送出口请求。"), nil)
     }
 
-    let apiKey = secretStore.loadKey(for: settings.auditPolicy.customReputationURL)
+    let keyResult = secretStore.loadKeyResult(for: settings.auditPolicy.customReputationURL)
+    let apiKey: String? = {
+        switch keyResult {
+        case .configured(let key): return key
+        case .notConfigured: return nil
+        case .unreadable(let err):
+            fputs("警告：\(err)\n", stderr)
+            return nil
+        }
+    }()
     let secretDigest = secretStore.secretDigest(for: settings.auditPolicy.customReputationURL)
     let history = historyStore.load().entries
     let currentExitIP: String? = {
@@ -109,10 +149,13 @@ if arguments.contains("--audit") {
         }
     } else {
         let mask: (String) -> String = { text in
-            showIP ? text : DiagnosticsExporter.redact(text, secrets: apiKey.map { [$0] } ?? [])
+            DiagnosticsExporter.redact(text, secrets: apiKey.map { [$0] } ?? [], redactPublicIPs: !showIP)
         }
+        let displayedFingerprint = showIP
+            ? report.configFingerprint
+            : DiagnosticsExporter.redactedConfigFingerprint(settings: settings, customAPIKeyConfigured: apiKey != nil)
         print("统一环境门禁审计（共 \(report.checks.count) 项）")
-        print("配置指纹：\(report.configFingerprint.prefix(16))…")
+        print("配置指纹：\(displayedFingerprint.prefix(24))…")
         print("硬门禁：\(report.hardPassCount)/\(report.hardTotalCount) 通过 · 总状态：\(report.overallStatus.label)")
         if let ip = report.exitIP, let country = report.exitCountry {
             print("出口：\(country) · \(showIP ? ip : "••••••••")")

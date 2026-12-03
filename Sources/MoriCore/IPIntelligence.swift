@@ -242,10 +242,16 @@ public struct CustomHTTPSReputationProvider: IPIntelligenceProvider {
             }
         }
 
-        func findNumber(_ names: [String]) -> Double? {
+        func findNumber(_ exactNames: [String], suffixNames: [String]? = nil,
+                        excludingKeySubstrings: [String] = []) -> Double? {
+            let suffixes = suffixNames ?? exactNames
             for exact in [true, false] {
-                for name in names {
+                let candidates = exact ? exactNames : suffixes
+                for name in candidates {
                     for (key, value) in properties {
+                        if !exact && excludingKeySubstrings.contains(where: { key.contains($0) }) {
+                            continue
+                        }
                         let matched = exact ? (key == name) : key.hasSuffix(name)
                         guard matched else { continue }
                         if let num = parseNumber(value) { return num }
@@ -285,7 +291,11 @@ public struct CustomHTTPSReputationProvider: IPIntelligenceProvider {
             return nil
         }
 
-        let riskScore = findNumber(["fraud_score", "fraudscore", "risk_score", "riskscore", "score", "threat_score", "threatscore"])
+        let riskScore = findNumber(
+            ["fraud_score", "fraudscore", "risk_score", "riskscore", "threat_score", "threatscore", "score"],
+            suffixNames: ["fraud_score", "fraudscore", "risk_score", "riskscore", "threat_score", "threatscore"],
+            excludingKeySubstrings: ["trust"]
+        )
         let riskLevel = findText(["risk_level", "risklevel", "level", "verdict", "ai_verdict"], maxLen: 40)
         let isProxy = findBool(["is_proxy", "proxy", "is_residential_proxy", "residential_proxy", "residential_proxy_access"])
         let isVPN = findBool(["is_vpn", "vpn", "is_anonymous_vpn", "anonymous_vpn", "privacy"])
@@ -361,28 +371,50 @@ public struct CustomHTTPSReputationProvider: IPIntelligenceProvider {
         cacheDirectory?.appendingPathComponent("ip-reputation-cache.json")
     }
 
+    private func loadCacheMap() throws -> [String: CacheEntry] {
+        guard let url = cacheFileURL else { return [:] }
+        do {
+            let data = try PrivateFile.read(url, limit: 262_144)
+            return try JSONDecoder().decode([String: CacheEntry].self, from: data)
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return [:]
+        }
+    }
+
     private func readCacheEntry(for key: String) -> CacheEntry? {
-        guard let url = cacheFileURL,
-              let data = try? PrivateFile.read(url, limit: 262_144),
-              let map = try? JSONDecoder().decode([String: CacheEntry].self, from: data) else {
+        do {
+            return try loadCacheMap()[key]
+        } catch {
+            fputs("[Mori] ip-reputation-cache read error: \(error.localizedDescription)\n", stderr)
             return nil
         }
-        return map[key]
     }
 
     private func writeCacheEntry(_ entry: CacheEntry, for key: String) {
         guard let dir = cacheDirectory, let url = cacheFileURL else { return }
-        var map: [String: CacheEntry] = (try? PrivateFile.read(url, limit: 262_144))
-            .flatMap { try? JSONDecoder().decode([String: CacheEntry].self, from: $0) } ?? [:]
+        var map: [String: CacheEntry]
+        do {
+            map = try loadCacheMap()
+        } catch {
+            fputs("[Mori] ip-reputation-cache load before write error: \(error.localizedDescription)\n", stderr)
+            map = [:]
+        }
         map[key] = entry
         if map.count > 64 {
             let sorted = map.sorted { $0.value.cachedAt > $1.value.cachedAt }.prefix(64)
             map = Dictionary(uniqueKeysWithValues: sorted.map { ($0.key, $0.value) })
         }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
-                                                 attributes: [.posixPermissions: 0o700])
-        if let encoded = try? JSONEncoder().encode(map), encoded.count <= 262_144 {
-            try? PrivateFile.write(encoded, to: url, mode: 0o600)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            let encoded = try JSONEncoder().encode(map)
+            guard encoded.count <= 262_144 else {
+                fputs("[Mori] ip-reputation-cache skipped write: payload exceeds 256 KiB limit\n", stderr)
+                return
+            }
+            try PrivateFile.write(encoded, to: url, mode: 0o600)
+        } catch {
+            fputs("[Mori] ip-reputation-cache write error: \(error.localizedDescription)\n", stderr)
         }
     }
 }
@@ -413,12 +445,17 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
     private static let fraudScorePos:[Int] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14]
 
     public func lookup(ip: String, transport: NetworkTransport) async -> ProbeOutcome<IPIntelligenceData> {
-        await Task.detached(priority: .utility) {
-            self.lookupSync(ip: ip)
-        }.value
+        await Command.runCancellable { isCancelled in
+            self.lookupSync(ip: ip, isCancelled: isCancelled)
+        }
     }
 
     public func lookupSync(ip: String) -> ProbeOutcome<IPIntelligenceData> {
+        lookupSync(ip: ip, isCancelled: { Task.isCancelled })
+    }
+
+    func lookupSync(ip: String, isCancelled: @Sendable () -> Bool) -> ProbeOutcome<IPIntelligenceData> {
+        guard !isCancelled() else { return .failure("本地 IP2PROXY.BIN 查询已取消") }
         guard let normalized = IPAddress.normalized(ip), IPAddress.isPublic(normalized) else {
             return .failure("仅支持查询公网 IP")
         }
@@ -437,7 +474,7 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
         var readsRemaining = maxReads
 
         func boundedRead(offset: UInt64, length: Int) -> [UInt8]? {
-            guard readsRemaining > 0, length > 0, length <= 4096,
+            guard !isCancelled(), readsRemaining > 0, length > 0, length <= 4096,
                   offset <= fileSize, UInt64(length) <= fileSize - offset else {
                 return nil
             }
@@ -630,11 +667,22 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
         let isVPN: Bool?
         let isTor: Bool?
         if dbType == 1 {
-            // PX1 only stores country; non-dash country indicates proxy presence in IP2Proxy DB
-            let hit = (countryCode != nil)
-            isProxy = hit
-            isVPN = false
-            isTor = false
+            // PX1 only stores country: "-" means not in proxy DB, non-dash means proxy hit,
+            // nil rawCountryCode means read/pointer failure (fail-closed -> unknown).
+            if rawCountryCode == nil {
+                isProxy = nil
+                isVPN = nil
+                isTor = nil
+            } else if countryCode != nil {
+                isProxy = true
+                // PX1 does not classify proxy sub-types (VPN/TOR/PUB).
+                isVPN = nil
+                isTor = nil
+            } else {
+                isProxy = false
+                isVPN = false
+                isTor = false
+            }
         } else if hasProxyColumn, rawProxyType != nil {
             isProxy = (proxyType != nil)
             isVPN = (proxyType == "VPN")
@@ -769,11 +817,12 @@ public struct ASNFallbackInspector: Sendable {
                 if infoType == "Cable/DSL/ISP" {
                     isResidential = true
                     isDatacenter = false
-                } else if ["Content", "NSP", "Enterprise", "Non-Profit", "Route Server"].contains(infoType) {
+                    asnSource = (asnSource.map { "\($0) + PeeringDB" }) ?? "PeeringDB"
+                } else if infoType == "Content" {
                     isResidential = false
                     isDatacenter = true
+                    asnSource = (asnSource.map { "\($0) + PeeringDB" }) ?? "PeeringDB"
                 }
-                asnSource = (asnSource.map { "\($0) + PeeringDB" }) ?? "PeeringDB"
             }
         }
 

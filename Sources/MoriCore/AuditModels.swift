@@ -546,6 +546,7 @@ public struct AuditReport: Codable, Equatable, Sendable {
     public let cloudflareExit: ExitObservation?
     public let claudeExit: ExitObservation?
     public let trustScore: Double?
+    public let riskScore: Double?
     public let providerName: String?
     public let checks: [AuditCheckResult]
     public let l1Decision: Decision
@@ -562,6 +563,7 @@ public struct AuditReport: Codable, Equatable, Sendable {
                 cloudflareExit: ExitObservation? = nil,
                 claudeExit: ExitObservation? = nil,
                 trustScore: Double? = nil,
+                riskScore: Double? = nil,
                 providerName: String? = nil,
                 checks: [AuditCheckResult],
                 l1Decision: Decision,
@@ -577,6 +579,7 @@ public struct AuditReport: Codable, Equatable, Sendable {
         self.cloudflareExit = cloudflareExit
         self.claudeExit = claudeExit
         self.trustScore = trustScore
+        self.riskScore = riskScore
         self.providerName = providerName
         self.checks = checks
         self.l1Decision = l1Decision
@@ -915,14 +918,17 @@ public struct HostDeviceObservation: Equatable, Sendable {
     public let gpuModel: String
     public let resolution: String
     public let virtualGPUDetected: Bool
+    public let inspectionError: String?
 
     public init(matchedChineseFonts: [String] = [], vmPresent: Bool? = nil,
-                gpuModel: String = "", resolution: String = "", virtualGPUDetected: Bool = false) {
+                gpuModel: String = "", resolution: String = "", virtualGPUDetected: Bool = false,
+                inspectionError: String? = nil) {
         self.matchedChineseFonts = matchedChineseFonts
         self.vmPresent = vmPresent
         self.gpuModel = gpuModel
         self.resolution = resolution
         self.virtualGPUDetected = virtualGPUDetected
+        self.inspectionError = inspectionError
     }
 }
 
@@ -1040,6 +1046,7 @@ public struct AuditObservationSnapshot: Equatable, Sendable {
     public var browserRender: ProbeOutcome<BrowserRenderSnapshot>? = nil
     public var cliEnv: HostCLIEnvObservation? = nil
     public var cachedChecks: Set<CheckID> = []
+    public var timedOutChecks: Set<CheckID> = []
 
     public init() {}
 }

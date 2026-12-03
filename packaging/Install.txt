@@ -13,11 +13,9 @@ universal：同时支持两种架构。
 需要 macOS 13 或更高版本。
 
 开始使用
-打开应用后自动执行一次 Coffee 检测；可在左侧第二项「Coffee检测」查看结果或手动重新检测。
-Coffee 检测使用 Net.Coffee API，仅展示与提醒，不参与急停。
-打开左侧「VPN检测」后，Mori 会自动识别 NoLock 或 AKClash，并检查系统代理与 TUN 是否同时由该客户端接管。NoLock 子页另行检查保存的 DNS 设置。
-页面可见时会跟踪客户端切换。两个核心同时运行会显示冲突，退出其中一个后自动重检。此页只读，可手动重检或取消。
-应用仍以观察模式启动。确认出口与规则后，可在「保护概览」启用保护。
+打开应用后自动执行 L1 实时守卫与本机零耗时门禁项检查；可在左侧第二项「环境门禁检测」查看 6 大域 22 项统一门禁（含多物理网卡 DNS 泄露、出口一致性、IP 信誉、STUN/UDP、系统与浏览器环境指纹及 CLI 卫生），或手动点击「立即全检」与导出脱敏诊断。
+硬门禁（Hard）不可跳过；其余 14 项可配置门禁支持行内切换阻断 / 告警 / 跳过。
+应用默认以观察模式启动。确认出口与规则后，可在「保护概览」启用保护。
 关闭主窗口后菜单栏继续运行；退出应用会停止监控。
 
 签名说明
@@ -30,12 +28,11 @@ Quit a running copy before updating. Requires macOS 13 or later.
 Also quit the previous version before upgrading; Mori migrates its settings and lock state.
 arm64 is for Apple Silicon; x86_64 is for Intel; universal supports both.
 
-Coffee diagnostics run once at app startup and can be refreshed manually.
-These third-party results are informational and do not trigger emergency stops.
-Open VPN检测 to identify NoLock or AKClash and check that the client owns both
-the system proxy and TUN. The NoLock page also checks saved DNS settings.
-While visible, the tab follows client changes. If both cores are running, it
-shows a conflict and rechecks once one exits. You can refresh or cancel this read-only check.
+At startup, Mori runs L1 real-time guard checks and zero-latency local gate checks automatically.
+Open the second sidebar tab ("环境门禁检测") to view or run the full 22-item unified environment gate
+(multi-NIC DNS leak, egress consistency, IP reputation, UDP STUN, host/browser fingerprint, and CLI hygiene)
+or export redacted diagnostics. Hard checks cannot be disabled; the 14 configurable checks can be switched
+between block, warn, and skip.
 Protection starts in observation mode and must be enabled explicitly.
 This local build is ad-hoc signed, without Developer ID signing or Apple notarization.
 Release obfuscation, symbol stripping and Hardened Runtime do not guarantee concealment.

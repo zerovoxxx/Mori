@@ -77,6 +77,7 @@ final class MoriModel: ObservableObject {
     // Unified 22-item gate audit state (absorbed from legacy diagnostic models)
     @Published private(set) var auditReport: AuditReport
     @Published private(set) var auditRunning = false
+    @Published private(set) var validating = false
     @Published private(set) var auditStage = "冷启动将自动完成本机零耗时项与基础出口检查，进入本页或启动时运行完整 22 项探测。"
     @Published private(set) var auditStale = false
     @Published private(set) var exitHistory: [ExitHistoryEntry] = []
@@ -110,7 +111,6 @@ final class MoriModel: ObservableObject {
     private var auditGeneration = 0
     private var processGeneration = 0
     private var recovering = false
-    private var validating = false
     private var hasTriggeredFullAudit = false
     private var localTask: Task<Void, Never>?
     private var networkTask: Task<Void, Never>?
@@ -284,8 +284,19 @@ final class MoriModel: ObservableObject {
         secretStore.loadKey(for: state.settings.auditPolicy.customReputationURL)
     }
 
+    func apiKeyLoadResult(for url: String) -> AuditSecretStore.KeyLoadResult {
+        secretStore.loadKeyResult(for: url)
+    }
+
     func hasConfiguredAPIKey(for url: String) -> Bool {
         secretStore.hasConfiguredKey(for: url)
+    }
+
+    func apiKeyReadError(for url: String) -> String? {
+        if case .unreadable(let message) = secretStore.loadKeyResult(for: url) {
+            return message
+        }
+        return nil
     }
 
     @discardableResult
@@ -639,12 +650,13 @@ final class MoriModel: ObservableObject {
     }
 
     func enterEnvironmentGateTab() {
-        guard !hasTriggeredFullAudit, !auditRunning else { return }
+        guard !hasTriggeredFullAudit, !auditRunning, !validating else { return }
         hasTriggeredFullAudit = true
         startFullAudit(forceRefresh: false)
     }
 
     func startFullAudit(forceRefresh: Bool = true, forceSTUN: Bool = false) {
+        guard !validating else { return }
         cancelAudit()
         auditGeneration += 1
         let gen = auditGeneration
@@ -660,6 +672,9 @@ final class MoriModel: ObservableObject {
             guard self.auditGeneration == gen, !Task.isCancelled else { return }
             let startRevision = self.revision
             let startPathRevision = self.pathRevision
+            let startAuditRevision = self.auditRevision
+            let startFingerprint = self.currentConfigFingerprint
+            let startExitIP = self.currentObservation?.ip
             let output = await self.auditRunner.runFullL2WithSnapshot(
                 settings: self.state.settings,
                 baseSnapshot: self.makeAuditBaseSnapshot(),
@@ -670,9 +685,13 @@ final class MoriModel: ObservableObject {
             )
             guard self.auditGeneration == gen, !Task.isCancelled else { return }
             self.auditRunning = false
-            guard self.revision == startRevision, self.pathRevision == startPathRevision else {
+            guard self.revision == startRevision,
+                  self.pathRevision == startPathRevision,
+                  self.auditRevision == startAuditRevision,
+                  self.currentConfigFingerprint == startFingerprint,
+                  self.currentObservation?.ip == startExitIP else {
                 self.auditStale = true
-                self.auditStage = "检测期间规则或网络路径已变化，请重新全检。"
+                self.auditStage = "检测期间规则、出口或凭据已变化，请重新全检。"
                 self.syncLiveAuditReport()
                 return
             }
@@ -689,6 +708,7 @@ final class MoriModel: ObservableObject {
     }
 
     func runForcedSTUNProbe() {
+        guard !validating else { return }
         hasTriggeredFullAudit = true
         startFullAudit(forceRefresh: false, forceSTUN: true)
     }
@@ -878,6 +898,9 @@ final class MoriModel: ObservableObject {
 
         // Run unified L2 gate audit (bound to current fingerprint/transport/exitIP, <= 18s budget).
         hasTriggeredFullAudit = true
+        let startAuditRevision = auditRevision
+        let startFingerprint = currentConfigFingerprint
+        let startExitIP = currentObservation?.ip
         let output = await auditRunner.runFullL2WithSnapshot(
             settings: state.settings,
             baseSnapshot: makeAuditBaseSnapshot(ignoreLockForRecovery: ignoreLockForRecovery),
@@ -887,8 +910,13 @@ final class MoriModel: ObservableObject {
             forceSTUN: false,
             ignoreLockForRecovery: ignoreLockForRecovery
         )
-        guard version == revision, path == pathRevision, savingError == nil else {
-            return .wait("本次检查未完成或保护状态已变化，请重试。")
+        guard version == revision,
+              path == pathRevision,
+              startAuditRevision == auditRevision,
+              startFingerprint == currentConfigFingerprint,
+              currentObservation?.ip == startExitIP,
+              savingError == nil else {
+            return .wait("本次检查未完成或保护状态、出口或凭据已变化，请重试。")
         }
         lastAuditSnapshot = output.snapshot
         auditReport = output.report

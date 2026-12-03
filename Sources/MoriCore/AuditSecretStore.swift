@@ -32,21 +32,50 @@ public struct AuditSecretStore: Sendable {
         return nil
     }
 
-    public func loadKey(for targetURL: String) -> String? {
+    public enum KeyLoadResult: Equatable, Sendable {
+        case configured(String)
+        case notConfigured
+        case unreadable(String)
+    }
+
+    public func loadKeyResult(for targetURL: String) -> KeyLoadResult {
         let normalizedTarget = Self.canonicalURL(targetURL)
-        guard !normalizedTarget.isEmpty else { return nil }
-        guard let data = try? PrivateFile.read(url, limit: 16_384),
-              let stored = try? JSONDecoder().decode(StoredSecret.self, from: data),
-              Self.canonicalURL(stored.url) == normalizedTarget,
-              !stored.apiKey.isEmpty,
-              Self.validateAPIKey(stored.apiKey) == nil else {
-            return nil
+        guard !normalizedTarget.isEmpty else { return .notConfigured }
+        let data: Data
+        do {
+            data = try PrivateFile.read(url, limit: 16_384)
+        } catch let error as POSIXError where error.code == .ENOENT {
+            return .notConfigured
+        } catch {
+            return .unreadable("无法读取自定义信誉源密钥文件（\(Self.filename)）：\(error.localizedDescription)")
         }
-        return stored.apiKey
+        let stored: StoredSecret
+        do {
+            stored = try JSONDecoder().decode(StoredSecret.self, from: data)
+        } catch {
+            return .unreadable("自定义信誉源密钥文件（\(Self.filename)）已损坏或格式无效。")
+        }
+        guard Self.canonicalURL(stored.url) == normalizedTarget, !stored.apiKey.isEmpty else {
+            return .notConfigured
+        }
+        if let validationError = Self.validateAPIKey(stored.apiKey) {
+            return .unreadable("自定义信誉源密钥文件包含无效凭据：\(validationError)")
+        }
+        return .configured(stored.apiKey)
+    }
+
+    public func loadKey(for targetURL: String) -> String? {
+        if case .configured(let key) = loadKeyResult(for: targetURL) {
+            return key
+        }
+        return nil
     }
 
     public func hasConfiguredKey(for targetURL: String) -> Bool {
-        loadKey(for: targetURL) != nil
+        if case .configured = loadKeyResult(for: targetURL) {
+            return true
+        }
+        return false
     }
 
     public static func isValidHTTPSURL(_ raw: String) -> Bool {
@@ -89,9 +118,18 @@ public struct AuditSecretStore: Sendable {
 
     /// Returns a non-reversible SHA-256 digest of the bound URL and key for configFingerprint.
     public func secretDigest(for targetURL: String) -> String {
-        guard let key = loadKey(for: targetURL) else { return "" }
-        let input = Self.canonicalURL(targetURL) + "\0" + key
-        let digest = SHA256.hash(data: Data(input.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
+        switch loadKeyResult(for: targetURL) {
+        case .configured(let key):
+            let input = Self.canonicalURL(targetURL) + "\0" + key
+            let digest = SHA256.hash(data: Data(input.utf8))
+            return digest.map { String(format: "%02x", $0) }.joined()
+        case .notConfigured:
+            return ""
+        case .unreadable(let error):
+            // Distinguish unreadable/corrupt secret storage from "unconfigured" in configFingerprint.
+            let input = "unreadable\0" + Self.canonicalURL(targetURL) + "\0" + error
+            let digest = SHA256.hash(data: Data(input.utf8))
+            return digest.map { String(format: "%02x", $0) }.joined()
+        }
     }
 }
