@@ -2,10 +2,9 @@ import SwiftUI
 import AppKit
 import MoriCore
 
-private enum Page: String, CaseIterable {
+enum MoriPage: String, CaseIterable {
     case overview = "保护概览"
-    case coffee = "Coffee检测"
-    case vpn = "VPN检测"
+    case environmentGate = "环境门禁检测"
     case settings = "出口与规则"
     case tests = "保护测试"
     case activity = "事件记录"
@@ -13,8 +12,7 @@ private enum Page: String, CaseIterable {
     var icon: String {
         switch self {
         case .overview: return "square.grid.2x2"
-        case .coffee: return "cup.and.saucer"
-        case .vpn: return "network"
+        case .environmentGate: return "shield.lefthalf.filled.badge.checkmark"
         case .settings: return "slider.horizontal.3"
         case .tests: return "checkmark.shield"
         case .activity: return "clock.arrow.circlepath"
@@ -24,10 +22,9 @@ private enum Page: String, CaseIterable {
 
 struct MoriView: View {
     @ObservedObject var model: MoriModel
-    @ObservedObject private var coffee: CoffeeModel
-    @ObservedObject private var vpn: VPNPageModel
-    @State private var page: Page = .overview
+    @State private var page: MoriPage
     @State private var draft: MoriSettings
+    @State private var apiKeyDraft = ""
     @State private var confirmEnable = false
     @State private var confirmPause = false
     @State private var confirmRealTest = false
@@ -45,7 +42,6 @@ struct MoriView: View {
             return version
         }
         #if DEBUG
-        // SwiftPM development runs do not have an app bundle.
         let infoURL = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -58,10 +54,9 @@ struct MoriView: View {
         #endif
     }()
 
-    init(model: MoriModel, coffee: CoffeeModel, vpn: VPNPageModel) {
+    init(model: MoriModel, initialPage: MoriPage = .overview) {
         self.model = model
-        self.coffee = coffee
-        self.vpn = vpn
+        _page = State(initialValue: initialPage)
         _draft = State(initialValue: model.state.settings)
     }
 
@@ -115,13 +110,9 @@ struct MoriView: View {
             Divider()
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    if page == .vpn {
-                        VPNPageHeading(model: vpn)
-                    } else {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(page.rawValue).font(.system(size: 26, weight: .semibold))
-                            Text(subtitle).foregroundStyle(.secondary).font(.system(size: 13))
-                        }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(page.rawValue).font(.system(size: 26, weight: .semibold))
+                        Text(subtitle).foregroundStyle(.secondary).font(.system(size: 13))
                     }
                     Spacer()
                     if page == .overview {
@@ -129,15 +120,6 @@ struct MoriView: View {
                         Button { model.recheck() } label: {
                             Label("立即检查", systemImage: "arrow.clockwise")
                         }.disabled(model.checking)
-                    } else if page == .coffee {
-                        if coffee.checking {
-                            Button("取消检测") { coffee.cancel() }
-                        }
-                        Button { coffee.start() } label: {
-                            Label(coffee.report == nil ? "开始检测" : "重新检测", systemImage: "arrow.clockwise")
-                        }.disabled(coffee.checking)
-                    } else if page == .vpn {
-                        VPNPageActions(model: vpn)
                     }
                 }.padding(28)
                 Divider()
@@ -150,9 +132,9 @@ struct MoriView: View {
                         }
                         switch page {
                         case .overview: overview
-                        case .coffee: CoffeeView(model: coffee)
-                        case .vpn: VPNPageView(model: vpn)
-                        case .settings: settings
+                        case .environmentGate:
+                            EnvironmentGateView(model: model, appVersion: Self.appVersion ?? "dev")
+                        case .settings: settingsContent
                         case .tests: tests
                         case .activity: activity
                         }
@@ -163,20 +145,20 @@ struct MoriView: View {
                     Circle().fill(statusColor).frame(width: 7, height: 7)
                     Text(model.statusTitle)
                     Spacer()
-                    Text("本机检查约 2 秒 · 出口检查约 10 秒")
+                    Text("本机检查约 2 秒 · 出口检查约 10 秒 · 统一门禁 22 项")
                 }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 28).padding(.vertical, 12)
             }.background(Color(nsColor: .windowBackgroundColor))
         }
         .tint(accent)
-        .onChange(of: model.transport) {
-            coffee.transportChanged($0)
-            vpn.transportChanged($0)
-        }
-        .onChange(of: model.lastChecked) { _ in
-            if let ip = model.currentObservation?.ip {
-                coffee.observedIPChanged(ip)
-                vpn.observedIPChanged(ip)
+        .onChange(of: page) { newPage in
+            if newPage == .environmentGate {
+                model.enterEnvironmentGateTab()
+            } else if newPage == .settings {
+                draft = model.state.settings
             }
+        }
+        .onChange(of: model.state.settings) { latest in
+            if page != .settings { draft = latest }
         }
         .alert("启用保护与自动急停？", isPresented: $confirmEnable) {
             Button("取消", role: .cancel) {}
@@ -202,9 +184,8 @@ struct MoriView: View {
     private var subtitle: String {
         switch page {
         case .overview: return "为 Claude 的每次启动与持续运行检查代理环境。"
-        case .coffee: return "复用 Net.Coffee 检测结果，仅展示与提醒，不参与自动急停。"
-        case .vpn: return vpn.subtitle
-        case .settings: return "参考地区检查规则，可额外固定一个出口 IP。"
+        case .environmentGate: return "统一 2×2 全局门禁规则与 6 大域 22 项环境指纹审计，含多物理网卡 DNS 泄露检测。"
+        case .settings: return "配置目标地区（硬禁 10 国受限区）、门禁策略预设、严格物理网卡 DNS 与 IP 信誉数据源。"
         case .tests: return "先安全演练，再按需验证真实急停。"
         case .activity: return "查看检测变化、锁定原因与恢复操作。"
         }
@@ -236,7 +217,7 @@ struct MoriView: View {
                 }
             }.padding(.top, 12)
             VStack(alignment: .leading, spacing: 7) {
-                ForEach(Page.allCases, id: \.self) { item in
+                ForEach(MoriPage.allCases, id: \.self) { item in
                     Button { page = item } label: {
                         SidebarNavigationLabel(title: item.rawValue, systemImage: item.icon,
                                                isSelected: page == item, accent: accent)
@@ -291,6 +272,23 @@ struct MoriView: View {
                 .background(statusColor.opacity(0.045), in: RoundedRectangle(cornerRadius: 16))
                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(statusColor.opacity(0.18), lineWidth: 1))
 
+            card("门禁清单健康汇总", icon: "shield.lefthalf.filled.badge.checkmark") {
+                let report = model.auditReport
+                let configWarnOrFail = report.configurableChecks.filter { $0.status == .warn || $0.status == .fail || $0.status == .unknown }.count
+                let skippedCount = report.configurableChecks.filter { $0.status == .skip }.count
+                HStack(alignment: .center, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("硬门禁 \(report.hardPassCount)/\(report.hardTotalCount) 通过 · 可配项待关注 \(configWarnOrFail) 项 · 已跳过 \(skippedCount) 项")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(report.overallStatus.color)
+                        Text("启动与解锁前将按 L1+L2 统一门禁评估全部 22 项规则，硬门禁不可跳过。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("查看环境门禁检测") { page = .environmentGate }
+                }
+            }
+
             EqualHeightRow(minimumHeight: 144) {
                 card("代理与隧道", icon: "network") {
                     Text(model.networkStatus.summary).font(.system(size: 14, weight: .medium)).foregroundStyle(networkColor)
@@ -300,7 +298,8 @@ struct MoriView: View {
                 }
                 card("当前出口", icon: "globe.asia.australia") {
                     if let observation = model.currentObservation {
-                        Text(observation.ip).font(.system(size: 17, weight: .medium, design: .monospaced))
+                        Text(model.hideIP ? "••••••••" : observation.ip)
+                            .font(.system(size: 17, weight: .medium, design: .monospaced))
                             .foregroundStyle(exitColor).textSelection(.enabled)
                         Text("地区 \(observation.country)  /  目标 \(model.state.settings.country)").font(.caption).foregroundStyle(exitColor)
                         Text(exitDetail).font(.caption).foregroundStyle(exitColor).fixedSize(horizontal: false, vertical: true)
@@ -334,10 +333,10 @@ struct MoriView: View {
                 if model.state.settings.protectCLI {
                     installationStatus("Claude Code", available: model.cliAvailable)
                 }
-                Text("每次启动前重新检查网络、出口与进程状态，终端执行前再次校验。")
+                Text("每次启动前重新检查网络、出口、进程与 L2 门禁规则，终端执行前再次校验配置指纹。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            Label("进程级保护存在检测窗口；出口探针不代表所有域名或 IPv6 路径都已验证。", systemImage: "info.circle")
+            Label("进程级保护存在检测窗口；不绑定特定代理客户端，也不修改系统网络/时区配置。", systemImage: "info.circle")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -354,8 +353,8 @@ struct MoriView: View {
         }.font(.caption)
     }
 
-    private var settings: some View {
-        Group {
+    var settingsContent: some View {
+        VStack(alignment: .leading, spacing: 20) {
             card("目标地区", icon: "globe") {
                 HStack {
                     Text("国家 / 地区代码").frame(width: 125, alignment: .leading)
@@ -367,15 +366,87 @@ struct MoriView: View {
                         }
                     }.frame(width: 110)
                 }
-                Text("与参考项目一致：使用 Cloudflare trace 返回的地区。地区定位可能有误差，不代表 Claude 的地区判断。")
+                if let restricted = RestrictedRegions.name(forCountryCode: draft.country) {
+                    Label("目标地区禁止选择受限地区：\(restricted)（\(draft.country)）", systemImage: "xmark.octagon.fill")
+                        .font(.caption).foregroundStyle(.red)
+                }
+                Text("硬禁 10 国受限地区（CN/HK/MO/RU/KP/IR/SY/CU/BY/VE）并内嵌离线 APNIC 中国大陆 IPv4 查找表。")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            card("网络路径自动识别", icon: "network") {
-                Text("支持将系统流量接入隧道的 VPN / TUN，以及 macOS 静态 HTTPS 代理。无需选择客户端或填写其配置路径。")
-                    .font(.system(size: 13))
-                Text("PAC、仅 SOCKS 和无法确认的配置会阻止新的受管启动。系统代理模式下，Claude Code 需从本应用启动以继承检测到的代理。")
+
+            card("门禁策略预设与严格规则", icon: "shield.lefthalf.filled.badge.checkmark") {
+                HStack(spacing: 12) {
+                    Text("门禁策略预设").frame(width: 125, alignment: .leading)
+                    Picker("", selection: Binding(
+                        get: { draft.auditPolicy.matchedPreset },
+                        set: { draft.auditPolicy.apply(preset: $0) }
+                    )) {
+                        ForEach(AuditPreset.allCases, id: \.self) { preset in
+                            Text(preset.label).tag(preset)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 220)
+                }
+                Toggle("严格物理网卡 DNS 模式（私网路由器与公网 IPv6 DNS 升为失败）", isOn: $draft.auditPolicy.strictNICDNS)
+                Toggle("多目标出口一致性要求完全同 IP（默认同国不同 IP 仅提醒）", isOn: $draft.auditPolicy.requireExactMultiTargetIP)
+                Toggle("节点已禁用 UDP 转发（STUN 零响应按通过标注）", isOn: $draft.auditPolicy.udpBlockedByPolicy)
+                Text("8 项硬门禁不可降级或跳过；14 项可配规则也可在「环境门禁检测」页逐行实时切换阻断/告警/跳过。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
+            card("IP 信誉数据源", icon: "checkmark.shield") {
+                HStack(spacing: 12) {
+                    Text("主信誉数据源").frame(width: 125, alignment: .leading)
+                    Picker("", selection: $draft.auditPolicy.providerKind) {
+                        ForEach(IPIntelligenceProviderKind.allCases, id: \.self) { kind in
+                            Text(kind.label).tag(kind)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 220)
+                }
+
+                if draft.auditPolicy.providerKind == .customHTTPS {
+                    TextField("自定义 HTTPS 信誉接口 URL（例如 https://reputation.example/check）",
+                              text: $draft.auditPolicy.customReputationURL)
+                        .textFieldStyle(.roundedBorder)
+                    HStack(spacing: 10) {
+                        SecureField(
+                            model.hasConfiguredAPIKey(for: draft.auditPolicy.customReputationURL)
+                                ? "API Key 已配置（留空保持当前绑定密钥；修改 URL 后须重新填写）"
+                                : "可选 API Key（仅经 stdin X-API-Key 发送，不落明文配置）",
+                            text: $apiKeyDraft
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        Button("更新密钥") {
+                            if model.saveCustomAPIKey(apiKeyDraft, for: draft.auditPolicy.customReputationURL) {
+                                apiKeyDraft = ""
+                            }
+                        }
+                        .disabled(apiKeyDraft.isEmpty || !AuditSecretStore.isValidHTTPSURL(draft.auditPolicy.customReputationURL))
+                        if model.hasConfiguredAPIKey(for: draft.auditPolicy.customReputationURL) {
+                            Button("清除密钥") { model.clearCustomAPIKey() }
+                        }
+                    }
+                    HStack(spacing: 16) {
+                        Stepper("风险阻断阈值：\(Int(draft.auditPolicy.customReputationThreshold))",
+                                value: $draft.auditPolicy.customReputationThreshold, in: 0...100, step: 5)
+                        Stepper("缓存天数：\(draft.auditPolicy.customReputationCacheDays) 天",
+                                value: $draft.auditPolicy.customReputationCacheDays, in: 1...30)
+                    }
+                    .font(.caption)
+                } else if draft.auditPolicy.providerKind == .localIP2Proxy {
+                    TextField("本地 IP2PROXY.BIN 路径（绝对路径或 ~/ 开头）",
+                              text: $draft.auditPolicy.ip2ProxyDatabasePath)
+                        .textFieldStyle(.roundedBorder)
+                    Text("纯本地只读解析 PX1–PX12 二进制数据库（严格限 128 跳防畸形索引），零外部网络请求。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Toggle("缺失住宅/机房属性时启用 4 源 ASN + PeeringDB 回退", isOn: $draft.auditPolicy.enableASNFallback)
+            }
+
             card("指定出口 IP", icon: "pin") {
                 Toggle("启用严格 IP 匹配", isOn: $draft.pinEnabled)
                 HStack {
@@ -391,12 +462,14 @@ struct MoriView: View {
                 Text("留在未启用状态时，同地区 IP 变化只提醒。启用后地址必须一致，自动检测不会覆盖这里的设置。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
             card("保护对象", icon: "app.badge.checkmark") {
                 Toggle("Claude Desktop", isOn: $draft.protectDesktop)
                 Toggle("Claude Code", isOn: $draft.protectCLI)
                 Text("仅处理当前用户匹配到的 Claude 进程。锁定期间从其他入口启动，也会在巡检后终止。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
             card("安装位置（可选）", icon: "folder") {
                 Text("默认自动发现安装位置；自定义目录、命令别名或特殊版本管理器可填写路径。监测与启动使用相同的发现结果。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -407,13 +480,23 @@ struct MoriView: View {
                 Text("Desktop 会核对应用标识；CLI 路径仅填写可信的 Claude 安装入口。支持绝对路径和 ~/。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+
             HStack {
-                Button("保存并重新检查") { model.saveSettings(draft) }.buttonStyle(.borderedProminent)
-                    .disabled(draft.validationError != nil || model.stopping)
+                Button("保存并重新检查") {
+                    if !apiKeyDraft.isEmpty && draft.auditPolicy.providerKind == .customHTTPS {
+                        guard model.saveCustomAPIKey(apiKeyDraft, for: draft.auditPolicy.customReputationURL) else {
+                            return
+                        }
+                        apiKeyDraft = ""
+                    }
+                    model.saveSettings(draft)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(draft.validationError != nil || model.stopping)
                 if let error = draft.validationError { Text(error).font(.caption).foregroundStyle(.orange) }
                 Spacer()
             }
-            Text("修改规则不会解除已有锁定。启动或解锁时若无法确认出口，门禁保持关闭。")
+            Text("修改规则不会解除已有锁定。启动或解锁时若无法确认出口或门禁阻断项未通过，门禁保持关闭。")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -421,10 +504,10 @@ struct MoriView: View {
     private var tests: some View {
         Group {
             card("安全模拟演练", icon: "testtube.2") {
-                Text("使用独立的模拟状态，验证与真实保护相同的判定逻辑。不会关闭任何进程，也不会更改真实锁定。")
+                Text("使用独立的模拟状态，验证与真实保护相同的 L1/L2 判定逻辑。不会关闭任何进程，也不会更改真实锁定。")
                     .font(.system(size: 13)).foregroundStyle(.secondary)
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                    ForEach(["网络超时", "地区漂移", "IP 不匹配", "代理退出"], id: \.self) { scenario in
+                    ForEach(["网络超时", "地区漂移", "IP 不匹配", "代理退出", "受限地区 (CN/HK)", "L2 可配项阻断"], id: \.self) { scenario in
                         Button { model.simulate(scenario) } label: {
                             Label(scenario, systemImage: "play.circle").frame(maxWidth: .infinity).padding(.vertical, 8)
                         }
@@ -447,7 +530,7 @@ struct MoriView: View {
                 if !model.state.enabled { Text("先在保护概览中启用保护。").font(.caption).foregroundStyle(.secondary) }
             }
             card("手动验收顺序", icon: "list.number") {
-                Text("1. 先演练网络超时，确认结果为保留运行。\n2. 演练地区漂移与 IP 不匹配，确认锁定保持。\n3. 保存工作后执行真实急停测试。\n4. 返回概览，检查并解锁，再通过门禁启动。")
+                Text("1. 先演练网络超时与 L2 可配项阻断，确认运行中进程保留不急停。\n2. 演练受限地区 (CN/HK) 与地区漂移，确认触发锁定并保持。\n3. 保存工作后执行真实急停测试。\n4. 返回概览，检查并解锁，再通过门禁启动。")
                     .font(.system(size: 13)).lineSpacing(7)
             }
         }

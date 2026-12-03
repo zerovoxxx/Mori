@@ -33,15 +33,12 @@ enum MoriEntry {
 struct MoriApp: App {
     @NSApplicationDelegateAdaptor(MoriAppDelegate.self) private var appDelegate
     @StateObject private var model = MoriModel(writer: MoriEntry.startupWriter)
-    @StateObject private var coffee = CoffeeModel()
-    @StateObject private var vpn = VPNPageModel()
 
     var body: some Scene {
         Window("Mori", id: "main") {
-            MoriView(model: model, coffee: coffee, vpn: vpn)
+            MoriView(model: model)
                 .frame(minWidth: 980, minHeight: 720)
                 .modifier(MainWindowReopenHandler(delegate: appDelegate))
-                .task { coffee.startAutomatically() }
         }
         .defaultSize(width: 1080, height: 800)
         .commands {
@@ -65,9 +62,8 @@ struct MoriApp: App {
             alert.addButton(withTitle: "退出并停止保护")
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
+        model.cancelAudit()
         model.pauseProtection()
-        coffee.cancel()
-        vpn.cancel()
         NSApplication.shared.terminate(nil)
     }
 }
@@ -81,6 +77,7 @@ struct MenuContents: View {
         Divider()
         Text("网络：\(model.networkStatus.summary)")
         Text("进程：\(model.processStatus.summary)")
+        Text("门禁：硬门禁 \(model.auditReport.hardPassCount)/\(model.auditReport.hardTotalCount) 通过")
         Divider()
         Button("打开控制面板") {
             openWindow(id: "main")

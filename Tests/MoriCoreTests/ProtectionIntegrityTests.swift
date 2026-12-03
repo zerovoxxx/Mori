@@ -137,31 +137,29 @@ final class ProtectionIntegrityTests: XCTestCase {
         withExtendedLifetime(writer) {}
     }
 
-    func testListenerEvidenceMatchesNumericHostAndFamily() {
-        let result = CommandResult(status: 0, output: "p42\ntIPv6\nn*:7892\np43\ntIPv4\nn*:7892\n")
-        XCTAssertEqual(VPNPageCollector.lsof(result), ["::1": [42], "127.0.0.1": [43]])
-        XCTAssertEqual(VPNPageCollector.lsof(CommandResult(status: 0, output: "p42\nn*:7892\n")), ["*": [42]])
-        let csv = ",interface,state\nclient.42,,\ntcp6 [::1]:7892<->*:*,lo0,Listen\n"
-        XCTAssertEqual(VPNPageCollector.nettop(CommandResult(status: 0, output: csv), pid: 42)?.hosts, ["::1"])
-    }
-
     @MainActor func testLocalChannelRequiresFinalOwnerConfirmation() async throws {
         let store = StateStore(directory: try temporary())
         let writer = try store.acquireWriter()
         let path = InstallationDiscovery.canonical("/bin/echo")
         let target = try XCTUnwrap(LaunchTarget.select(ClaudeInstallations(cliCommands: [URL(fileURLWithPath: path)], nativeExecutables: [path])))
+        let expectedFingerprint = MoriSettings().configFingerprint()
         var allow = true
         var checks = 0
-        let gate = try SessionGate(store: store, writer: writer, confirm: { _, pid in
+        let gate = try SessionGate(store: store, writer: writer, confirm: { permit, pid in
             checks += 1
-            return allow && pid == getpid()
+            return allow && pid == getpid() && permit.configFingerprint == expectedFingerprint
         }) { pid in
             XCTAssertEqual(pid, getpid())
-            return SessionPermit(target: target, transport: .tunnel(["fixture"]), revision: 1, pathRevision: 1)
+            return SessionPermit(target: target, transport: .tunnel(["fixture"]), revision: 1, pathRevision: 1,
+                                 configFingerprint: expectedFingerprint, auditRevision: 1)
         }
         func ask() async -> Bool {
             await Task.detached {
-                (try? SessionGate.withPermit(store: store) { _, confirm in try confirm(); return true }) == true
+                (try? SessionGate.withPermit(store: store) { permit, confirm in
+                    XCTAssertEqual(permit.configFingerprint, expectedFingerprint)
+                    try confirm()
+                    return true
+                }) == true
             }.value
         }
         let granted = await ask()

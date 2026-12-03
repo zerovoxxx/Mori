@@ -115,18 +115,47 @@ final class ProbeHTTPTests: XCTestCase {
         XCTAssertEqual(connections.value, 2, "A keep-alive server must still see a new TCP connection on every probe")
     }
 
-    func testCoffeeRequestsUseTheSelectedProxy() async throws {
-        let received = expectation(description: "Coffee request reached the proxy")
+    func testEgressConsistencyRequestsUseTheSelectedProxy() async throws {
+        let received = expectation(description: "Egress consistency request reached the proxy")
+        received.assertForOverFulfill = false
         let capture = HTTPRequestCapture(received)
         let (proxy, url, _) = try await server(body: Data(), status: 403, capture: capture)
         defer { proxy.cancel() }
         let port = try XCTUnwrap(url.port)
         let endpoint = try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: port))
 
-        let report = await CoffeeInspector.inspect(transport: .systemHTTPS(endpoint))
+        let observation = await EgressConsistencyInspector(transport: .systemHTTPS(endpoint))
+            .inspectConsistency(includeDomesticReference: false)
         await fulfillment(of: [received], timeout: 3)
-        XCTAssertTrue(capture.text.contains("CONNECT claude.ai:443 "))
-        XCTAssertNil(report.claude.value)
+        XCTAssertTrue(capture.text.contains("CONNECT claude.ai:443 ") || capture.text.contains("CONNECT 1.1.1.1:443 "))
+        XCTAssertNil(observation.claude.value)
+    }
+
+    func testCustomHeadersAreSentViaStdinConfigWithoutAppearingInProcessArguments() async throws {
+        let received = expectation(description: "Custom header received")
+        let capture = HTTPRequestCapture(received)
+        let (listener, base, _) = try await server(body: Data(), stall: true, capture: capture)
+        defer { listener.cancel() }
+        let secret = "sk-test-super-secret-key-999"
+        let request = Task {
+            try? await ProbeHTTP.request(base, transport: transport, timeout: 5,
+                                         maximumBytes: 1024, headers: ["X-API-Key": secret])
+        }
+        defer { request.cancel() }
+        await fulfillment(of: [received], timeout: 3)
+        XCTAssertTrue(capture.text.contains("X-API-Key: \(secret)\r\n"))
+        let children = (ProcessInspector.snapshot() ?? []).filter { identity in
+            guard URL(fileURLWithPath: identity.executable).lastPathComponent == "curl" else { return false }
+            var info = proc_bsdinfo()
+            let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+            return proc_pidinfo(identity.pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_ppid == UInt32(getpid())
+        }
+        for child in children {
+            let args = ProcessInspector.arguments(pid: child.pid)
+            XCTAssertFalse(args.joined(separator: " ").contains(secret))
+        }
+        request.cancel()
+        _ = await request.value
     }
 
     func testCacheableResponseIsRequestedAgainWithoutReusingCookies() async throws {

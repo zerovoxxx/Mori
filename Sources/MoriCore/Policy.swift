@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Darwin
 
@@ -9,11 +10,12 @@ public struct MoriSettings: Codable, Equatable, Sendable {
     public var protectCLI = true
     public var desktopApplicationPath = ""
     public var cliExecutablePath = ""
+    public var auditPolicy = AuditPolicyConfig()
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
-        case country, pinnedIP, pinEnabled, protectDesktop, protectCLI, desktopApplicationPath, cliExecutablePath
+        case country, pinnedIP, pinEnabled, protectDesktop, protectCLI, desktopApplicationPath, cliExecutablePath, auditPolicy
     }
 
     public init(from decoder: Decoder) throws {
@@ -25,6 +27,17 @@ public struct MoriSettings: Codable, Equatable, Sendable {
         protectCLI = try values.decode(Bool.self, forKey: .protectCLI)
         desktopApplicationPath = try values.decodeIfPresent(String.self, forKey: .desktopApplicationPath) ?? ""
         cliExecutablePath = try values.decodeIfPresent(String.self, forKey: .cliExecutablePath) ?? ""
+        auditPolicy = try values.decodeIfPresent(AuditPolicyConfig.self, forKey: .auditPolicy) ?? AuditPolicyConfig()
+    }
+
+    public func configFingerprint(secretDigest: String = "") -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var payload = (try? encoder.encode(self)) ?? Data()
+        payload.append(0)
+        payload.append(contentsOf: secretDigest.utf8)
+        let digest = SHA256.hash(data: payload)
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     public var validationError: String? {
@@ -32,6 +45,9 @@ public struct MoriSettings: Codable, Equatable, Sendable {
               pinnedIP.utf8.count < Int(INET6_ADDRSTRLEN) else { return "地址或安装路径过长。" }
         if country.count != 2 || !country.utf8.allSatisfy({ (65...90).contains($0) }) {
             return "目标地区需要填写两位大写国家代码，例如 JP。"
+        }
+        if let restrictedName = RestrictedRegions.name(forCountryCode: country) {
+            return "目标地区不能设为受限地区（\(restrictedName) · \(country)），请选择非受限国家代码。"
         }
         if pinEnabled && IPAddress.normalized(pinnedIP) == nil {
             return "请输入有效的公网 IPv4 或 IPv6 地址，不包含端口。"
@@ -44,6 +60,9 @@ public struct MoriSettings: Codable, Equatable, Sendable {
             if !(path.hasPrefix("/") || path.hasPrefix("~/")) || path.contains("\0") || path.contains("\n") {
                 return "安装路径请填写绝对路径或以 ~/ 开头的路径。"
             }
+        }
+        if let policyError = auditPolicy.validationError {
+            return policyError
         }
         return nil
     }
@@ -207,7 +226,7 @@ public enum IPAddress {
     }
 }
 
-public enum LocalHealth: Equatable {
+public enum LocalHealth: Equatable, Sendable {
     case healthy(interface: String)
     case unsafe(String)
     case unknown(String)
@@ -220,7 +239,7 @@ public enum LocalHealth: Equatable {
     }
 }
 
-public enum ProcessHealth: Equatable {
+public enum ProcessHealth: Equatable, Sendable {
     case healthy(count: Int)
     case partial(count: Int, reason: String)
     case unknown(String)
@@ -248,7 +267,7 @@ public enum ProcessHealth: Equatable {
     }
 }
 
-public struct ExitObservation: Equatable {
+public struct ExitObservation: Codable, Equatable, Sendable {
     public let ip: String
     public let country: String
     public let timestamp: Date
@@ -275,12 +294,12 @@ public struct ExitObservation: Equatable {
     }
 }
 
-public enum ExitHealth: Equatable {
+public enum ExitHealth: Equatable, Sendable {
     case known(ExitObservation)
     case unknown(String)
 }
 
-public enum Decision: Equatable {
+public enum Decision: Codable, Equatable, Sendable {
     case allow
     case warn(String)
     case trip(String)
@@ -298,31 +317,19 @@ public enum MoriPolicy {
     public static func evaluate(settings: MoriSettings, local: LocalHealth,
                                 exit: ExitHealth, processes: ProcessHealth? = nil, previousIP: String? = nil,
                                 now: Date = Date()) -> Decision {
-        if case .unsafe(let reason) = local { return .trip(reason) }
-        if let error = settings.validationError { return .wait(error) }
-        if case .known(let observation) = exit {
-            guard now.timeIntervalSince(observation.timestamp) >= -5,
-                  now.timeIntervalSince(observation.timestamp) <= 25 else {
-                return .wait("出口信息已过期，等待重新检测。")
-            }
-            if settings.pinEnabled,
-               IPAddress.normalized(settings.pinnedIP) != IPAddress.normalized(observation.ip) {
-                return .trip("出口 IP 与手动指定的地址不一致。")
-            }
-            if observation.country != settings.country {
-                return .trip("出口地区为 \(observation.country)，目标地区为 \(settings.country)。")
-            }
-        }
-        if case .unknown(let reason) = local { return .wait(reason) }
-        if let reason = processes?.blockingReason { return .wait(reason) }
-        guard case .known(let observation) = exit else {
-            if case .unknown(let reason) = exit { return .wait(reason) }
-            return .wait("等待出口检测。")
-        }
-        if let previousIP, previousIP != observation.ip {
-            return .warn("出口 IP 已变化，地区仍符合要求。")
-        }
-        return .allow
+        var snapshot = AuditObservationSnapshot()
+        snapshot.now = now
+        snapshot.local = local
+        snapshot.exit = exit
+        snapshot.processes = processes ?? .healthy(count: 0)
+        snapshot.previousIP = previousIP
+        return AuditEvaluator.evaluate(settings: settings, snapshot: snapshot).l1Decision
+    }
+
+    public static func evaluateReport(settings: MoriSettings,
+                                      snapshot: AuditObservationSnapshot,
+                                      ignoreLockForRecovery: Bool = false) -> AuditReport {
+        AuditEvaluator.evaluate(settings: settings, snapshot: snapshot, ignoreLockForRecovery: ignoreLockForRecovery)
     }
 }
 
@@ -420,7 +427,7 @@ public struct StateStore: Sendable {
         let data: Data
         do { data = try PrivateFile.read(url, limit: Self.maximumBytes) }
         catch let error as POSIXError where error.code == .ENOENT {
-            let evidence = [".initialized", "events.json", "coffee-history.json"]
+            let evidence = [".initialized", "events.json", "coffee-history.json", "exit-history.json"]
             if evidence.contains(where: { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }) {
                 throw StateStoreError.missing
             }

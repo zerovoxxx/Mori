@@ -65,13 +65,21 @@ public struct SessionPermit: Codable, Sendable {
     public let transport: NetworkTransport
     public let revision: Int
     public let pathRevision: Int
+    public let configFingerprint: String
+    public let auditRevision: Int
+    public let cliEnvAction: ConfigurableAction
     private let issued: UInt64
 
-    public init(target: LaunchTarget, transport: NetworkTransport, revision: Int, pathRevision: Int) {
+    public init(target: LaunchTarget, transport: NetworkTransport, revision: Int, pathRevision: Int,
+                configFingerprint: String = "", auditRevision: Int = 0,
+                cliEnvAction: ConfigurableAction = .warn) {
         self.revision = revision
         self.pathRevision = pathRevision
         self.target = target
         self.transport = transport
+        self.configFingerprint = configFingerprint
+        self.auditRevision = auditRevision
+        self.cliEnvAction = cliEnvAction
         issued = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
     }
 

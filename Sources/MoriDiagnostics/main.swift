@@ -1,127 +1,187 @@
+import Darwin
 import Foundation
 import MoriCore
-import Darwin
 
 let arguments = Set(CommandLine.arguments.dropFirst())
 if arguments.contains("--help") || arguments.contains("-h") {
     print("""
-    mori-diagnostics [--network] [--coffee] [--show-ip]
-                         [--list-processes] [--list-installations]
-                         [--nolock [--local-only]]
+    mori-diagnostics [--audit [--json] [--show-ip]] [--network [--show-ip]]
+                     [--list-processes] [--list-installations]
 
-    --nolock      运行独立的只读 NoLock 检测；System proxy 与 TUN 必须同时开启。
-    --local-only  NoLock 仅检查本机设置、端口和路由，不执行 ChatGPT HTTP 探测。
-    --coffee      运行 Net.Coffee HTTP/DNS 检测。
-    --network     运行原有的 Cloudflare 出口查询。
-    --show-ip     显示原有网络/Coffee 检测取得的公网 IP。
+    --audit               运行统一 L1+L2 环境门禁审计（全量 22 项，含多物理网卡 DNS 明细）。
+    --json                与 --audit 联用，输出 JSON（默认脱敏隐藏公网 IP，绝不输出 API Key）。
+    --network             运行多源受控出口 trace 查询。
+    --show-ip             显示检测取得的公网 IP（仍绝不输出任何 API Key）。
+    --list-processes      列出已识别的受保护进程。
+    --list-installations  列出已发现的 Desktop 与 CLI 安装路径。
 
-    NoLock 退出码：0=未发现失败/未知，1=存在失败，2=存在未知。
-    所有诊断均不会修改代理、DNS、NoLock 或保护状态，也不会启动/终止 Claude。
+    --audit 退出码：0=门禁可放行，1=存在阻断 fail，2=存在阻断 unknown。
+    所有诊断均不会修改代理、DNS 或保护状态，也不会启动或终止 Claude。
     """)
     exit(0)
 }
-if arguments.contains("--local-only") &&
-    (!arguments.contains("--nolock") || !arguments.isDisjoint(with: ["--network", "--coffee"])) {
-    fputs("--local-only 必须与 --nolock 一起使用，不能与 --network 或 --coffee 混用。\n", stderr)
+
+if arguments.contains("--json") && !arguments.contains("--audit") {
+    fputs("--json 必须与 --audit 一起使用。\n", stderr)
     exit(64)
 }
 
-var noLockExitCode: Int32 = 0
-let runStandard = !arguments.contains("--nolock") ||
-    !arguments.isDisjoint(with: ["--network", "--coffee", "--list-processes", "--list-installations"])
+let store = StateStore()
+let secretStore = AuditSecretStore(directory: store.directory)
+let historyStore = ExitHistoryStore(directory: store.directory)
 
-if runStandard {
+if arguments.contains("--audit") {
+    let showIP = arguments.contains("--show-ip")
+    let jsonMode = arguments.contains("--json")
     let connection = LocalInspector.inspectConnection()
-    print("代理与路由：\(connection.health.summary)")
+
+    var state = ProtectionState()
+    var loadError: String?
     do {
-        let store = StateStore()
-        let settings = try store.load().settings
-        print(FileManager.default.fileExists(atPath: store.url.path) ? "保护规则来源：已保存的用户设置" : "保护规则来源：首次运行默认设置")
-        let installations = InstallationDiscovery.discover(settings: settings)
-        let inspection = ProcessInspector.inspect(settings: settings, installations: installations)
-        print("进程检查：\(inspection.health.summary)")
-        if CommandLine.arguments.contains("--list-processes") {
-            for target in inspection.targets {
-                print("已识别 PID \(target.pid)：\(target.executable)")
-            }
-        }
-        print("安装发现：Desktop \(installations.desktopApplications.count) 处 · CLI 命令 \(installations.cliCommands.count) 个 · 原生文件 \(installations.nativeExecutables.count) 个")
-        if CommandLine.arguments.contains("--list-installations") {
-            for app in installations.desktopApplications { print("Desktop 安装：\(app.path)") }
-            for command in installations.cliCommands { print("CLI 入口：\(command.path)") }
-        }
-        print("Claude Code：\(installations.cliCommands.isEmpty ? "未找到" : "已找到")")
+        state = try store.load()
     } catch {
-        print("保护设置读取失败：\(error.localizedDescription)；安装范围与进程检查结果未知。")
+        loadError = error.localizedDescription
     }
-    if CommandLine.arguments.contains("--network") {
-        let result: ExitHealth
-        if let transport = connection.transport {
-            result = await ExitInspector.inspect(transport: transport)
-        } else {
-            result = .unknown("没有可确认的代理或隧道路径，未发送出口请求。")
-        }
-        switch result {
-        case .known(let observation):
-            print("出口探针：有效；地区 \(observation.country)；地址默认隐藏")
-            if CommandLine.arguments.contains("--show-ip") { print("出口 IP：\(observation.ip)") }
-        case .unknown(let reason): print("出口探针：\(reason)")
+    let settings = state.settings
+    let installations = InstallationDiscovery.discover(settings: settings)
+    let processes = ProcessInspector.inspect(settings: settings, installations: installations)
+
+    let exitResult: (health: ExitHealth, source: String?)
+    if let transport = connection.transport {
+        exitResult = await ExitInspector.inspectWithSource(transport: transport)
+    } else {
+        exitResult = (.unknown("没有可确认的代理或隧道路径，未发送出口请求。"), nil)
+    }
+
+    let apiKey = secretStore.loadKey(for: settings.auditPolicy.customReputationURL)
+    let secretDigest = secretStore.secretDigest(for: settings.auditPolicy.customReputationURL)
+    let history = historyStore.load().entries
+    let currentExitIP: String? = {
+        if case .known(let obs) = exitResult.health { return obs.ip }
+        return nil
+    }()
+
+    var baseSnapshot = AuditObservationSnapshot()
+    baseSnapshot.configFingerprint = settings.configFingerprint(secretDigest: secretDigest)
+    baseSnapshot.local = connection.health
+    baseSnapshot.transport = connection.transport
+    baseSnapshot.exit = exitResult.health
+    baseSnapshot.previousIP = state.lastIP
+    baseSnapshot.distinctIPCount48h = ExitHistoryStore.distinctIPCount(in: history, including: currentExitIP)
+    baseSnapshot.historyCount = history.count
+    baseSnapshot.processes = processes.health
+    baseSnapshot.statePermit = AuditStatePermitObservation(
+        hasWriter: true,
+        needsRepair: loadError != nil,
+        lockedReason: state.lockedReason,
+        savingError: loadError,
+        permitFingerprintMatches: true
+    )
+
+    let probes = GateAuditRunner.Probes.live(secretDirectory: store.directory) {
+        .failure("CLI 诊断不包含 WebKit，请在应用「环境门禁检测」页查看渲染指纹。")
+    }
+    let runner = GateAuditRunner(probes: probes)
+    let report = await runner.runFullL2(
+        settings: settings,
+        baseSnapshot: baseSnapshot,
+        apiKey: apiKey,
+        installations: installations,
+        environment: ProcessInfo.processInfo.environment
+    )
+
+    if jsonMode {
+        do {
+            // Unified JSON schema regardless of --show-ip; --show-ip only toggles IP redaction while always scrubbing secrets.
+            let data = try DiagnosticsExporter.encodeJSON(
+                settings: settings,
+                report: report,
+                customAPIKeyConfigured: apiKey != nil,
+                extraSecrets: apiKey.map { [$0] } ?? [],
+                redactPublicIPs: !showIP
+            )
+            if let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+        } catch {
+            fputs("生成 JSON 诊断报告失败：\(error.localizedDescription)\n", stderr)
+            exit(1)
         }
     } else {
-        print(CommandLine.arguments.contains("--coffee")
-            ? "默认出口探针未执行；以下运行独立的 Coffee 检测。"
-            : "未发送网络探测；使用 --network 启用 Cloudflare 出口查询。")
-    }
-    if CommandLine.arguments.contains("--coffee") {
-        if let transport = connection.transport {
-            let report = await CoffeeInspector.inspect(transport: transport)
-            print("Coffee 检测：\(transport.summary)")
-            print("Cloudflare 出口：\(report.cloudflare.value?.country ?? report.cloudflare.error ?? "未知")")
-            print("Claude 出口：\(report.claude.value?.country ?? report.claude.error ?? "未知")")
-            let verdict = CoffeeRules.score(ip: report.claude.value?.ip, risk: report.risk.value)
-            let score = CoffeeRules.displayedScore(ip: report.claude.value?.ip, risk: report.risk.value).map { String($0) } ?? "无数据"
-            print("Net.Coffee 信任分：\(score) · \(verdict.text)")
-            if let error = report.risk.error { print("风险接口：\(error)") }
-            if let resolvers = report.dns.value {
-                let verdict = CoffeeRules.dns(resolvers, claudeCountry: report.risk.value?.country)
-                print("DNS：\(verdict.text) · \(resolvers.count) 个解析器")
-            } else { print("DNS：\(report.dns.error ?? "未知")") }
-            for probe in report.availability {
-                print("连通性 \(probe.host)：\(CoffeeRules.availability(probe, risk: report.risk.value).text)")
-            }
-            if let service = report.service.value { print("服务状态：\(CoffeeRules.service(service.indicator).text)") }
-            if CommandLine.arguments.contains("--show-ip"), let observation = report.claude.value {
-                print("Claude 出口 IP：\(observation.ip)")
-            }
-            print("WebRTC 与设备信息请在应用的 Coffee检测 页面查看。")
-            print("Coffee 结果仅展示与提醒，不参与启动门禁或急停。")
-        } else { print("Coffee 检测未执行：没有可确认的代理或隧道路径。") }
-    }
-}
-
-if arguments.contains("--nolock") {
-    let localOnly = arguments.contains("--local-only")
-    let report = await NoLockInspector.inspect(includeNetwork: !localOnly)
-    print("NoLock 检测：\(report.summary)")
-    print("检测时间：\(report.checkedAt.formatted(date: .numeric, time: .standard))")
-    print(localOnly ? "范围：仅本机设置、端口和路由；未执行 ChatGPT HTTP 探测。"
-                    : "范围：本机配置、端口、路由及已确认路径的 ChatGPT 连通性；不写入 NoLock 设置。")
-    for check in report.checks {
-        let label: String
-        switch check.level {
-        case .pass: label = "通过"
-        case .warning: label = "提醒"
-        case .failure: label = "失败"
-        case .unknown: label = "未知"
-        case .info: label = "说明"
+        let mask: (String) -> String = { text in
+            showIP ? text : DiagnosticsExporter.redact(text, secrets: apiKey.map { [$0] } ?? [])
         }
-        print("[\(label)] \(check.title)：\(check.summary)")
-        if !check.detail.isEmpty { print("  \(check.detail)") }
+        print("统一环境门禁审计（共 \(report.checks.count) 项）")
+        print("配置指纹：\(report.configFingerprint.prefix(16))…")
+        print("硬门禁：\(report.hardPassCount)/\(report.hardTotalCount) 通过 · 总状态：\(report.overallStatus.label)")
+        if let ip = report.exitIP, let country = report.exitCountry {
+            print("出口：\(country) · \(showIP ? ip : "••••••••")")
+        }
+        for domain in CheckDomain.activeDomains {
+            print("\n[\(domain.title)]")
+            for item in report.checks(in: domain) {
+                print("  [\(item.status.label)] [\(item.tier.rawValue)/\(item.enforcement.label)] \(item.id.title)：\(mask(item.summary))")
+                if !item.nicDNSDetails.isEmpty {
+                    for nic in item.nicDNSDetails {
+                        let dnsList = nic.effectiveDNS.isEmpty ? "DHCP 自动" : nic.effectiveDNS.map(mask).joined(separator: ", ")
+                        print("    - \(nic.serviceName) (\(nic.device), \(nic.state.label)): [\(nic.status.label)] \(dnsList) · \(mask(nic.reason))")
+                    }
+                }
+            }
+        }
+        print("\n诊断结束：未启动或终止任何 Claude 进程，未修改代理、DNS 或保护状态。")
     }
-    if report.checks.contains(where: { $0.level == .failure }) { noLockExitCode = 1 }
-    else if report.checks.contains(where: { $0.level == .unknown }) { noLockExitCode = 2 }
-    print("NoLock 结果仅用于展示与提醒，不参与启动门禁或自动急停。")
+
+    if report.l2Decision.mayLaunch {
+        exit(0)
+    } else if case .trip = report.l1Decision {
+        exit(1)
+    } else if report.blockingFailures.contains(where: { $0.status == .fail }) {
+        exit(1)
+    } else {
+        exit(2)
+    }
 }
 
-print("诊断结束：未启动或终止任何 Claude 进程，未修改代理、DNS、NoLock 或保护状态。")
-exit(noLockExitCode)
+// Standard non-audit summary mode
+let connection = LocalInspector.inspectConnection()
+print("代理与路由：\(connection.health.summary)")
+do {
+    let settings = try store.load().settings
+    print(FileManager.default.fileExists(atPath: store.url.path) ? "保护规则来源：已保存的用户设置" : "保护规则来源：首次运行默认设置")
+    let installations = InstallationDiscovery.discover(settings: settings)
+    let inspection = ProcessInspector.inspect(settings: settings, installations: installations)
+    print("进程检查：\(inspection.health.summary)")
+    if arguments.contains("--list-processes") {
+        for target in inspection.targets {
+            print("已识别 PID \(target.pid)：\(target.executable)")
+        }
+    }
+    print("安装发现：Desktop \(installations.desktopApplications.count) 处 · CLI 命令 \(installations.cliCommands.count) 个 · 原生文件 \(installations.nativeExecutables.count) 个")
+    if arguments.contains("--list-installations") {
+        for app in installations.desktopApplications { print("Desktop 安装：\(app.path)") }
+        for command in installations.cliCommands { print("CLI 入口：\(command.path)") }
+    }
+    print("Claude Code：\(installations.cliCommands.isEmpty ? "未找到" : "已找到")")
+} catch {
+    print("保护设置读取失败：\(error.localizedDescription)；安装范围与进程检查结果未知。")
+}
+if arguments.contains("--network") {
+    let result: ExitHealth
+    if let transport = connection.transport {
+        result = await ExitInspector.inspect(transport: transport)
+    } else {
+        result = .unknown("没有可确认的代理或隧道路径，未发送出口请求。")
+    }
+    switch result {
+    case .known(let observation):
+        print("出口探针：有效；地区 \(observation.country)；地址默认隐藏")
+        if arguments.contains("--show-ip") { print("出口 IP：\(observation.ip)") }
+    case .unknown(let reason):
+        print("出口探针：\(reason)")
+    }
+} else {
+    print("未发送网络探测；使用 --network 或 --audit 启用统一门禁探测。")
+}
+print("诊断结束：未启动或终止任何 Claude 进程，未修改代理、DNS 或保护状态。")
+exit(0)

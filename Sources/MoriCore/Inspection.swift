@@ -382,17 +382,11 @@ public enum ProcessStopper {
 }
 
 public enum ExitInspector {
+    public static func inspectWithSource(transport: NetworkTransport) async -> (health: ExitHealth, source: String?) {
+        await EgressConsistencyInspector(transport: transport).inspectPrimaryExit()
+    }
+
     public static func inspect(transport: NetworkTransport) async -> ExitHealth {
-        do {
-            let response = try await ProbeHTTP.request(URL(string: "https://www.cloudflare.com/cdn-cgi/trace")!,
-                transport: transport, timeout: 10, maximumBytes: 16_383, noCache: true)
-            guard response.status == 200, response.url.host == "www.cloudflare.com",
-                  let text = String(data: response.data, encoding: .utf8), let result = ExitObservation.parse(text) else {
-                return .unknown("出口服务未返回有效 IP 和地区；继续检测，不急停。")
-            }
-            return .known(result)
-        } catch {
-            return .unknown("网络不通或出口检测超时；继续检测，不急停。")
-        }
+        await inspectWithSource(transport: transport).health
     }
 }

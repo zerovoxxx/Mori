@@ -93,4 +93,99 @@ final class StateMigrationTests: XCTestCase {
         XCTAssertThrowsError(try store.load())
         XCTAssertEqual(try Data(contentsOf: store.url), original)
     }
+
+    func testLegacyStateWithoutAuditPolicyBackfillsDefaultsAndKeepsLock() throws {
+        let paths = try directories()
+        defer { try? FileManager.default.removeItem(at: paths.root) }
+        try FileManager.default.createDirectory(at: paths.new, withIntermediateDirectories: true)
+        let legacyJSON = """
+        {
+          "settings": {
+            "country": "JP",
+            "pinnedIP": "",
+            "pinEnabled": false,
+            "protectDesktop": true,
+            "protectCLI": true
+          },
+          "enabled": true,
+          "lockedReason": "Legacy persisted lock",
+          "heartbeat": 0
+        }
+        """
+        try Data(legacyJSON.utf8).write(to: paths.new.appendingPathComponent("state.json"))
+        let store = StateStore(directory: paths.new)
+        let restored = try store.load()
+        XCTAssertEqual(restored.lockedReason, "Legacy persisted lock")
+        XCTAssertEqual(restored.settings.auditPolicy.providerKind, .netCoffee)
+        for id in CheckID.configurableChecks {
+            XCTAssertEqual(restored.settings.auditPolicy.configurableAction(for: id), .warn)
+        }
+    }
+
+    func testLegacyStateWithRestrictedCountryTriggersRepairAndPreservesOriginalHardLink() throws {
+        let paths = try directories()
+        defer { try? FileManager.default.removeItem(at: paths.root) }
+        try FileManager.default.createDirectory(at: paths.new, withIntermediateDirectories: true)
+        let restrictedJSON = """
+        {
+          "settings": {
+            "country": "HK",
+            "pinnedIP": "",
+            "pinEnabled": false,
+            "protectDesktop": true,
+            "protectCLI": true
+          },
+          "enabled": false,
+          "lockedReason": null,
+          "heartbeat": 0
+        }
+        """
+        let stateURL = paths.new.appendingPathComponent("state.json")
+        let originalBytes = Data(restrictedJSON.utf8)
+        try originalBytes.write(to: stateURL)
+        let store = StateStore(directory: paths.new)
+        XCTAssertThrowsError(try store.load()) { error in
+            guard case StateStoreError.invalid(let reason) = error else {
+                return XCTFail("Expected StateStoreError.invalid, got \(error)")
+            }
+            XCTAssertTrue(reason.contains("香港") || reason.contains("HK"))
+        }
+        let writer = try store.acquireWriter()
+        try writer.save(ProtectionState(), preservingOriginal: true)
+        let backup = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: paths.new, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasPrefix("state.before-repair-") })
+        XCTAssertEqual(try Data(contentsOf: backup), originalBytes)
+    }
+
+    func testMissingStateWithLegacyOrNewHistoryEvidenceThrowsMissing() throws {
+        for evidence in ["coffee-history.json", "exit-history.json"] {
+            let paths = try directories()
+            defer { try? FileManager.default.removeItem(at: paths.root) }
+            try FileManager.default.createDirectory(at: paths.new, withIntermediateDirectories: true)
+            try Data("[]".utf8).write(to: paths.new.appendingPathComponent(evidence))
+            let store = StateStore(directory: paths.new)
+            XCTAssertThrowsError(try store.load()) { error in
+                guard case StateStoreError.missing = error else {
+                    return XCTFail("Expected StateStoreError.missing for \(evidence), got \(error)")
+                }
+            }
+        }
+    }
+
+    func testExitHistoryReadOnlyMigratesLegacyHistoryWithoutMutatingOriginal() throws {
+        let paths = try directories()
+        defer { try? FileManager.default.removeItem(at: paths.root) }
+        try FileManager.default.createDirectory(at: paths.new, withIntermediateDirectories: true)
+        let legacyEntry = ExitHistoryEntry(ip: "8.8.8.8", country: "JP", city: "Tokyo", time: Date())
+        let rawLegacy = try JSONEncoder().encode([legacyEntry])
+        let legacyFile = paths.new.appendingPathComponent("coffee-history.json")
+        try rawLegacy.write(to: legacyFile)
+
+        let historyStore = ExitHistoryStore(directory: paths.new)
+        let loaded = historyStore.load()
+        XCTAssertTrue(loaded.migratedFromLegacy)
+        XCTAssertEqual(loaded.entries.map(\.ip), ["8.8.8.8"])
+        XCTAssertEqual(try Data(contentsOf: legacyFile), rawLegacy)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: historyStore.url.path))
+    }
 }

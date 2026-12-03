@@ -12,7 +12,8 @@ struct ProbeHTTPResponse {
 enum ProbeHTTP {
     static func request(_ url: URL, transport: NetworkTransport, timeout: TimeInterval,
                         maximumBytes: Int, followsRedirects: Bool = true,
-                        noCache: Bool = false) async throws -> ProbeHTTPResponse {
+                        noCache: Bool = false,
+                        headers: [String: String] = [:]) async throws -> ProbeHTTPResponse {
         guard url.scheme == "https" || (url.scheme == "http" && ["127.0.0.1", "::1"].contains(url.host ?? "")),
               url.user == nil, url.password == nil, timeout > 0, timeout.isFinite,
               timeout <= 60, maximumBytes > 0, maximumBytes <= 4 * 1024 * 1024 else {
@@ -24,8 +25,19 @@ enum ProbeHTTP {
             ("connect-timeout", String(min(8, timeout))), ("max-time", String(timeout)),
             ("user-agent", MoriIdentity.probeUserAgent), ("write-out", "\n%{http_code}\n%{url_effective}")
         ]
-        if followsRedirects { options += [("location", nil), ("max-redirs", "5")] }
+        // Never follow HTTP redirects when custom headers (e.g. X-API-Key) are attached,
+        // preventing credential leakage to cross-host redirect targets.
+        if followsRedirects && headers.isEmpty { options += [("location", nil), ("max-redirs", "5")] }
         if noCache { options.append(("header", "Cache-Control: no-cache")) }
+        for (name, value) in headers.sorted(by: { $0.key < $1.key }) {
+            let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedName.isEmpty,
+                  trimmedName.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value <= 0x7e && $0 != ":" }),
+                  value.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value != 0x7f }) else {
+                throw URLError(.badURL)
+            }
+            options.append(("header", "\(trimmedName): \(value)"))
+        }
         switch transport {
         case .systemHTTPS(let endpoint): options += [("proxy", endpoint.url), ("noproxy", "")]
         case .tunnel: options += [("proxy", ""), ("noproxy", "*")]

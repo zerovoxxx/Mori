@@ -6,7 +6,7 @@
 > |---|---|
 > | 文档类型 | SPEC |
 > | 需求 ID | 261202-00g |
-> | 文档状态 | 待实施 |
+> | 文档状态 | 已完成 |
 > | 发布版本 | 未定 |
 > | 创建日期 | 2026-12-02 |
 > | 最后更新 | 2026-12-02 |
@@ -295,11 +295,21 @@
 
 | 日期 | 命令 | 结果 | 备注 |
 |---|---|---|---|
-| 待执行 | — | 待执行 | 由 `ak-dev` / `ak-code-review` / `ak-ship` 执行后追加 |
+| 2026-12-02 | `swift build --disable-sandbox` | PASS | 全模块（`MoriCore` / `MoriApp` / `MoriDiagnostics`）零警告零错误编译通过 |
+| 2026-12-02 | `swift test --disable-sandbox` | PASS | 全量测试 127/127 通过（`MoriCoreTests` 110/110 含 `UnifiedGateRuleTests` 9/9、`IPIntelligenceAndLeakTests` 13/13、`StateMigrationTests` 9/9、`ProtectionIntegrityTests` 9/9；`MoriAppTests` 17/17 含 `ProtectionGateTests` 12/12、`EnvironmentGatePresentationTests` 2/2、`MoriModelLifecycleTests` 3/3） |
+| 2026-12-02 | `.build/debug/mori-diagnostics --help` / `--audit --json` / `--audit --json --show-ip` | PASS | AC-13 帮助文案无 `--coffee`/`--nolock`；`--audit --json` 与 `--show-ip` 输出统一 12 字段脱敏 JSON schema（22 项 + 物理网卡明细，绝不泄露密钥/Bearer token） |
+| 2026-12-02 | `bash scripts/verify-discovery.sh` | PASS | 34/34 安装与进程发现回归通过 |
+| 2026-12-02 | `bash scripts/verify-protection.sh` | PASS | 混淆转换（95 类型名 / 433 字面量 / 382 片段）与 Release 全量测试 127/127 通过 |
+| 2026-12-02 | `bash scripts/verify-resources.sh 1000` | PASS | 8 阶段压力测试（含 `gate-probes` 新门禁探针与超时压测、100 轮 `MoriModel` 生命周期）Mach 端口（51）/ FD（5）/ 内存（9.36 MiB）平稳无泄漏 |
+| 2026-12-02 | `bash scripts/build-app.sh` | PASS | 成功构建 `dist/Mori.app` 且内嵌 `verify-release.py`（身份、敏感标记脱敏、Hardened Runtime 签名、包结构）通过 |
+| 2026-12-02 | `git diff --check` + `grep -rn -iE "CoffeeView\|CoffeeModel\|NoLock\|AKClash\|VPNPage\|--coffee\|--nolock" Sources/ Tests/ scripts/` | PASS | 零空白/格式问题，生产源码、测试与脚本中无旧模块残留 |
+| 2026-12-02 | 独立 Code Review（`ak-code-review` 27/27 文件 100% 覆盖，Round 1 修复 + Round 2 复核） | PASS | Round 1 发现的 1 Critical / 3 High / 6 Medium / 2 Low 全部修复并补齐 11 项回归测试，Round 2 独立复核结论 `READY TO SHIP` |
 
 ---
 
 ## 变更日志
+
+- **2026-12-02（Rev 4 · 已完成）**：完成统一门禁引擎 22 项规则、新「环境门禁检测」Tab、旧 Coffee/VPN（NoLock/AKClash）模块彻底删除及独立 Code Review 两轮闭环修复（127/127 单测与全部发布/资源压测通过），文档状态更新为「已完成」。
 
 - **2026-12-02（Rev 3）**：按用户补充需求并经确认，连同整个「VPN检测」Tab（NoLock + AKClash）及全部 `NoLock*` / `AKClashView` / `VPNPage*` 源码、测试、`scripts/check-nolock.sh`、`--nolock` CLI 入口一并纳入彻底删除范围；侧栏精简为 5 个 Tab；同步更新 `scripts/check-resources.swift`、`scripts/prepare-release.py`、验收标准与验证计划。
 - **2026-12-02（Rev 2）**：新增独立检查项 `leak.nic_dns`（物理网卡 DNS 安全 · 多网卡，联合 `networksetup` 静态 + `scutil --dns` scoped 实时 + `OfflineCNIPv4`，支持多网卡与可选严格模式），总 Checklist 升级为 6 大域 22 项（8 Hard + 14 Configurable）；确认冷启动分层探测（方案 A）与 `.systemHTTPS` 模式 STUN 防盲发策略（方案 A），全部未决项清零。

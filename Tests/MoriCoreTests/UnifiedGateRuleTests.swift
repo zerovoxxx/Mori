@@ -1,0 +1,573 @@
+import XCTest
+@testable import MoriCore
+
+private final class CallCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func increment() { lock.withLock { count += 1 } }
+}
+
+final class UnifiedGateRuleTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func healthySnapshot(ip: String = "8.8.8.8", country: String = "JP",
+                                 transport: NetworkTransport = .tunnel(["utun4"])) -> AuditObservationSnapshot {
+        var snap = AuditObservationSnapshot()
+        snap.now = now
+        snap.isCompleteL2 = true
+        snap.local = .healthy(interface: transport.summary)
+        snap.transport = transport
+        snap.lastConfirmedTransport = transport
+        snap.exit = .known(ExitObservation(ip: ip, country: country, timestamp: now))
+        snap.processes = .healthy(count: 1)
+        snap.consistency = EgressConsistencyObservation(
+            cloudflare: .success(ExitObservation(ip: ip, country: country, timestamp: now)),
+            claude: .success(ExitObservation(ip: ip, country: country, timestamp: now)),
+            domesticIP: "223.5.5.5"
+        )
+        snap.ecosystem = EcosystemObservation(
+            endpoints: [
+                EcosystemEndpointProbe(host: "claude.ai", httpStatus: 200, milliseconds: 90, reachable: true),
+                EcosystemEndpointProbe(host: "api.anthropic.com", httpStatus: 401, milliseconds: 110, reachable: true),
+                EcosystemEndpointProbe(host: "www.anthropic.com", httpStatus: 200, milliseconds: 95, reachable: true),
+            ],
+            serviceIndicator: "none"
+        )
+        snap.intelligence = .success(IPIntelligenceData(
+            providerName: "Net.Coffee", providerKind: .netCoffee, ip: ip,
+            country: "Japan", countryCode: country, city: "Tokyo", asn: 15169,
+            organization: "Example ISP", timezone: "Asia/Tokyo", trustScore: 95,
+            isResidential: true, isDatacenter: false,
+            isVPN: false, isProxy: false, isTor: false, isCrawler: false, isAbuser: false
+        ))
+        snap.ipv6 = HostIPv6Observation(activeServices: [HostIPv6Service(name: "Wi-Fi", device: "en0", ipv6Enabled: false, active: true)])
+        snap.nicDNS = HostNICDNSObservation(services: [
+            RawPhysicalNICDNS(serviceName: "Wi-Fi", hardwarePort: "Wi-Fi", device: "en0", priority: 1, state: .active, staticDNS: ["1.1.1.1"])
+        ])
+        snap.dnsLeak = .success(DNSLeakObservation(resolvers: [
+            DNSLeakResolver(ip: "1.1.1.1", countryCode: "US", country: "United States")
+        ]))
+        snap.stun = STUNObservation(mode: .autoTunnel, mappedIPs: [ip], respondedServers: ["stun.cloudflare.com:3478"])
+        snap.hostTimezone = HostTimezoneObservation(identifier: "Asia/Tokyo", offsetMinutes: 540)
+        snap.hostLocale = HostLocaleObservation(appleLocale: "ja_JP", systemLanguages: ["ja-JP"], desktopLanguages: ["ja-JP"])
+        snap.hostDevice = HostDeviceObservation(matchedChineseFonts: [], vmPresent: false, gpuModel: "Apple M3", resolution: "2560x1600", virtualGPUDetected: false)
+        snap.browserRender = .success(BrowserRenderSnapshot(
+            timeZone: "Asia/Tokyo", offsetMinutes: 540, languages: ["ja-JP"],
+            platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
+            webglState: "passed", webglVendor: "Apple", webglRenderer: "Apple GPU", webglHash: "12345678",
+            canvasState: "passed", canvasHash: "87654321"
+        ))
+        snap.cliEnv = HostCLIEnvObservation(cliInstallationPaths: ["/opt/homebrew/bin/claude"], detectedAuthEnvKeys: [])
+        return snap
+    }
+
+    // MARK: - AC-01: 2x2 Architecture & 5-State Semantics & Hard Non-Overridable
+
+    func testAC01_TwentyTwoChecksAndHardChecksCannotBeDowngradedOrSkipped() throws {
+        XCTAssertEqual(CheckID.allCases.count, 22)
+        XCTAssertEqual(CheckID.hardChecks.count, 8)
+        XCTAssertEqual(CheckID.configurableChecks.count, 14)
+        XCTAssertEqual(CheckDomain.activeDomains.count, 6)
+        XCTAssertTrue(CheckDomain.allCases.contains(.proxyClient))
+        XCTAssertEqual(CheckStatus.allCases.count, 5)
+
+        let settings = MoriSettings()
+        let report = AuditEvaluator.evaluate(settings: settings, snapshot: healthySnapshot())
+        XCTAssertEqual(report.checks.count, 22)
+        XCTAssertEqual(report.hardPassCount, 8)
+        XCTAssertEqual(report.hardTotalCount, 8)
+        XCTAssertEqual(report.l1Decision, .allow)
+        XCTAssertEqual(report.l2Decision, .allow)
+
+        // Programmatic attempts to mutate any Hard check must be refused.
+        var policy = AuditPolicyConfig()
+        for hard in CheckID.hardChecks {
+            XCTAssertFalse(policy.setAction(.skip, for: hard), "Hard check \(hard.rawValue) must refuse skip")
+            XCTAssertFalse(policy.setAction(.warn, for: hard), "Hard check \(hard.rawValue) must refuse warn")
+            XCTAssertEqual(policy.enforcement(for: hard), .hard)
+        }
+
+        // Serialized JSON attempting to set any Hard check to skip or warn MUST be rejected on decode.
+        for hard in CheckID.hardChecks {
+            for attempted in ["skip", "warn"] {
+                let raw = """
+                {"actions": {"\(hard.rawValue)": "\(attempted)"}}
+                """
+                XCTAssertThrowsError(try JSONDecoder().decode(AuditPolicyConfig.self, from: Data(raw.utf8)),
+                                     "Serialized override \(hard.rawValue)=\(attempted) must be rejected")
+            }
+        }
+    }
+
+    // MARK: - AC-02: 10-Country Restricted Hard Block & Offline CN IPv4
+
+    func testAC02_TenRestrictedCountriesBlockedInSettingsAndRuntimeAndOfflineCNIPv4() {
+        XCTAssertEqual(RestrictedRegions.countries.count, 10)
+        XCTAssertGreaterThan(OfflineCNIPv4.rangeCount, 4000)
+
+        for code in RestrictedRegions.orderedCodes {
+            var settings = MoriSettings()
+            settings.country = code
+            let err = settings.validationError
+            XCTAssertNotNil(err, "Restricted country \(code) must fail validationError")
+        }
+
+        // Runtime country match against any of the 10 countries must fail egress.restricted and trip L1.
+        let settings = MoriSettings() // JP
+        for code in RestrictedRegions.orderedCodes {
+            let snap = healthySnapshot(ip: "8.8.8.8", country: code)
+            let report = AuditEvaluator.evaluate(settings: settings, snapshot: snap)
+            XCTAssertEqual(report.check(.egressRestricted)?.status, .fail, "Expected fail for \(code)")
+            guard case .trip = report.l1Decision else {
+                return XCTFail("Expected L1 trip for restricted country \(code)")
+            }
+        }
+
+        // Offline CN IPv4 CIDR must hard-block and trip L1 EVEN WHEN trace country code claims JP!
+        for cnIP in ["223.5.5.5", "114.114.114.114", "202.96.128.86", "119.29.29.29"] {
+            XCTAssertTrue(OfflineCNIPv4.contains(cnIP), "\(cnIP) must match OfflineCNIPv4")
+            let snap = healthySnapshot(ip: cnIP, country: "JP")
+            let report = AuditEvaluator.evaluate(settings: settings, snapshot: snap)
+            XCTAssertEqual(report.check(.egressRestricted)?.status, .fail)
+            guard case .trip = report.l1Decision else {
+                return XCTFail("Offline CN IP \(cnIP) must trip L1 even when loc=JP")
+            }
+        }
+        XCTAssertFalse(OfflineCNIPv4.contains("1.1.1.1"))
+        XCTAssertFalse(OfflineCNIPv4.contains("8.8.8.8"))
+    }
+
+    // MARK: - AC-03: L1 Trip Boundary vs L2 Block Boundary Separation
+
+    func testAC03_ConfigurableBlockFailsL2WaitWithoutTrippingL1() {
+        var settings = MoriSettings()
+        settings.auditPolicy.setAction(.block, for: .ipTrustScore)
+        settings.auditPolicy.setAction(.block, for: .leakNICDNS)
+        settings.auditPolicy.setAction(.block, for: .leakIPv6)
+
+        // Fail trust score (<25)
+        var snap1 = healthySnapshot()
+        snap1.intelligence = .success(IPIntelligenceData(
+            providerName: "Net.Coffee", providerKind: .netCoffee, ip: "8.8.8.8",
+            countryCode: "JP", trustScore: 10, isResidential: true, isDatacenter: false,
+            isVPN: false, isProxy: false, isTor: false, isCrawler: false, isAbuser: false
+        ))
+        let report1 = AuditEvaluator.evaluate(settings: settings, snapshot: snap1)
+        XCTAssertEqual(report1.check(.ipTrustScore)?.status, .fail)
+        XCTAssertEqual(report1.l1Decision, .allow, "Configurable failure must NEVER trip L1")
+        guard case .wait = report1.l2Decision else {
+            return XCTFail("Configurable block failure must block L2 via .wait, got \(report1.l2Decision)")
+        }
+
+        // Unknown NIC DNS under block action -> L2 wait, L1 still allow
+        var snap2 = healthySnapshot()
+        snap2.nicDNS = HostNICDNSObservation(inspectionError: "networksetup error")
+        let report2 = AuditEvaluator.evaluate(settings: settings, snapshot: snap2)
+        XCTAssertEqual(report2.check(.leakNICDNS)?.status, .unknown)
+        XCTAssertEqual(report2.l1Decision, .allow)
+        guard case .wait = report2.l2Decision else {
+            return XCTFail("Configurable block unknown must block L2 via .wait")
+        }
+
+        // Fail IPv6 under block action -> L2 wait, L1 still allow
+        var snap3 = healthySnapshot()
+        snap3.ipv6 = HostIPv6Observation(activeServices: [HostIPv6Service(name: "Wi-Fi", ipv6Enabled: true, active: true)])
+        let report3 = AuditEvaluator.evaluate(settings: settings, snapshot: snap3)
+        XCTAssertEqual(report3.check(.leakIPv6)?.status, .fail)
+        XCTAssertEqual(report3.l1Decision, .allow)
+        guard case .wait = report3.l2Decision else {
+            return XCTFail("Configurable block IPv6 fail must block L2 via .wait")
+        }
+
+        // gate.cli_env under block action with detected override key -> L2 wait, L1 still allow
+        var settingsCLI = MoriSettings()
+        settingsCLI.auditPolicy.setAction(.block, for: .gateCLIEnv)
+        var snap4 = healthySnapshot()
+        snap4.cliEnv = HostCLIEnvObservation(cliInstallationPaths: ["/usr/local/bin/claude"], detectedAuthEnvKeys: ["ANTHROPIC_API_KEY"])
+        let report4 = AuditEvaluator.evaluate(settings: settingsCLI, snapshot: snap4)
+        XCTAssertEqual(report4.check(.gateCLIEnv)?.status, .fail)
+        XCTAssertEqual(report4.l1Decision, .allow)
+        guard case .wait = report4.l2Decision else {
+            return XCTFail("gate.cli_env block must block L2 via .wait")
+        }
+    }
+
+    // MARK: - AC-04: True Skip (Zero Probe Calls) & Honest Unknown/Warn
+
+    func testAC04_SkippedProbesInvokeZeroCallsAndMissingDataNeverPasses() async {
+        let intelCalls = CallCounter()
+        let nicCalls = CallCounter()
+        let dnsCalls = CallCounter()
+        let stunCalls = CallCounter()
+        let browserCalls = CallCounter()
+
+        let probes = GateAuditRunner.Probes(
+            consistency: { _ in
+                EgressConsistencyObservation(
+                    cloudflare: .success(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: self.now)),
+                    claude: .success(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: self.now))
+                )
+            },
+            ecosystem: { _ in EcosystemObservation(endpoints: [EcosystemEndpointProbe(host: "claude.ai", httpStatus: 200, milliseconds: 50, reachable: true)], serviceIndicator: "none") },
+            intelligence: { _, _, _, _ in intelCalls.increment(); return .failure("should not run") },
+            dnsLeak: { _ in dnsCalls.increment(); return .failure("should not run") },
+            stun: { _, _ in stunCalls.increment(); return STUNObservation(mode: .autoTunnel) },
+            ipv6: { HostIPv6Observation(activeServices: [HostIPv6Service(name: "Wi-Fi", ipv6Enabled: false, active: true)]) },
+            nicDNS: { nicCalls.increment(); return HostNICDNSObservation() },
+            hostTimezone: { HostTimezoneObservation(identifier: "Asia/Tokyo", offsetMinutes: 540) },
+            hostLocale: { HostLocaleObservation(appleLocale: "ja_JP", systemLanguages: ["ja-JP"]) },
+            hostDevice: { HostDeviceObservation(vmPresent: false) },
+            browserRender: { browserCalls.increment(); return .failure("should not run") },
+            cliEnv: { _, _, _ in HostCLIEnvObservation() }
+        )
+
+        var settings = MoriSettings()
+        settings.auditPolicy.setAction(.skip, for: .ipTrustScore)
+        settings.auditPolicy.setAction(.skip, for: .ipRiskFlags)
+        settings.auditPolicy.setAction(.skip, for: .ipNetworkType)
+        settings.auditPolicy.setAction(.skip, for: .leakNICDNS)
+        settings.auditPolicy.setAction(.skip, for: .leakDNS)
+        settings.auditPolicy.setAction(.skip, for: .leakWebRTCUDP)
+        settings.auditPolicy.setAction(.skip, for: .fpBrowserRender)
+
+        let runner = GateAuditRunner(probes: probes, now: { self.now })
+        var base = AuditObservationSnapshot()
+        base.configFingerprint = settings.configFingerprint()
+        base.local = .healthy(interface: "utun4")
+        base.transport = .tunnel(["utun4"])
+        base.exit = .known(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: now))
+        base.processes = .healthy(count: 0)
+
+        let report = await runner.runFullL2(settings: settings, baseSnapshot: base)
+        XCTAssertEqual(intelCalls.value, 0)
+        XCTAssertEqual(nicCalls.value, 0)
+        XCTAssertEqual(dnsCalls.value, 0)
+        XCTAssertEqual(stunCalls.value, 0)
+        XCTAssertEqual(browserCalls.value, 0)
+        XCTAssertEqual(report.check(.ipTrustScore)?.status, .skip)
+        XCTAssertEqual(report.check(.leakNICDNS)?.status, .skip)
+        XCTAssertEqual(report.check(.leakDNS)?.status, .skip)
+        XCTAssertEqual(report.check(.leakWebRTCUDP)?.status, .skip)
+        XCTAssertEqual(report.check(.fpBrowserRender)?.status, .skip)
+
+        // Missing fields in custom reputation & zero STUN candidates & empty DNS resolvers NEVER pass.
+        var partialSettings = MoriSettings()
+        partialSettings.auditPolicy.providerKind = .customHTTPS
+        partialSettings.auditPolicy.customReputationURL = "https://rep.example/check"
+        var snap = healthySnapshot()
+        snap.intelligence = .success(CustomHTTPSReputationProvider.normalizePayload(["fraud_score": 5], ip: "8.8.8.8"))
+        snap.stun = STUNObservation(mode: .autoTunnel, mappedIPs: [], respondedServers: [])
+        snap.dnsLeak = .success(DNSLeakObservation(resolvers: []))
+        let honest = AuditEvaluator.evaluate(settings: partialSettings, snapshot: snap)
+        XCTAssertEqual(honest.check(.ipRiskFlags)?.status, .unknown)
+        XCTAssertNotEqual(honest.check(.ipRiskFlags)?.status, .pass)
+        XCTAssertEqual(honest.check(.leakWebRTCUDP)?.status, .warn)
+        XCTAssertNotEqual(honest.check(.leakWebRTCUDP)?.status, .pass)
+        XCTAssertEqual(honest.check(.leakDNS)?.status, .warn)
+        XCTAssertNotEqual(honest.check(.leakDNS)?.status, .pass)
+    }
+
+    // MARK: - AC-05: Cold-Start Tiering & Bound Cache Invalidation
+
+    func testAC05_ColdStartRunsOnlyLocalAndBoundCacheInvalidatesOnChanges() async {
+        let intelCalls = CallCounter()
+        let dnsCalls = CallCounter()
+        let stunCalls = CallCounter()
+        let browserCalls = CallCounter()
+        let nicCalls = CallCounter()
+
+        let probes = GateAuditRunner.Probes(
+            consistency: { _ in
+                EgressConsistencyObservation(
+                    cloudflare: .success(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: self.now)),
+                    claude: .success(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: self.now))
+                )
+            },
+            ecosystem: { _ in EcosystemObservation(endpoints: [EcosystemEndpointProbe(host: "claude.ai", httpStatus: 200, milliseconds: 50, reachable: true)], serviceIndicator: "none") },
+            intelligence: { ip, _, _, _ in
+                intelCalls.increment()
+                return .success(IPIntelligenceData(providerName: "Net.Coffee", providerKind: .netCoffee, ip: ip,
+                                                   countryCode: "JP", trustScore: 95, isResidential: true, isDatacenter: false,
+                                                   isVPN: false, isProxy: false, isTor: false, isCrawler: false, isAbuser: false))
+            },
+            dnsLeak: { _ in
+                dnsCalls.increment()
+                return .success(DNSLeakObservation(resolvers: [DNSLeakResolver(ip: "1.1.1.1", countryCode: "US")]))
+            },
+            stun: { _, _ in
+                stunCalls.increment()
+                return STUNObservation(mode: .autoTunnel, mappedIPs: ["8.8.8.8"], respondedServers: ["stun.cloudflare.com:3478"])
+            },
+            ipv6: { HostIPv6Observation(activeServices: [HostIPv6Service(name: "Wi-Fi", ipv6Enabled: false, active: true)]) },
+            nicDNS: {
+                nicCalls.increment()
+                return HostNICDNSObservation(services: [
+                    RawPhysicalNICDNS(serviceName: "Wi-Fi", hardwarePort: "Wi-Fi", device: "en0", priority: 1, state: .active, staticDNS: ["1.1.1.1"])
+                ])
+            },
+            hostTimezone: { HostTimezoneObservation(identifier: "Asia/Tokyo", offsetMinutes: 540) },
+            hostLocale: { HostLocaleObservation(appleLocale: "ja_JP", systemLanguages: ["ja-JP"]) },
+            hostDevice: { HostDeviceObservation(vmPresent: false) },
+            browserRender: {
+                browserCalls.increment()
+                return .success(BrowserRenderSnapshot(timeZone: "Asia/Tokyo", offsetMinutes: 540, languages: ["ja-JP"],
+                                                      platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh)",
+                                                      webglState: "passed", webglRenderer: "Apple GPU", canvasState: "passed"))
+            },
+            cliEnv: { _, _, _ in HostCLIEnvObservation() }
+        )
+
+        var settings = MoriSettings()
+        let runner = GateAuditRunner(probes: probes, now: { self.now })
+        var base = AuditObservationSnapshot()
+        base.configFingerprint = settings.configFingerprint()
+        base.local = .healthy(interface: "utun4")
+        base.transport = .tunnel(["utun4"])
+        base.exit = .known(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: now))
+        base.processes = .healthy(count: 0)
+
+        // 1. Cold start: local runs, heavy probes MUST stay at 0
+        let cold = await runner.runColdStartLocal(settings: settings, baseSnapshot: base)
+        XCTAssertFalse(cold.isCompleteL2)
+        XCTAssertEqual(nicCalls.value, 1)
+        XCTAssertEqual(intelCalls.value, 0)
+        XCTAssertEqual(dnsCalls.value, 0)
+        XCTAssertEqual(stunCalls.value, 0)
+        XCTAssertEqual(browserCalls.value, 0)
+
+        // 2. First full L2 executes heavy probes once
+        _ = await runner.runFullL2(settings: settings, baseSnapshot: base)
+        XCTAssertEqual(intelCalls.value, 1)
+        XCTAssertEqual(dnsCalls.value, 1)
+        XCTAssertEqual(stunCalls.value, 1)
+        XCTAssertEqual(browserCalls.value, 1)
+
+        // 3. Repeat with identical (fingerprint, transport, exitIP) hits cache (count stays 1)
+        let cached = await runner.runFullL2(settings: settings, baseSnapshot: base)
+        XCTAssertEqual(intelCalls.value, 1)
+        XCTAssertEqual(dnsCalls.value, 1)
+        XCTAssertEqual(stunCalls.value, 1)
+        XCTAssertEqual(browserCalls.value, 1)
+        XCTAssertTrue(cached.check(.ipTrustScore)?.fromCache == true)
+
+        // 4. Policy change updates configFingerprint -> invalidates cache
+        settings.auditPolicy.strictNICDNS = true
+        base.configFingerprint = settings.configFingerprint()
+        _ = await runner.runFullL2(settings: settings, baseSnapshot: base)
+        XCTAssertEqual(intelCalls.value, 2)
+
+        // 5. Exit IP change -> invalidates cache
+        base.exit = .known(ExitObservation(ip: "1.1.1.1", country: "JP", timestamp: now))
+        _ = await runner.runFullL2(settings: settings, baseSnapshot: base)
+        XCTAssertEqual(intelCalls.value, 3)
+
+        // 6. Transport change -> invalidates cache
+        base.transport = .tunnel(["utun9"])
+        _ = await runner.runFullL2(settings: settings, baseSnapshot: base)
+        XCTAssertEqual(intelCalls.value, 4)
+
+        // 7. Explicit wake invalidation -> invalidates cache
+        await runner.invalidateCache()
+        _ = await runner.runFullL2(settings: settings, baseSnapshot: base)
+        XCTAssertEqual(intelCalls.value, 5)
+    }
+
+    // MARK: - AC-06: Multi-Target Egress Consistency
+
+    func testAC06_MultiTargetConsistencyRules() {
+        var settings = MoriSettings() // JP
+
+        // 1.1.1.1=JP but claude.ai=CN -> fail & block L2
+        var snapCN = healthySnapshot()
+        snapCN.consistency = EgressConsistencyObservation(
+            cloudflare: .success(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: now)),
+            claude: .success(ExitObservation(ip: "223.5.5.5", country: "CN", timestamp: now)),
+            domesticIP: "114.114.114.114"
+        )
+        let reportCN = AuditEvaluator.evaluate(settings: settings, snapshot: snapCN)
+        XCTAssertEqual(reportCN.check(.egressConsistency)?.status, .fail)
+        XCTAssertEqual(reportCN.check(.egressConsistency)?.metadata["domesticIP"], "114.114.114.114")
+        XCTAssertFalse(reportCN.l2Decision.mayLaunch)
+
+        // 1.1.1.1=JP but claude.ai=US -> fail & block L2
+        var snapUS = healthySnapshot()
+        snapUS.consistency = EgressConsistencyObservation(
+            cloudflare: .success(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: now)),
+            claude: .success(ExitObservation(ip: "9.9.9.9", country: "US", timestamp: now))
+        )
+        let reportUS = AuditEvaluator.evaluate(settings: settings, snapshot: snapUS)
+        XCTAssertEqual(reportUS.check(.egressConsistency)?.status, .fail)
+        XCTAssertFalse(reportUS.l2Decision.mayLaunch)
+
+        // Both JP, different IPs -> default warn (allows L2), strict requireExactMultiTargetIP -> fail (blocks L2)
+        var snapDiffIP = healthySnapshot()
+        snapDiffIP.consistency = EgressConsistencyObservation(
+            cloudflare: .success(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: now)),
+            claude: .success(ExitObservation(ip: "1.1.1.1", country: "JP", timestamp: now))
+        )
+        let warnReport = AuditEvaluator.evaluate(settings: settings, snapshot: snapDiffIP)
+        XCTAssertEqual(warnReport.check(.egressConsistency)?.status, .warn)
+        XCTAssertTrue(warnReport.l2Decision.mayLaunch)
+
+        settings.auditPolicy.requireExactMultiTargetIP = true
+        let strictReport = AuditEvaluator.evaluate(settings: settings, snapshot: snapDiffIP)
+        XCTAssertEqual(strictReport.check(.egressConsistency)?.status, .fail)
+        XCTAssertFalse(strictReport.l2Decision.mayLaunch)
+    }
+
+    // MARK: - Review Fix Regressions (H3, M5.2, M5.3, M6)
+
+    func testRunnerInvalidationDuringInFlightRunPreventsStaleCacheAndFailedProbesNotCached() async {
+        let ecoCalls = CallCounter()
+        let stunCalls = CallCounter()
+        let intelCalls = CallCounter()
+
+        actor ProbeGate {
+            private var startedContinuation: CheckedContinuation<Void, Never>?
+            private var releaseContinuation: CheckedContinuation<Void, Never>?
+            private var isStarted = false
+            private var isReleased = false
+
+            func signalStartedAndWaitRelease() async {
+                isStarted = true
+                startedContinuation?.resume()
+                startedContinuation = nil
+                if !isReleased {
+                    await withCheckedContinuation { releaseContinuation = $0 }
+                }
+            }
+
+            func waitUntilStarted() async {
+                if !isStarted {
+                    await withCheckedContinuation { startedContinuation = $0 }
+                }
+            }
+
+            func release() {
+                isReleased = true
+                releaseContinuation?.resume()
+                releaseContinuation = nil
+            }
+        }
+
+        let gate = ProbeGate()
+        let probes = GateAuditRunner.Probes(
+            consistency: { _ in
+                EgressConsistencyObservation(
+                    cloudflare: .success(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: self.now)),
+                    claude: .success(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: self.now))
+                )
+            },
+            ecosystem: { _ in
+                ecoCalls.increment()
+                // Unreachable ecosystem must NOT be cached across runs!
+                return EcosystemObservation(endpoints: [
+                    EcosystemEndpointProbe(host: "claude.ai", httpStatus: nil, milliseconds: 0, reachable: false, error: "timeout")
+                ])
+            },
+            intelligence: { ip, _, _, _ in
+                intelCalls.increment()
+                if intelCalls.value == 1 {
+                    await gate.signalStartedAndWaitRelease()
+                }
+                return .success(IPIntelligenceData(
+                    providerName: "Net.Coffee", providerKind: .netCoffee, ip: ip,
+                    countryCode: "JP", trustScore: 95, isResidential: true, isDatacenter: false,
+                    isVPN: false, isProxy: false, isTor: false, isCrawler: false, isAbuser: false
+                ))
+            },
+            dnsLeak: { _ in .success(DNSLeakObservation(resolvers: [DNSLeakResolver(ip: "1.1.1.1", countryCode: "US")])) },
+            stun: { _, _ in
+                stunCalls.increment()
+                // Error-bearing STUN observation must NOT be cached!
+                return STUNObservation(mode: .autoTunnel, error: "transient socket error")
+            },
+            ipv6: { HostIPv6Observation(activeServices: [HostIPv6Service(name: "Wi-Fi", ipv6Enabled: false, active: true)]) },
+            nicDNS: {
+                HostNICDNSObservation(services: [
+                    RawPhysicalNICDNS(serviceName: "Wi-Fi", hardwarePort: "Wi-Fi", device: "en0", priority: 1, state: .active, staticDNS: ["1.1.1.1"])
+                ])
+            },
+            hostTimezone: { HostTimezoneObservation(identifier: "Asia/Tokyo", offsetMinutes: 540) },
+            hostLocale: { HostLocaleObservation(appleLocale: "ja_JP", systemLanguages: ["ja-JP"]) },
+            hostDevice: { HostDeviceObservation(vmPresent: false) },
+            browserRender: {
+                .success(BrowserRenderSnapshot(timeZone: "Asia/Tokyo", offsetMinutes: 540, languages: ["ja-JP"],
+                                              platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh)",
+                                              webglState: "passed", webglRenderer: "Apple GPU", canvasState: "passed"))
+            },
+            cliEnv: { _, _, _ in HostCLIEnvObservation() }
+        )
+
+        let settings = MoriSettings()
+        let runner = GateAuditRunner(probes: probes, now: { self.now })
+        var base = AuditObservationSnapshot()
+        base.configFingerprint = settings.configFingerprint()
+        base.local = .healthy(interface: "utun4")
+        base.transport = .tunnel(["utun4"])
+        base.exit = .known(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: now))
+        base.processes = .healthy(count: 0)
+
+        // Start in-flight L2 audit, invalidate mid-flight, then allow in-flight probe to finish.
+        let inFlight = Task { await runner.runFullL2(settings: settings, baseSnapshot: base) }
+        await gate.waitUntilStarted()
+        await runner.invalidateCache()
+        await gate.release()
+        _ = await inFlight.value
+
+        XCTAssertEqual(intelCalls.value, 1)
+        XCTAssertEqual(ecoCalls.value, 1)
+        XCTAssertEqual(stunCalls.value, 1)
+
+        // Next run must re-fetch intelligence (stale in-flight result was not persisted after invalidateCache).
+        _ = await runner.runFullL2(settings: settings, baseSnapshot: base)
+        XCTAssertEqual(intelCalls.value, 2)
+        XCTAssertEqual(ecoCalls.value, 2)
+        XCTAssertEqual(stunCalls.value, 2)
+
+        // Third run reuses cached intelligence, but still retries failed ecosystem & error-bearing STUN!
+        _ = await runner.runFullL2(settings: settings, baseSnapshot: base)
+        XCTAssertEqual(intelCalls.value, 2)
+        XCTAssertEqual(ecoCalls.value, 3)
+        XCTAssertEqual(stunCalls.value, 3)
+    }
+
+    func testNICDNSAllDisabledReturnsUnknownStrictEmptyReturnsFailAndLocaleReportsExactZHSource() {
+        var settings = MoriSettings()
+
+        // All disabled NICs -> .unknown (never .pass with 0 active NICs)
+        var snapDisabled = healthySnapshot()
+        snapDisabled.nicDNS = HostNICDNSObservation(services: [
+            RawPhysicalNICDNS(serviceName: "Wi-Fi", hardwarePort: "Wi-Fi", device: "en0", priority: 1, state: .disabled, staticDNS: [])
+        ])
+        XCTAssertEqual(AuditEvaluator.evaluate(settings: settings, snapshot: snapDisabled).check(.leakNICDNS)?.status, .unknown)
+
+        // Active NIC with empty static + scoped DNS -> .warn default, .fail in strict mode
+        var snapEmptyDNS = healthySnapshot()
+        snapEmptyDNS.nicDNS = HostNICDNSObservation(services: [
+            RawPhysicalNICDNS(serviceName: "Wi-Fi", hardwarePort: "Wi-Fi", device: "en0", priority: 1, state: .active, staticDNS: [], scopedLiveDNS: [])
+        ])
+        XCTAssertEqual(AuditEvaluator.evaluate(settings: settings, snapshot: snapEmptyDNS).check(.leakNICDNS)?.status, .warn)
+        settings.auditPolicy.strictNICDNS = true
+        XCTAssertEqual(AuditEvaluator.evaluate(settings: settings, snapshot: snapEmptyDNS).check(.leakNICDNS)?.status, .fail)
+
+        // Desktop en-US + system zh-Hans-CN must report system zh-Hans-CN, NOT falsely name en-US!
+        var snapLocale = healthySnapshot()
+        snapLocale.hostLocale = HostLocaleObservation(appleLocale: "en_US", systemLanguages: ["zh-Hans-CN"], desktopLanguages: ["en-US"])
+        let localeResult = AuditEvaluator.evaluate(settings: MoriSettings(), snapshot: snapLocale).check(.fpLocaleLang)!
+        XCTAssertEqual(localeResult.status, .warn)
+        XCTAssertTrue(localeResult.summary.contains("zh-Hans-CN"))
+        XCTAssertFalse(localeResult.summary.contains("en-US"))
+    }
+
+    func testAuditSecretStoreRejectsNonHTTPSURLs() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = AuditSecretStore(directory: dir)
+        XCTAssertThrowsError(try store.saveKey("sk-secret", for: "http://insecure.example/check"))
+        XCTAssertThrowsError(try store.saveKey("sk-secret", for: "https://user:pass@example.com/check"))
+        XCTAssertNoThrow(try store.saveKey("sk-secret", for: "https://secure.example/check"))
+    }
+}

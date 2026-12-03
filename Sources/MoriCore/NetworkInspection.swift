@@ -75,7 +75,16 @@ public struct NetworkInspection: Equatable {
 }
 
 public enum SystemProxyParser {
-    private static let protectedHosts = ["www.cloudflare.com", "claude.ai", "api.anthropic.com", "platform.claude.com"]
+    public static let protectedHosts = [
+        "www.cloudflare.com",
+        "challenges.cloudflare.com",
+        "claude.ai",
+        "claude.com",
+        "api.anthropic.com",
+        "anthropic.com",
+        "claudeusercontent.com",
+        "platform.claude.com",
+    ]
 
     private static func enabled(_ value: Any?) -> Bool { (value as? NSNumber)?.intValue == 1 }
 
@@ -122,7 +131,8 @@ public enum SystemProxyParser {
                 let expression = "^\(escaped)$"
                 if protectedHosts.contains(where: { $0.range(of: expression, options: .regularExpression) != nil
                     || (pattern.hasPrefix(".") && ($0.hasSuffix(pattern) || $0 == String(pattern.dropFirst())))
-                    || pattern.hasSuffix(".claude.ai") || pattern.hasSuffix(".anthropic.com") || pattern.hasSuffix(".claude.com") }) {
+                    || pattern.hasSuffix(".claude.ai") || pattern.hasSuffix(".anthropic.com")
+                    || pattern.hasSuffix(".claude.com") || pattern.hasSuffix(".claudeusercontent.com") }) {
                     return .unsupported("系统代理例外规则可能绕过 Claude 或出口探针，请调整例外规则。")
                 }
             }

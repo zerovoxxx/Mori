@@ -6,7 +6,7 @@
 
 ## 项目画像
 
-一个面向 macOS、不绑定代理客户端的 Claude 代理守护桌面应用，包含启动前门禁、持续检测、进程急停、异常锁定和手动恢复。
+一个面向 macOS、不绑定代理客户端的 Claude 代理守护桌面应用，包含统一 2×2 环境门禁（L1 实时守卫 + L2 22 项启动与恢复审计）、持续检测、进程急停、异常锁定和手动恢复。
 
 ## 命令速查
 
@@ -17,7 +17,7 @@
 | 静态检查 / 类型检查 | `swift build --disable-sandbox`（仓库未配置独立 lint） | 每次改动后 |
 | 聚焦测试 | `swift test --disable-sandbox --filter <TestCase>`（按 `MoriCoreTests` / `MoriAppTests` 筛选） | 改动后先跑；缺陷修复先复现再修 |
 | 完整测试 | `swift test --disable-sandbox`；按影响面补跑 `bash scripts/verify-discovery.sh`、`bash scripts/verify-protection.sh`、`bash scripts/verify-resources.sh 1000` | 跨模块契约、共享代码、高风险变更，或发布前 |
-| 构建 / 最终验证 | `bash scripts/build-app.sh`（含 `python3 scripts/verify-release.py dist/Mori.app`）；只读核对 `bash scripts/check-nolock.sh --local-only` | 交付 / 打包前 |
+| 构建 / 最终验证 | `bash scripts/build-app.sh`（含 `python3 scripts/verify-release.py dist/Mori.app`）；只读审计 `swift run mori-diagnostics --audit --json` | 交付 / 打包前 |
 | 文档 / skill | `git diff --check`；`python3 .claude/skills/ak-harness-init/scripts/spec_workflow.py list --root . --all` | 仅改文档 / skill 时 |
 
 ## 架构地图

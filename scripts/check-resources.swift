@@ -76,9 +76,10 @@ enum ResourceStress {
             let stall = NetworkTransport.systemHTTPS(ProxyEndpoint(host: "127.0.0.1", port: ports["stall"]!)!)
             _ = try record("start", 0)
             // Each stage has one warm-up batch and three measured batches.
-            for stage in ["commands", "tcp-probes", "http-success", "exit-retries", "nolock-retries", "cancel-retries", "local-polls", "model-lifecycle"] {
+            for stage in ["commands", "tcp-probes", "http-success", "exit-retries", "gate-probes", "cancel-retries", "local-polls", "model-lifecycle"] {
                 let batchSize: Int
                 switch stage {
+                case "gate-probes": batchSize = min(200, iterations / 5)
                 case "cancel-retries": batchSize = min(100, iterations / 10)
                 case "local-polls": batchSize = min(100, iterations / 10)
                 case "model-lifecycle": batchSize = 25
@@ -100,9 +101,15 @@ enum ResourceStress {
                             if response.status != 200 { throw StressFailure.message("Loopback HTTP response unavailable") }
                         case "exit-retries":
                             if case .known = await ExitInspector.inspect(transport: reject) { throw StressFailure.message("Rejected proxy unexpectedly passed") }
-                        case "nolock-retries":
-                            let checks = await NoLockNetworkInspector.inspect(transport: reject)
-                            if checks.contains(where: { $0.level == .pass }) { throw StressFailure.message("Rejected proxy unexpectedly passed NoLock") }
+                        case "gate-probes":
+                            let consistency = await EgressConsistencyInspector(transport: reject).inspectConsistency(includeDomesticReference: false)
+                            if consistency.claude.value != nil || consistency.cloudflare.value != nil {
+                                throw StressFailure.message("Rejected proxy unexpectedly passed EgressConsistency")
+                            }
+                            let stun = await STUNProbe.inspect(transport: reject, force: false)
+                            if stun.mode != .skippedSystemHTTPS {
+                                throw StressFailure.message("STUN unexpectedly sent blind UDP under systemHTTPS")
+                            }
                         case "cancel-retries":
                             let request = Task { await ExitInspector.inspect(transport: stall) }
                             try await Task.sleep(nanoseconds: 5_000_000)
@@ -137,9 +144,9 @@ enum ResourceStress {
             }
             // Also exercise the real request timeout, separately from cooperative cancellation.
             let started = Date()
-            let timedOut = await NoLockNetworkInspector.inspect(transport: stall)
-            if timedOut.contains(where: { $0.level == .pass }) || Date().timeIntervalSince(started) > 10 {
-                failures.append("HTTP timeout failed to release the request within 10 seconds")
+            let timedOut = await EgressConsistencyInspector(transport: stall).inspectConsistency(includeDomesticReference: false)
+            if timedOut.claude.value != nil || timedOut.cloudflare.value != nil || Date().timeIntervalSince(started) > 12 {
+                failures.append("HTTP timeout failed to release the request within 12 seconds")
             }
             try await Task.sleep(nanoseconds: 5_000_000_000)
             _ = try record("settled", 0)

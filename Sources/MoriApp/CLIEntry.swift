@@ -16,6 +16,19 @@ enum CLIEntry {
             try SessionGate.withPermit(store: store) { permit, confirm in
                 guard pinned == nil || pinned == permit.target else { throw POSIXError(.ESTALE) }
                 let original = ProcessInfo.processInfo.environment
+                // Synchronously validate gate.cli_env against current terminal env keys ONLY (never values).
+                if permit.cliEnvAction != .skip {
+                    let detectedKeys = HostEnvironmentInspector.detectAuthOverrideKeys(in: original)
+                    if !detectedKeys.isEmpty {
+                        let keyList = detectedKeys.joined(separator: ", ")
+                        if permit.cliEnvAction == .block {
+                            FileHandle.standardError.write(Data("启动被阻止：检测到认证/端点覆盖环境变量（\(keyList)），请先取消设置或在门禁设置中调整策略。\n".utf8))
+                            throw POSIXError(.EACCES)
+                        } else {
+                            FileHandle.standardError.write(Data("提示：当前终端检测到认证/端点覆盖环境变量（\(keyList)）。\n".utf8))
+                        }
+                    }
+                }
                 let environment = permit.transport.cliEnvironment(from: original)
                 let path = permit.target.executable.path
                 let argv = ([path] + permit.target.arguments + arguments).map { strdup($0) } + [nil]
