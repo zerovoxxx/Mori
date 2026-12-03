@@ -35,31 +35,21 @@
 
 ## 三、色彩推导（两方向各自长出，绝不混用）
 
-### 方向 A · 静守纸面（采样自 Mori 原薄荷松绿血统 + 实验室冷瓷）
-- Canvas / Window：`#F3F6F5`（oklch L=0.96 C=0.008 H=168）
-- Surface / Floating Card：`#FFFFFF`
-- Ink Primary：`#12201C`（对比度 > 15:1）
-- Ink Secondary：`#4B5E58`（对比度 > 6.4:1）
-- Hairline Border：`#DCE4E1`
-- Brand Pine Accent：`#0D7662`（安全通电/主操作，oklch 低饱和松青）
-- Semantic Pass：`#157A5B` / 浅底 `#E8F5F0`
-- Semantic Warn：`#A96200` / 浅底 `#FEF4E3`
-- Semantic Fail / Hard Trip：`#C42B31` / 浅底 `#FDECEC`
-- Semantic Unknown：`#6C4EB8` / 浅底 `#F2EEFC`
-- Semantic Skip：`#64736E` / 浅底 `#EEF1F0`
-
-### 方向 B · 暗夜哨站（采样自深夜松林玄武炭 + 光学仪表翠绿，避开 `#0D1117` 蓝黑）
-- Canvas / Obsidian Base：`#0E1211`
-- Panel / Main Surface：`#141A18`
-- Inspector / Elevated：`#1A221F`
-- Hairline Border：`#27332F`
-- Ink Primary：`#ECF2EF`（对比度 > 14:1）
-- Ink Secondary：`#92A69F`（对比度 > 6.2:1）
-- Signal Emerald：`#2DD19A`（主通电/安全放行）
-- Signal Amber：`#F2A93B`（告警/未知）
-- Signal Crimson：`#F25757`（L1 硬急停/受限阻断）
-- Signal Violet：`#A68DF7`（Unknown 探测待定）
-- Signal Muted：`#6D7D77`（已跳过）
+### 采纳方向 · 静守纸面（Porcelain & Pine · 跟随 macOS 系统深浅色）
+- **浅色模式（冷瓷白 + 松青）**：
+  - Canvas / Window：`#F3F6F5` / `#FFFFFF`
+  - Sidebar / Sheet：`#F1F5F3` / `#F4F7F6`
+  - Ink Primary：`#12201C`（对比度 > 15:1），Ink Secondary：`#43554F`（对比度 > 6.4:1）
+  - Hairline Border：`#DCE4E1`
+  - Brand Pine Accent：`#0D7662`
+  - Semantic Pass：`#117556` / `#E7F6F0` · Warn：`#9F5B00` / `#FEF4E4` · Fail：`#BF262D` / `#FDECED` · Unknown：`#5F43A8` / `#F2EEFC` · Skip：`#5D6D67` / `#EDF1EF`
+- **深色模式（同源深松炭 + 克制翡翠，严格沿用双栏浮卡骨架，避开 `#0D1117` 蓝黑与霓虹发光）**：
+  - Window / Sidebar / Sheet：`#141917` / `#19201E` / `#1B2320`
+  - Surface / Floating Elevated Card：`#1D2623` / `#232E2A`（叠加顶边微亮与深层投影区分浮起层次）
+  - Hairline Border：`#2A3732` / Soft `#212C28`
+  - Ink Primary：`#EAF1EE`（对比度 > 13:1），Ink Secondary：`#A3B5AE`（对比度 > 6.5:1）
+  - Brand Pine Accent：文字/图标 `#2EC7A3`、主按钮填充 `#12856D`（白字对比度 > 4.6:1）
+  - Semantic Pass：`#38CA98` · Warn：`#F2AE42` · Fail：`#F46C71` · Unknown：`#B299F8` · Skip：`#94A6A0`
 
 ## 四、字体与排印约束
 - 方向 A：`"Plus Jakarta Sans", "PingFang SC", "Noto Sans SC", -apple-system, sans-serif` + 等宽 `"JetBrains Mono", "SF Mono", ui-monospace, monospace`

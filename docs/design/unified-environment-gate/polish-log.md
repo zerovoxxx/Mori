@@ -4,6 +4,32 @@
 
 ---
 
+## macOS 状态栏与弹出菜单（`menubar-design.html` & `dir-1.html`） · 第 1–2 轮打磨（2026-12-03）
+
+- 截图目录：`polish/menubar/round-1/` → `polish/menubar/round-2/`（`01-sandbox-light.png`、`02-sandbox-dark.png`、`03-statusbar-spec.png`、`04-popover-gallery.png`、`05-dir1-integrated.png`、`06-swiftui-contract.png`）
+- **Round 1 逐屏审图发现的最伤三处**：
+  1. **顶角指针错位 + 开放态语义色冲突（`01-sandbox-light.png`、`02-sandbox-dark.png`）**：弹出窗顶部三角指针固定在 `right: 56px`，偏离真实 Mori 拱门图标；且 `L2 门禁阻断` 态下菜单栏触发器激活态误用松青绿文字，与红色状态点语义冲突。
+  2. **集成弹出窗超屏裁切 + 单条异常重复行被半截截断（`05-dir1-integrated.png`、`01-sandbox-light.png`）**：`dir-1.html` 中 8 项告警同时展开原地速览时弹出窗拉高至 860px 以上、底栏「退出并停止保护」被视口底边裁切；仅有 1 项异常且已在原地速览卡展开时，下方仍重复渲染该行并被半截截断；Trust Score 为 0 分时圆环 `stroke-linecap="round"` 残留孤立红点。
+  3. **契约表 DOM 列错位（`06-swiftui-contract.png`）**：Section 4「状态栏图标」行多出一个并列 `<span>` 导致 2 列网格折行错位。
+- **Round 2 修复与复核确认（6 张 2x Retina 截图已逐张实看）**：
+  1. 改为根据状态栏触发按钮 `getBoundingClientRect()` 动态计算 `--caret-right`，无论「紧凑纯图标」还是「图标+状态字」模式，顶角指针均精确指在 Mori 拱门正下方；状态栏开放态改用 macOS 原生中性半透明高亮，并同步 `dir-1.html` 告警态文字为 `US · 8 提醒`。
+  2. 弹出窗高度封顶 `min(590px, calc(100vh - 58px))`、检视区独立滚动 `max-height: 278px`，8 项告警展开态底栏 100% 完整可见；单条异常已在原地速览卡展开时不再重复渲染底部单行；Trust Score 为 0 时省略前景弧线消除孤点。
+  3. 修复 Section 4 契约表列结构并补齐状态栏 5 态表头紧凑/伴随说明；Round 2 六张截图零错位、零裁切、浅色与深色模式均通过肉眼复核。
+
+---
+
+## dir-1.html（采纳方案 · 静守纸面） · 第 2 轮定稿迭代（2026-12-03）
+
+- **已删除**：`polish/dir-2/` 与 `design-demos/dir-2.html`（正式采纳 `dir-1` 方向）。
+- **本轮落地 5 项设计修订**：
+  1. **视觉与细节修复**：22 格全景矩阵图例与计数补齐第 5 态 `未知 (unknown)`；多网卡 DNS 表格固定列宽并禁止「连接状态」表头/单元格折行；浮起展开态下检测项摘要不再省略截断；「保护概览」活跃网卡数量动态读取；清除未使用的 `ICON_B_URI`。
+  2. **macOS 深色模式（跟随系统外观）**：补充同源深松炭暗色 token（默认 `matchMedia('(prefers-color-scheme: dark)')` 自动跟随，并在底部演示栏增加 `跟随系统 / 浅色 / 深色` 实时切换预览；全页面消除硬编码纯白背景与描边）。
+  3. **「出口与规则」完整功能直接展开**：在「IP 信誉数据源」补齐自定义源的 API Key 更新/清除与缓存天数、并直接展开「4 源 ASN + PeeringDB 回退」开关；独立展开「保护对象与安装位置（可选）」的 Claude Desktop / Claude Code 自定义路径输入。
+  4. **固定 6 大域原序**：移除「异常项置顶」排序切换开关，「环境门禁检测」始终按 6 大域与 22 项规范原序展示，配合顶部 22 格矩阵点击直达与「需关注」筛选定位异常。
+  5. **精简为 2 种策略模式**：「出口与规则」仅保留「均衡守护（默认）」与「严格门禁」两张预设卡，逐项微调时在标题旁以轻胶囊标注「已逐项微调」。
+
+---
+
 ## dir-1.html（方向 A · 静守纸面） · 第 1 轮（2026-12-02）
 
 - 截图目录：`polish/dir-1/round-1/`（`01-gate.png`、`02-overview.png`、`03-l2block.png`、`04-settings.png`、`05-icons.png`）

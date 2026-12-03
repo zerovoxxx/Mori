@@ -1,0 +1,2102 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mori · macOS 状态栏与状态栏菜单设计（静守纸面）</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Noto+Sans+SC:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+<!--
+  Mori 统一环境门禁（261202-00g）· macOS 状态栏与状态栏弹出菜单设计稿
+  延承已采纳方向「静守纸面（Porcelain & Pine · 自适应深浅色）」：
+  form 五问：
+  1. 叙事角色：关闭主窗口后 95% 日常驻留的 macOS 顶部菜单栏哨兵与 364px 快速门禁/启动弹出窗
+  2. 观众距离：60cm 笔记本屏幕；状态栏 16pt 极简拱门单色模板 + 语义微点，弹出窗正文 ≥13px、辅助 ≥12px、对比度 ≥4.5:1
+  3. 视觉温度：冷静、低噪、高秩序；平时与系统菜单栏融为一体，异常或锁定时精准透出信号色
+  4. 容量估算：364px 宽 × 自适应高（≤560px）五层结构：态势头 → 快速启动双键 → 出口与信誉 → 22 格迷你门禁检视 → 底部操作脚
+  5. 视觉母题：「森之拱门单色模板图标 × 22 格便携门禁矩阵 × 原地迷你检视抽屉」
+-->
+<style>
+  :root {
+    color-scheme: light dark;
+    --page-bg: #eef3f1;
+    --topbar-bg: rgba(246, 249, 248, 0.88);
+    --surface: #ffffff;
+    --surface-sub: #f6f9f8;
+    --sheet-bg: #f3f7f5;
+    --elevated-bg: #ffffff;
+    --header-bg: #f8faf9;
+    --btn-bg: #ffffff;
+    --btn-hover-border: #c1ceca;
+    --nav-active-bg: #ffffff;
+    --seg-warn-bg: #ffffff;
+    --seg-skip-bg: #d8e0dd;
+    --scrollbar-thumb: #c5d1cd;
+
+    --border: #dae3df;
+    --border-soft: #e8efec;
+    --ink: #12201c;
+    --ink-2: #43554f;
+    --ink-3: #63756f;
+
+    --brand: #0d7662;
+    --brand-solid: #0d7662;
+    --brand-hover: #0a604f;
+    --brand-soft: #e6f4f0;
+    --brand-ring: rgba(13, 118, 98, 0.22);
+
+    --pass: #117556;
+    --pass-bg: #e7f6f0;
+    --pass-border: #bfe5d6;
+
+    --warn: #9f5b00;
+    --warn-bg: #fef4e4;
+    --warn-border: #f3d5a5;
+
+    --fail: #bf262d;
+    --fail-solid: #bf262d;
+    --fail-hover: #a61e24;
+    --fail-bg: #fdeced;
+    --fail-border: #f4bec1;
+
+    --unknown: #5f43a8;
+    --unknown-bg: #f2eefc;
+    --unknown-border: #d5c9f3;
+
+    --skip: #5d6d67;
+    --skip-bg: #edf1ef;
+    --skip-border: #d5dedb;
+
+    --pm-pass: #1a936f;
+    --pm-warn: #e59a24;
+    --pm-fail: #d6363c;
+    --pm-unknown: #7b5dc7;
+    --pm-skip: #c5d0cc;
+    --pm-hard-dot: rgba(255, 255, 255, 0.85);
+
+    --hero-pass-bg: linear-gradient(180deg, #f2faf6 0%, #f8fbfa 100%);
+    --hero-warn-bg: linear-gradient(180deg, #fffaf1 0%, #fdfbf7 100%);
+    --hero-fail-bg: linear-gradient(180deg, #fff4f4 0%, #fdf9f9 100%);
+    --tier-l1-bg: #e8f1ef;
+    --tier-l1-ink: #19594b;
+    --tier-l1-border: #c7ddd7;
+
+    --popover-bg: rgba(255, 255, 255, 0.96);
+    --popover-shadow: 0 22px 54px rgba(18, 32, 28, 0.18), 0 3px 10px rgba(18, 32, 28, 0.08);
+
+    --wallpaper: radial-gradient(ellipse 88% 72% at 18% 24%, #d7ece5 0%, rgba(215, 236, 229, 0) 60%),
+                 radial-gradient(ellipse 75% 75% at 86% 78%, #cadfd9 0%, rgba(202, 223, 217, 0) 62%),
+                 linear-gradient(140deg, #e7f0ec 0%, #d4e3de 52%, #c3d6d0 100%);
+    --mac-bar-bg: rgba(248, 251, 250, 0.82);
+    --mac-bar-border: rgba(18, 32, 28, 0.09);
+    --mac-bar-ink: #12201c;
+    --mac-bar-ink2: #485b55;
+    --stage-panel-bg: rgba(255, 255, 255, 0.86);
+    --toast-bg: #12201c;
+    --toast-ink: #ffffff;
+
+    --font-ui: "Plus Jakarta Sans", "Avenir Next", "PingFang SC", "Noto Sans SC", -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", "SF Mono", "Menlo", ui-monospace, monospace;
+    font-synthesis: none;
+  }
+
+  html.is-dark {
+    --page-bg: #0f1412;
+    --topbar-bg: rgba(20, 26, 24, 0.88);
+    --surface: #171e1c;
+    --surface-sub: #1c2421;
+    --sheet-bg: #1b2320;
+    --elevated-bg: #232e2a;
+    --header-bg: #161d1b;
+    --btn-bg: #212b28;
+    --btn-hover-border: #3d4f49;
+    --nav-active-bg: #273430;
+    --seg-warn-bg: #2f3d38;
+    --seg-skip-bg: #364540;
+    --scrollbar-thumb: #394843;
+
+    --border: #2a3732;
+    --border-soft: #212c28;
+    --ink: #eaf1ee;
+    --ink-2: #a4b6af;
+    --ink-3: #7d928a;
+
+    --brand: #2ec7a3;
+    --brand-solid: #12856d;
+    --brand-hover: #0e6f5b;
+    --brand-soft: rgba(46, 199, 163, 0.14);
+    --brand-ring: rgba(46, 199, 163, 0.28);
+
+    --pass: #38ca98;
+    --pass-bg: rgba(56, 202, 152, 0.15);
+    --pass-border: rgba(56, 202, 152, 0.30);
+
+    --warn: #f2ae42;
+    --warn-bg: rgba(242, 174, 66, 0.16);
+    --warn-border: rgba(242, 174, 66, 0.32);
+
+    --fail: #f46c71;
+    --fail-solid: #c9333a;
+    --fail-hover: #b22930;
+    --fail-bg: rgba(244, 108, 113, 0.16);
+    --fail-border: rgba(244, 108, 113, 0.34);
+
+    --unknown: #b299f8;
+    --unknown-bg: rgba(178, 153, 248, 0.16);
+    --unknown-border: rgba(178, 153, 248, 0.34);
+
+    --skip: #94a6a0;
+    --skip-bg: rgba(148, 166, 160, 0.15);
+    --skip-border: rgba(148, 166, 160, 0.28);
+
+    --pm-pass: #22a57c;
+    --pm-warn: #e39a29;
+    --pm-fail: #de474d;
+    --pm-unknown: #9578e8;
+    --pm-skip: #465550;
+
+    --hero-pass-bg: linear-gradient(180deg, rgba(22, 72, 57, 0.44) 0%, rgba(25, 36, 33, 0.80) 100%);
+    --hero-warn-bg: linear-gradient(180deg, rgba(92, 62, 16, 0.40) 0%, rgba(33, 28, 22, 0.80) 100%);
+    --hero-fail-bg: linear-gradient(180deg, rgba(96, 26, 30, 0.46) 0%, rgba(36, 22, 24, 0.80) 100%);
+    --tier-l1-bg: rgba(46, 199, 163, 0.14);
+    --tier-l1-ink: #66dbb9;
+    --tier-l1-border: rgba(46, 199, 163, 0.28);
+
+    --popover-bg: rgba(24, 32, 29, 0.96);
+    --popover-shadow: 0 26px 64px rgba(0, 0, 0, 0.62), 0 4px 14px rgba(0, 0, 0, 0.38);
+
+    --wallpaper: radial-gradient(ellipse 85% 70% at 20% 25%, #1d352e 0%, rgba(29, 53, 46, 0) 60%),
+                 radial-gradient(ellipse 75% 75% at 84% 78%, #162823 0%, rgba(22, 40, 35, 0) 62%),
+                 linear-gradient(140deg, #131c19 0%, #0d1412 52%, #0a100e 100%);
+    --mac-bar-bg: rgba(20, 27, 25, 0.84);
+    --mac-bar-border: rgba(234, 241, 238, 0.09);
+    --mac-bar-ink: #edf4f1;
+    --mac-bar-ink2: #9fb2ab;
+    --stage-panel-bg: rgba(24, 32, 29, 0.84);
+    --toast-bg: #eaf1ee;
+    --toast-ink: #12201c;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    font-family: var(--font-ui);
+    font-size: 14px;
+    line-height: 1.55;
+    color: var(--ink);
+    background: var(--page-bg);
+    -webkit-font-smoothing: antialiased;
+    line-break: strict;
+  }
+  .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums slashed-zero; }
+  .num { font-variant-numeric: tabular-nums; }
+
+  /* Sticky Top Studio Nav */
+  .studio-nav {
+    position: sticky; top: 0; z-index: 80;
+    height: 52px;
+    background: var(--topbar-bg);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-bottom: 1px solid var(--border);
+    padding: 0 28px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  }
+  .sn-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 15px; color: var(--ink); }
+  .sn-brand img { width: 26px; height: 26px; border-radius: 6px; }
+  .sn-links { display: flex; align-items: center; gap: 4px; }
+  .sn-link {
+    padding: 6px 12px; border-radius: 8px; text-decoration: none;
+    font-size: 13px; font-weight: 600; color: var(--ink-2);
+    transition: background 120ms ease, color 120ms ease;
+  }
+  .sn-link:hover { background: var(--sheet-bg); color: var(--ink); }
+  .sn-right { display: flex; align-items: center; gap: 8px; }
+  .theme-seg {
+    display: inline-flex; background: var(--sheet-bg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 2px; gap: 2px;
+  }
+  .theme-seg button {
+    border: none; background: transparent; font-family: inherit;
+    font-size: 12px; font-weight: 600; color: var(--ink-3);
+    padding: 4px 9px; border-radius: 6px; cursor: pointer;
+  }
+  .theme-seg button.active { background: var(--nav-active-bg); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.1); }
+
+  /* Shared Buttons & Pills */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 32px; padding: 0 12px; border-radius: 8px;
+    font-family: inherit; font-size: 13px; font-weight: 600;
+    cursor: pointer; border: 1px solid var(--border); background: var(--btn-bg); color: var(--ink);
+    text-decoration: none; white-space: nowrap; transition: all 120ms ease;
+  }
+  .btn:hover:not(:disabled) { background: var(--sheet-bg); border-color: var(--btn-hover-border); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn.primary { background: var(--brand-solid); border-color: var(--brand-solid); color: #ffffff; }
+  .btn.primary:hover:not(:disabled) { background: var(--brand-hover); border-color: var(--brand-hover); }
+  .btn.sm { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 7px; }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 99px;
+    white-space: nowrap; line-height: 1.5;
+  }
+  .pill.pass { background: var(--pass-bg); color: var(--pass); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn); }
+  .pill.fail { background: var(--fail-bg); color: var(--fail); }
+  .pill.unknown { background: var(--unknown-bg); color: var(--unknown); }
+  .pill.skip { background: var(--skip-bg); color: var(--skip); }
+  .pill.neutral { background: var(--sheet-bg); color: var(--ink-2); border: 1px solid var(--border); }
+
+  .tier-tag {
+    font-size: 10.5px; font-weight: 600; padding: 0 5px; border-radius: 4px;
+    background: var(--sheet-bg); color: var(--ink-2); border: 1px solid var(--border); line-height: 1.5;
+  }
+  .tier-tag.l1 { background: var(--tier-l1-bg); color: var(--tier-l1-ink); border-color: var(--tier-l1-border); }
+  .hard-lock-pill {
+    display: inline-flex; align-items: center; gap: 4px;
+    height: 22px; padding: 0 7px; border-radius: 6px;
+    background: var(--sheet-bg); border: 1px solid var(--border);
+    font-size: 11px; font-weight: 600; color: var(--ink-2); white-space: nowrap;
+  }
+  .seg-policy {
+    display: inline-flex; background: var(--sheet-bg); border: 1px solid var(--border);
+    border-radius: 7px; padding: 1.5px; gap: 2px;
+  }
+  .seg-btn {
+    border: none; background: transparent; font-family: inherit;
+    font-size: 11px; font-weight: 600; color: var(--ink-3);
+    padding: 2px 6px; border-radius: 5px; cursor: pointer; white-space: nowrap;
+  }
+  .seg-btn:hover { color: var(--ink); }
+  .seg-btn.active-block { background: var(--fail-solid); color: #ffffff; }
+  .seg-btn.active-warn { background: var(--seg-warn-bg); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.12); }
+  .seg-btn.active-skip { background: var(--seg-skip-bg); color: var(--ink-2); }
+
+  /* Main Container */
+  .wrap { max-width: 1360px; margin: 0 auto; padding: 18px 28px 64px; display: flex; flex-direction: column; gap: 44px; }
+
+  /* ================= SECTION 1: LIVE MACOS DESKTOP SANDBOX ================= */
+  .sandbox-frame {
+    border-radius: 18px;
+    border: 1px solid var(--border);
+    overflow: hidden;
+    background: var(--wallpaper);
+    box-shadow: 0 20px 54px rgba(18, 32, 28, 0.12);
+    position: relative;
+    min-height: 696px;
+    display: flex; flex-direction: column;
+  }
+  html.is-dark .sandbox-frame { box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45); }
+
+  /* Authentic macOS Top Menu Bar inside Sandbox */
+  .mac-bar {
+    height: 30px;
+    background: var(--mac-bar-bg);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border-bottom: 1px solid var(--mac-bar-border);
+    padding: 0 16px;
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 12.5px; color: var(--mac-bar-ink); user-select: none;
+    position: relative; z-index: 20;
+  }
+  .mac-left { display: flex; align-items: center; gap: 16px; }
+  .mac-app { font-weight: 700; display: inline-flex; align-items: center; gap: 8px; }
+  .mac-item { color: var(--mac-bar-ink2); font-weight: 500; }
+  .mac-right { display: flex; align-items: center; gap: 10px; }
+  .mac-sys-icon { color: var(--mac-bar-ink2); display: inline-flex; align-items: center; opacity: 0.82; }
+
+  /* Status Bar Trigger (the actual MenuBarExtra Label) */
+  .sb-trigger {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 22px; padding: 0 7px; border-radius: 5px; border: none;
+    background: transparent; color: var(--mac-bar-ink);
+    font-family: inherit; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: background 120ms ease, color 120ms ease;
+    position: relative;
+  }
+  .sb-trigger:hover { background: rgba(18, 32, 28, 0.06); color: var(--mac-bar-ink); }
+  .sb-trigger.open { background: rgba(18, 32, 28, 0.12); color: var(--mac-bar-ink); }
+  html.is-dark .sb-trigger:hover { background: rgba(234, 241, 238, 0.08); }
+  html.is-dark .sb-trigger.open { background: rgba(234, 241, 238, 0.16); }
+  .sb-trigger.is-locked { background: var(--fail-bg); color: var(--fail); }
+  .sb-trigger.is-locked:hover, .sb-trigger.is-locked.open { background: var(--fail-solid); color: #ffffff; }
+  .sb-icon-wrap { position: relative; width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+  .sb-icon-wrap.is-observe { opacity: 0.54; }
+  .sb-pip {
+    position: absolute; right: -2px; bottom: -1px;
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--pm-pass);
+    box-shadow: 0 0 0 1.5px var(--mac-bar-bg);
+  }
+  .sb-pip.warn { background: var(--pm-warn); }
+  .sb-pip.fail { background: var(--pm-fail); }
+  .sb-pip.observe { background: transparent; border: 1.5px solid var(--ink-3); box-shadow: 0 0 0 1px var(--mac-bar-bg); }
+  .sb-pip.hidden { display: none; }
+
+  /* Sandbox Body: Left Control Desk + Right Live Popover Anchor */
+  .sandbox-body {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(420px, 500px) 1fr;
+    gap: 28px;
+    padding: 26px 28px 28px;
+    align-items: start;
+    position: relative;
+  }
+
+  .desk-panel {
+    background: var(--stage-panel-bg);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 22px 24px;
+    display: flex; flex-direction: column; gap: 18px;
+    box-shadow: 0 14px 36px rgba(18, 32, 28, 0.08);
+  }
+  .desk-title { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.28; color: var(--ink); }
+  .desk-lead { font-size: 14px; color: var(--ink-2); line-height: 1.6; }
+  .ctrl-block { display: flex; flex-direction: column; gap: 8px; }
+  .ctrl-label { font-size: 12.5px; font-weight: 700; color: var(--ink-2); display: flex; align-items: center; justify-content: space-between; }
+  .ctrl-grid { display: flex; flex-wrap: wrap; gap: 7px; }
+  .ctrl-chip {
+    height: 32px; padding: 0 11px; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--surface);
+    font-family: inherit; font-size: 12.5px; font-weight: 600; color: var(--ink-2);
+    cursor: pointer; transition: all 120ms ease; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .ctrl-chip:hover { border-color: var(--brand); color: var(--ink); }
+  .ctrl-chip.active { background: var(--brand-solid); border-color: var(--brand-solid); color: #ffffff; }
+  .ctrl-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+
+  .live-log {
+    background: var(--sheet-bg); border: 1px solid var(--border-soft); border-radius: 10px;
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 5px;
+  }
+  .live-log-head { font-size: 12px; font-weight: 700; color: var(--ink-2); display: flex; justify-content: space-between; }
+  .live-log-line { font-size: 12px; color: var(--ink-2); line-height: 1.45; }
+  .live-log-line strong { color: var(--ink); font-weight: 600; }
+
+  /* Right Popover Stage Slot */
+  .popover-stage-col {
+    display: flex; flex-direction: column; align-items: flex-end;
+    padding-right: 0;
+    position: relative;
+  }
+  .popover-closed-hint {
+    margin-top: 120px; margin-right: 40px;
+    padding: 16px 20px; border-radius: 12px;
+    background: var(--stage-panel-bg); border: 1px dashed var(--border);
+    color: var(--ink-2); font-size: 13px; text-align: center;
+  }
+
+  /* ================= SHARED 364px MENUBAR POPOVER COMPONENT ================= */
+  .mbp-card {
+    width: 364px;
+    background: var(--popover-bg);
+    backdrop-filter: blur(26px);
+    -webkit-backdrop-filter: blur(26px);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: var(--popover-shadow);
+    position: relative;
+    display: flex; flex-direction: column;
+    --caret-right: 168px;
+  }
+  .mbp-card.with-caret { margin-top: -16px; }
+  .mbp-card.with-caret::before {
+    content: ""; position: absolute; top: -6px; right: var(--caret-right);
+    width: 11px; height: 11px; transform: rotate(45deg);
+    background: var(--popover-bg);
+    border-left: 1px solid var(--border); border-top: 1px solid var(--border);
+    z-index: 0;
+  }
+  .mbp-shell {
+    position: relative; z-index: 1; border-radius: 13px; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .mbp-head {
+    display: flex; align-items: center; gap: 10px;
+    padding: 13px 14px 11px;
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--sheet-bg);
+  }
+  .mbp-head.state-pass { background: var(--hero-pass-bg); }
+  .mbp-head.state-warn { background: var(--hero-warn-bg); }
+  .mbp-head.state-fail { background: var(--hero-fail-bg); }
+  .mbp-app-icon { width: 34px; height: 34px; border-radius: 8px; flex-shrink: 0; filter: drop-shadow(0 2px 5px rgba(0,0,0,0.14)); }
+  .mbp-lock-icon {
+    width: 34px; height: 34px; border-radius: 9px; flex-shrink: 0;
+    background: var(--fail-solid); color: #ffffff;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .mbp-head-meta { flex: 1; min-width: 0; }
+  .mbp-title { font-weight: 700; font-size: 14px; color: var(--ink); line-height: 1.25; }
+  .mbp-title.pass { color: var(--pass); }
+  .mbp-title.warn { color: var(--warn); }
+  .mbp-title.fail { color: var(--fail); }
+  .mbp-sub { font-size: 12px; color: var(--ink-2); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mbp-head-tools { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .mbp-icon-btn {
+    width: 28px; height: 28px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--btn-bg); color: var(--ink-2);
+    display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  }
+  .mbp-icon-btn svg { width: 14px; height: 14px; }
+  .mbp-icon-btn:hover { background: var(--sheet-bg); color: var(--ink); }
+  .mbp-icon-btn.active { background: var(--brand-soft); color: var(--brand); border-color: var(--brand); }
+  .mbp-icon-btn.spinning svg { animation: spin360 0.8s linear infinite; }
+  @keyframes spin360 { to { transform: rotate(360deg); } }
+
+  .mbp-launch-deck {
+    padding: 11px 14px; border-bottom: 1px solid var(--border-soft);
+    display: flex; flex-direction: column; gap: 8px; background: var(--surface);
+  }
+  .mbp-launch-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .mbp-launch-btn {
+    height: 36px; padding: 0 10px; border-radius: 9px;
+    font-family: inherit; font-size: 12.5px; font-weight: 600;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    cursor: pointer; border: 1px solid var(--border); background: var(--btn-bg); color: var(--ink);
+    white-space: nowrap; transition: all 120ms ease;
+  }
+  .mbp-launch-btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+  .mbp-launch-btn:hover:not(:disabled) { background: var(--sheet-bg); border-color: var(--btn-hover-border); }
+  .mbp-launch-btn.primary { background: var(--brand-solid); border-color: var(--brand-solid); color: #ffffff; }
+  .mbp-launch-btn.primary:hover:not(:disabled) { background: var(--brand-hover); border-color: var(--brand-hover); }
+  .mbp-launch-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .mbp-gate-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 8px; font-size: 12px; line-height: 1.4;
+  }
+  .mbp-gate-banner.fail { background: var(--fail-bg); border: 1px solid var(--fail-border); color: var(--fail); }
+  .mbp-gate-banner.warn { background: var(--warn-bg); border: 1px solid var(--warn-border); color: var(--warn); }
+  .mbp-banner-link {
+    border: none; background: transparent; color: inherit; font-family: inherit;
+    font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
+    text-decoration: underline; text-underline-offset: 2px;
+  }
+
+  .mbp-egress {
+    margin: 10px 14px 0; padding: 9px 11px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--sheet-bg);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .mbp-eg-left { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .mbp-eg-ip-row { display: flex; align-items: center; gap: 6px; }
+  .mbp-eg-ip { font-size: 14px; font-weight: 700; color: var(--ink); }
+  .mbp-eg-path {
+    font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 5px;
+    background: var(--surface); border: 1px solid var(--border); color: var(--ink-2); white-space: nowrap;
+  }
+  .mbp-eg-geo { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mbp-ring-wrap { position: relative; width: 34px; height: 34px; flex-shrink: 0; }
+  .mbp-ring-val { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }
+
+  .mbp-gate-sec {
+    padding: 10px 14px; display: flex; flex-direction: column; gap: 8px;
+    max-height: 292px; overflow-y: auto;
+    scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
+  .mbp-sec-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .mbp-sec-title { font-size: 12px; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 6px; }
+  .mbp-view-seg {
+    display: inline-flex; background: var(--sheet-bg); border: 1px solid var(--border);
+    border-radius: 7px; padding: 2px; gap: 2px;
+  }
+  .mbp-vbtn {
+    border: none; background: transparent; font-family: inherit;
+    font-size: 11.5px; font-weight: 600; color: var(--ink-3);
+    padding: 2px 8px; border-radius: 5px; cursor: pointer;
+  }
+  .mbp-vbtn.active { background: var(--nav-active-bg); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.1); }
+
+  .mbp-matrix {
+    display: grid; grid-template-columns: repeat(8, 1fr) 6px repeat(14, 1fr);
+    gap: 2.5px; align-items: center;
+  }
+  .mbp-mdiv { width: 1.5px; height: 14px; background: var(--border); justify-self: center; border-radius: 2px; }
+  .mbp-mcell {
+    height: 15px; border-radius: 3.5px; border: none; cursor: pointer; position: relative;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .mbp-mcell.hard::after { content: ""; width: 3px; height: 3px; border-radius: 50%; background: var(--pm-hard-dot); }
+  .mbp-mcell.pass { background: var(--pm-pass); }
+  .mbp-mcell.warn { background: var(--pm-warn); }
+  .mbp-mcell.fail { background: var(--pm-fail); }
+  .mbp-mcell.unknown { background: var(--pm-unknown); }
+  .mbp-mcell.skip { background: var(--pm-skip); }
+  .mbp-mcell.selected { outline: 2px solid var(--ink); outline-offset: 1px; z-index: 3; }
+
+  .mbp-peek {
+    background: var(--elevated-bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 10px; box-shadow: 0 4px 14px rgba(0,0,0,0.08);
+    display: flex; flex-direction: column; gap: 7px;
+  }
+  .mbp-peek-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; }
+  .mbp-peek-name { font-size: 12.5px; font-weight: 700; color: var(--ink); display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .mbp-peek-close { border: none; background: transparent; color: var(--ink-3); cursor: pointer; font-size: 14px; line-height: 1; padding: 0 3px; }
+  .mbp-peek-sum { font-size: 12px; color: var(--ink-2); line-height: 1.45; }
+  .mbp-peek-sum.fail { color: var(--fail); font-weight: 500; }
+  .mbp-peek-sum.warn { color: var(--warn); }
+  .mbp-peek-nics { display: flex; flex-direction: column; gap: 4px; background: var(--sheet-bg); border-radius: 7px; padding: 6px 8px; }
+  .mbp-nic-mini { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11.5px; }
+  .mbp-peek-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding-top: 5px; border-top: 1px solid var(--border-soft); }
+
+  .mbp-qlist {
+    display: flex; flex-direction: column;
+    border: 1px solid var(--border-soft); border-radius: 9px; overflow: hidden;
+    background: var(--surface);
+  }
+  .mbp-qrow {
+    width: 100%; border: none; border-bottom: 1px solid var(--border-soft);
+    background: transparent; font-family: inherit; text-align: left;
+    padding: 7px 9px; display: flex; align-items: center; gap: 8px; cursor: pointer;
+  }
+  .mbp-qrow:last-child { border-bottom: none; }
+  .mbp-qrow:hover { background: var(--sheet-bg); }
+  .mbp-qrow.selected { background: var(--brand-soft); }
+  .mbp-qdot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+  .mbp-qdot.pass { background: var(--pm-pass); }
+  .mbp-qdot.warn { background: var(--pm-warn); }
+  .mbp-qdot.fail { background: var(--pm-fail); }
+  .mbp-qdot.unknown { background: var(--pm-unknown); }
+  .mbp-qdot.skip { background: var(--pm-skip); }
+  .mbp-qmain { flex: 1; min-width: 0; }
+  .mbp-qname { font-size: 12.5px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mbp-qsub { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mbp-qcount { font-size: 11.5px; font-weight: 600; color: var(--ink-2); flex-shrink: 0; }
+  .mbp-dom-children { background: var(--sheet-bg); border-bottom: 1px solid var(--border-soft); padding: 2px 0; }
+  .mbp-dom-children .mbp-qrow { padding: 5px 9px 5px 22px; }
+
+  .mbp-all-clear {
+    display: flex; align-items: center; gap: 8px; padding: 9px 11px; border-radius: 9px;
+    background: var(--pass-bg); border: 1px solid var(--pass-border);
+    font-size: 12px; color: var(--pass); font-weight: 500;
+  }
+
+  .mbp-foot {
+    border-top: 1px solid var(--border-soft); background: var(--header-bg);
+    padding: 9px 12px 8px; display: flex; flex-direction: column; gap: 7px;
+  }
+  .mbp-foot-acts { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .mbp-foot-left { display: flex; align-items: center; gap: 5px; }
+  .mbp-foot-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--ink-3); padding: 0 2px; }
+  .mbp-quit-link {
+    border: none; background: transparent; font-family: inherit;
+    font-size: 11.5px; font-weight: 600; color: var(--ink-3); cursor: pointer; padding: 1px 4px; border-radius: 4px;
+  }
+  .mbp-quit-link:hover { color: var(--fail); background: var(--fail-bg); }
+
+  /* ================= SECTION HEADERS ================= */
+  .sec-block { display: flex; flex-direction: column; gap: 18px; }
+  .sec-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding-bottom: 10px; border-bottom: 1.5px solid var(--ink); }
+  .sec-h2 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; color: var(--ink); }
+  .sec-sub { font-size: 13.5px; color: var(--ink-2); }
+
+  /* ================= SECTION 2: 5-STATE MACOS STATUS BAR SPEC TABLE ================= */
+  .sb-spec-table {
+    width: 100%; border-collapse: collapse; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 14px; overflow: hidden;
+  }
+  .sb-spec-table th {
+    text-align: left; font-size: 12.5px; font-weight: 700; color: var(--ink-2);
+    background: var(--sheet-bg); padding: 11px 16px; border-bottom: 1px solid var(--border);
+  }
+  .sb-spec-table td {
+    padding: 13px 16px; border-bottom: 1px solid var(--border-soft); vertical-align: middle; font-size: 13.5px;
+  }
+  .sb-spec-table tr:last-child td { border-bottom: none; }
+
+  .bar-sample {
+    display: inline-flex; align-items: center; gap: 12px;
+    height: 30px; padding: 0 12px; border-radius: 8px; font-size: 12px; font-weight: 600;
+  }
+  .bar-sample.light {
+    background: linear-gradient(180deg, #f3f7f5 0%, #e7efec 100%);
+    border: 1px solid #d1ddd8; color: #12201c;
+  }
+  .bar-sample.dark {
+    background: linear-gradient(180deg, #212a27 0%, #171e1c 100%);
+    border: 1px solid #303e39; color: #eef4f1;
+  }
+  .bs-sep { width: 1px; height: 14px; background: currentColor; opacity: 0.18; }
+  .bs-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px; border-radius: 5px; }
+  .bs-chip.lock-light { background: #fdeced; color: #bf262d; }
+  .bs-chip.lock-dark { background: rgba(244, 108, 113, 0.20); color: #ff797e; }
+  .bs-pip {
+    position: absolute; right: -2px; bottom: -1px; width: 6px; height: 6px; border-radius: 50%;
+  }
+  .bs-pip.light-ring { box-shadow: 0 0 0 1.5px #edf3f0; }
+  .bs-pip.dark-ring { box-shadow: 0 0 0 1.5px #1c2421; }
+
+  /* ================= SECTION 3: 4-STATE POPOVER GALLERY ================= */
+  .gallery-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 24px;
+  }
+  .gallery-slot {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 20px 22px 24px;
+    display: flex; flex-direction: column; align-items: center; gap: 16px;
+  }
+  .gs-meta {
+    width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding-bottom: 12px; border-bottom: 1px solid var(--border-soft);
+  }
+  .gs-name { font-size: 15px; font-weight: 700; color: var(--ink); }
+  .gs-desc { font-size: 12.5px; color: var(--ink-2); margin-top: 2px; }
+
+  /* ================= SECTION 4: ANATOMY & SWIFTUI CONTRACT ================= */
+  .contract-grid {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 20px;
+  }
+  .contract-box {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+    padding: 18px 20px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .contract-title { font-size: 15px; font-weight: 700; color: var(--ink); }
+  .spec-list { display: flex; flex-direction: column; }
+  .spec-row {
+    display: grid; grid-template-columns: 132px 1fr; gap: 12px;
+    padding: 9px 0; border-bottom: 1px solid var(--border-soft); font-size: 13.5px;
+  }
+  .spec-row:last-child { border-bottom: none; padding-bottom: 0; }
+  .spec-k { font-weight: 600; color: var(--ink); }
+  .spec-v { color: var(--ink-2); line-height: 1.5; }
+
+  .toast {
+    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+    background: var(--toast-bg); color: var(--toast-ink); padding: 9px 16px; border-radius: 10px;
+    font-size: 13px; font-weight: 500; box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+    z-index: 120; display: none;
+  }
+  .toast.show { display: block; }
+
+  @media (max-width: 1040px) {
+    .sandbox-body { grid-template-columns: 1fr; }
+    .popover-stage-col { align-items: center; padding-right: 0; }
+    .gallery-grid, .contract-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<nav class="studio-nav">
+  <div class="sn-brand">
+    <img id="navIcon" alt="Mori" />
+    <span>Mori · macOS 状态栏与弹出菜单设计</span>
+  </div>
+  <div class="sn-links">
+    <a class="sn-link" href="#live-sandbox">实时交互演练</a>
+    <a class="sn-link" href="#statusbar-spec">状态栏 5 态规范</a>
+    <a class="sn-link" href="#popover-gallery">弹出菜单 4 态对照</a>
+    <a class="sn-link" href="#swiftui-contract">结构与 SwiftUI 契约</a>
+  </div>
+  <div class="sn-right">
+    <div class="theme-seg">
+      <button class="active" data-theme-mode="system">跟随系统</button>
+      <button data-theme-mode="light">浅色</button>
+      <button data-theme-mode="dark">深色</button>
+    </div>
+    <a class="btn sm" href="dir-1.html">主窗口设计稿</a>
+  </div>
+</nav>
+
+<main class="wrap">
+  <!-- Section 1: Real interactive macOS Menu Bar + Popover Sandbox -->
+  <section id="live-sandbox" class="sandbox-frame">
+    <div class="mac-bar">
+      <div class="mac-left">
+        <span class="mac-app">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.67-.81 1.12-1.94 1-3.08-.97.04-2.14.65-2.83 1.46-.62.72-1.16 1.87-1.01 2.98 1.08.08 2.18-.55 2.84-1.36z"/></svg>
+          Finder
+        </span>
+        <span class="mac-item">文件</span>
+        <span class="mac-item">编辑</span>
+        <span class="mac-item">显示</span>
+        <span class="mac-item">窗口</span>
+      </div>
+      <div class="mac-right">
+        <span class="mac-sys-icon" title="Wi-Fi">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="19.5" r="1" fill="currentColor"/></svg>
+        </span>
+        <button class="sb-trigger open" id="liveBarBtn" title="点击展开或收起 Mori 状态栏菜单">
+          <span class="sb-icon-wrap" id="liveBarIconWrap">
+            <svg id="liveBarSvg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"></svg>
+            <span class="sb-pip" id="liveBarPip"></span>
+          </span>
+          <span id="liveBarText"></span>
+        </button>
+        <span class="mac-sys-icon" title="控制中心">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="3" y="5" width="18" height="6" rx="3"/><circle cx="15" cy="8" r="1.5" fill="currentColor"/><rect x="3" y="13" width="18" height="6" rx="3"/><circle cx="9" cy="16" r="1.5" fill="currentColor"/></svg>
+        </span>
+        <span class="mono" style="color:var(--mac-bar-ink);font-weight:500">12月3日 周四 11:25</span>
+      </div>
+    </div>
+
+    <div class="sandbox-body">
+      <div class="desk-panel">
+        <div>
+          <h1 class="desk-title">关窗后，95% 的日常守护发生在这里</h1>
+          <p class="desk-lead" style="margin-top:8px">
+            抬头扫一眼 macOS 状态栏拱门与微点即知门禁健康；点开 364px 弹出窗，无需唤起主窗口即可快速启动 Claude Desktop / Code、查看 22 项门禁全景、原地展开物理网卡 DNS 或执行 UDP 实测。
+          </p>
+        </div>
+
+        <div class="ctrl-block">
+          <div class="ctrl-label">
+            <span>切换实时运行态势（状态栏图标与弹出菜单同步联动）</span>
+          </div>
+          <div class="ctrl-grid" id="scenarioControls">
+            <button class="ctrl-chip active" data-live-sc="tun_ok"><span class="ctrl-dot" style="background:var(--pm-pass)"></span>TUN 正常放行</button>
+            <button class="ctrl-chip" data-live-sc="https_warn"><span class="ctrl-dot" style="background:var(--pm-warn)"></span>HTTPS 代理告警</button>
+            <button class="ctrl-chip" data-live-sc="l2_block"><span class="ctrl-dot" style="background:var(--pm-fail)"></span>L2 门禁阻断</button>
+            <button class="ctrl-chip" data-live-sc="l1_locked"><span class="ctrl-dot" style="background:var(--pm-fail)"></span>L1 急停锁定</button>
+            <button class="ctrl-chip" data-live-sc="observe"><span class="ctrl-dot" style="background:var(--ink-3)"></span>观察模式</button>
+          </div>
+        </div>
+
+        <div class="ctrl-block">
+          <div class="ctrl-label">
+            <span>状态栏标签密度</span>
+            <span style="font-weight:500;color:var(--ink-3)">L1 急停锁定时始终显红标防漏看</span>
+          </div>
+          <div class="ctrl-grid">
+            <button class="ctrl-chip active" data-bar-mode="compact">紧凑纯图标（默认 · 适合刘海屏）</button>
+            <button class="ctrl-chip" data-bar-mode="label">图标 + 地区与态势（大屏可选）</button>
+          </div>
+        </div>
+
+        <div class="live-log">
+          <div class="live-log-head">
+            <span>交互联动试炼建议</span>
+            <button class="mbp-banner-link" style="color:var(--brand)" id="toggleLivePopoverBtn">收起 / 展开菜单</button>
+          </div>
+          <div class="live-log-line" id="liveFeedback">
+            点击右侧弹出菜单里的 <strong>22 格迷你矩阵</strong> 可原地展开单条证据与多网卡 DNS；把任意告警项切为 <strong>「阻断」</strong>，上方「启动 Claude」按钮会立即随之锁定。
+          </div>
+        </div>
+      </div>
+
+      <div class="popover-stage-col" id="livePopoverAnchor"></div>
+    </div>
+  </section>
+
+  <!-- Section 2: 5-State Status Bar Icon Specification -->
+  <section id="statusbar-spec" class="sec-block">
+    <div class="sec-head">
+      <div>
+        <h2 class="sec-h2">macOS 状态栏图标 5 态全规范（浅色 & 深色菜单栏对照）</h2>
+        <p class="sec-sub">基于新版「森之拱门锁盾」16×16pt 单色模板轮廓，靠右下角 5.5pt 抠边微点传递态势；不与系统 Wi-Fi / 控制中心争抢注意力，只在 L1 锁定时强制显红。</p>
+      </div>
+    </div>
+
+    <table class="sb-spec-table">
+      <thead>
+        <tr>
+          <th style="width:17%">运行状态</th>
+          <th style="width:27%">浅色 macOS 菜单栏（左：紧凑 · 右：伴随文字）</th>
+          <th style="width:27%">深色 macOS 菜单栏（左：紧凑 · 右：伴随文字）</th>
+          <th style="width:29%">视觉规则与语义触发条件</th>
+        </tr>
+      </thead>
+      <tbody id="statusBarSpecRows"></tbody>
+    </table>
+  </section>
+
+  <!-- Section 3: 4-State Side-by-Side Popover Comparison Gallery -->
+  <section id="popover-gallery" class="sec-block">
+    <div class="sec-head">
+      <div>
+        <h2 class="sec-h2">状态栏弹出菜单 · 4 大核心态势并排审阅</h2>
+        <p class="sec-sub">统一 364px 宽五层骨架：在「正常放行 / HTTPS 告警 / L2 阻断 / L1 急停锁定」四种边界态下，快速启动区、归因条与原地迷你检视精准响应。</p>
+      </div>
+    </div>
+
+    <div class="gallery-grid" id="galleryGrid"></div>
+  </section>
+
+  <!-- Section 4: Anatomy & SwiftUI Contract -->
+  <section id="swiftui-contract" class="sec-block">
+    <div class="sec-head">
+      <div>
+        <h2 class="sec-h2">五层结构预算与 SwiftUI MenuBarExtra 落地契约</h2>
+        <p class="sec-sub">100% 对齐现有 MoriCore / MoriModel / SessionGate 契约，不引入冗余状态或第三方图标。</p>
+      </div>
+    </div>
+
+    <div class="contract-grid">
+      <div class="contract-box">
+        <div class="contract-title">弹出菜单五层垂直信息架构（364pt × ≤560pt）</div>
+        <div class="spec-list">
+          <div class="spec-row"><span class="spec-k">1. 态势控制头</span><span class="spec-v">34pt 拱门图标（锁定时切绯红锁盾）+ 状态标题 + 硬门禁/提醒计数；右侧常驻「隐藏 IP」与「立即全检」小按钮。</span></div>
+          <div class="spec-row"><span class="spec-k">2. 快速启动区</span><span class="spec-v">并排 36pt 高双主按钮（Claude Desktop / Claude Code）；仅在 L1 锁定、L2 阻断或观察模式时展开 1 行精准归因与恢复入口。</span></div>
+          <div class="spec-row"><span class="spec-k">3. 出口与信誉条</span><span class="spec-v">单行冷瓷嵌板：Claude AI 出口 IP（联动隐藏掩码）+ 隧道/HTTPS 路径标签 + 34pt Trust Score 环形分值。</span></div>
+          <div class="spec-row"><span class="spec-k">4. 门禁快速检视</span><span class="spec-v">22 格迷你脉冲矩阵（左 8 硬门禁带白点 | 右 14 可配）+「需关注 / 6 域总览」切换 + 点击任意格原地展开迷你证据/策略切换。</span></div>
+          <div class="spec-row"><span class="spec-k">5. 底部操作脚</span><span class="spec-v">一键唤起主窗口（保护概览 / 环境门禁检测）、暂停/启用保护、2s/10s 指纹角标与带二次确认的「退出并停止保护」。</span></div>
+        </div>
+      </div>
+
+      <div class="contract-box">
+        <div class="contract-title">SwiftUI 原生实现边界（Entry.swift & MoriApp）</div>
+        <div class="spec-list">
+          <div class="spec-row"><span class="spec-k">窗口载体</span><span class="spec-v">使用 macOS 13+ 原生 <span class="mono">MenuBarExtra</span> 搭配 <span class="mono">.menuBarExtraStyle(.window)</span>，自动获得系统毛玻璃背景与顶角指针。</span></div>
+          <div class="spec-row"><span class="spec-k">状态栏图标</span><span class="spec-v"><span class="mono">MenuBarExtra</span> 标签按 5 态渲染矢量拱门模板图 + 状态微点；L1 急停锁定时显式附「已锁定」红标防止遗漏。</span></div>
+          <div class="spec-row"><span class="spec-k">零重复数据源</span><span class="spec-v">直接绑定单一 <span class="mono">@ObservedObject var model: MoriModel</span>，启动动作复用 <span class="mono">launchDesktop()</span> / <span class="mono">launchCLI()</span> 与完整 L1+L2 门禁复核。</span></div>
+          <div class="spec-row"><span class="spec-k">跨窗定位联动</span><span class="spec-v">在弹出窗点「在主窗查看」或阻断归因条时，写入目标 <span class="mono">MoriPage.environmentGate</span> 与 <span class="mono">expandedCheckId</span> 后调用 <span class="mono">openWindow(id: "main")</span>。</span></div>
+          <div class="spec-row"><span class="spec-k">深浅色外观</span><span class="spec-v">完全跟随 macOS 系统外观（<span class="mono">@Environment(\.colorScheme)</span>），浅色冷瓷白与深色深松炭共用同一套语义色表。</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const ICON_A_URI = "data:image/png;base64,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";
+/* Mori 261202-00g Unified Environment Gate — Shared Live Audit Engine & Scenario Data */
+window.MORI_SPEC_ENGINE = (function() {
+  const RESTRICTED_COUNTRIES = ['CN', 'HK', 'MO', 'RU', 'KP', 'IR', 'SY', 'CU', 'BY', 'VE'];
+  const RESTRICTED_NAMES = {
+    CN: '中国大陆', HK: '中国香港', MO: '中国澳门', RU: '俄罗斯',
+    KP: '朝鲜', IR: '伊朗', SY: '叙利亚', CU: '古巴', BY: '白俄罗斯', VE: '委内瑞拉'
+  };
+  const COMMON_REGIONS = [
+    { code: 'JP', name: '日本 · Tokyo' },
+    { code: 'US', name: '美国 · San Jose' },
+    { code: 'SG', name: '新加坡 · Singapore' },
+    { code: 'GB', name: '英国 · London' },
+    { code: 'DE', name: '德国 · Frankfurt' },
+    { code: 'CA', name: '加拿大 · Toronto' },
+    { code: 'AU', name: '澳大利亚 · Sydney' },
+    { code: 'KR', name: '韩国 · Seoul' },
+    { code: 'TW', name: '中国台湾 · Taipei' }
+  ];
+
+  const DOMAINS = [
+    { id: 'net', name: '网络路径与接管安全', count: 2, desc: 'L1 实时守卫 · 代理端点、隧道网卡与 8 域绕过校验' },
+    { id: 'egress', name: '出口合规、一致性与生态可用性', count: 6, desc: '目标地区、10 国受限硬阻断、多目标出口与生态延迟' },
+    { id: 'ip', name: 'IP 信誉与网络画像', count: 3, desc: '信任分、代理/滥用标记与住宅/机房 ASN 属性（共享缓存）' },
+    { id: 'leak', name: '协议与旁路防泄露', count: 4, desc: 'IPv6、多物理网卡逐卡 DNS、远端权威 DNS 与 RFC 5389 UDP STUN' },
+    { id: 'fp', name: '系统与浏览器环境指纹审计', count: 4, desc: '时区、语言、宿主机字体/VM/GPU 与无 WebRTC 轻量 WebKit 渲染' },
+    { id: 'gate', name: '进程、门禁与 CLI 运行卫生', count: 3, desc: '受保护进程完整性、状态锁指纹闭环与 CLI 环境变量审计' }
+  ];
+
+  // Canonical 22 check definitions
+  const CHECK_DEFS = [
+    { id: 'net.transport', domain: 'net', name: '代理 / 隧道路径与绕过规则安全', tier: 'L1', hard: true, cadence: '每 2s 现采',
+      desc: '核验 SCDynamicStoreCopyProxies、私网绕过白名单及 8 个 Claude 核心域名的代理路径，拒绝 PAC、仅 SOCKS 或非隧道直连。' },
+    { id: 'net.path_stability', domain: 'net', name: '保护期间路径稳定性', tier: 'L1', hard: true, cadence: '每 2s 现采',
+      desc: '比对当前 NetworkTransport 与上次确认路径；端点切换或代理与隧道互切立即急停锁定，仅隧道网卡编号轮换则作废出口缓存。' },
+
+    { id: 'egress.country', domain: 'egress', name: '主出口可达与目标地区匹配', tier: 'L1', hard: true, cadence: '每 10s / L2',
+      desc: '经同一 transport 依次回退探测 cloudflare / 1.1.1.1 / claude.ai trace，核验公网 IP、25s 新鲜度及目标国家一致。' },
+    { id: 'egress.restricted', domain: 'egress', name: '10 国受限地区硬阻断', tier: 'L1', hard: true, cadence: '零外网 · 离线表',
+      desc: '离线二分查询 6,204 段 APNIC 中国大陆 IPv4 合并表 + 10 国受限地区名单（CN/HK/MO/RU/KP/IR/SY/CU/BY/VE），命中即急停。' },
+    { id: 'egress.ip_pin', domain: 'egress', name: '指定出口 IP 严格匹配', tier: 'L1', hard: true, cadence: '每 10s / L2',
+      desc: '未启用固定 IP 时自动通过；启用严格 IP 匹配后，实际出口地址与固定 IP 不一致立即触发急停锁定。' },
+    { id: 'egress.consistency', domain: 'egress', name: '多目标出口一致性', tier: 'L2', hard: true, cadence: 'L2 现采',
+      desc: '并发比对 claude.ai 与 1.1.1.1 trace 出口国家与地址；同步采集国内参照 IP 仅作展示元数据。' },
+    { id: 'egress.ip_churn', domain: 'egress', name: '出口 IP 变化与 48h 抖动监测', tier: 'L2', hard: false, cadence: '本地现采',
+      desc: '基于 exit-history.json 统计近 48 小时内不同出口公网 IP 数量，发生跳变或 48h 达 3 个及以上不同 IP 时提醒。' },
+    { id: 'egress.ecosystem', domain: 'egress', name: 'Claude 生态可达性与服务状态', tier: 'L2', hard: false, cadence: '绑定缓存 3m',
+      desc: '并发探测 claude.ai、api.anthropic.com、anthropic.com 连通性与毫秒延迟，并拉取官方服务健康状态。' },
+
+    { id: 'ip.trust_score', domain: 'ip', name: 'IP 纯净度 / 信任评分', tier: 'L2', hard: false, cadence: '绑定缓存 10m',
+      desc: '从主 IP 信誉源获取归一化信任分（Net.Coffee ≥80 通过 / 25–79 告警 / <25 失败；受限区强制 0 分）。' },
+    { id: 'ip.risk_flags', domain: 'ip', name: 'IP 代理 / 滥用 / 黑名单标记', tier: 'L2', hard: false, cadence: '共享缓存',
+      desc: '核验 isVPN、isProxy、isTor、isCrawler、isAbuser 与黑名单命中数；任一关键字段缺失判未知，绝不当干净。' },
+    { id: 'ip.network_type', domain: 'ip', name: 'IP 住宅 / 机房属性与 ASN 画像', tier: 'L2', hard: false, cadence: '共享缓存',
+      desc: '优先取主信誉源住宅/机房标识与 ASN，缺失时经同一路径回退 4 源 ASN + PeeringDB 识别；机房仅告警不判失败。' },
+
+    { id: 'leak.ipv6', domain: 'leak', name: 'IPv6 旁路防护', tier: 'L2', hard: false, cadence: '本地现采',
+      desc: '扫描全部活跃物理网络服务 IPv6 开关、全局单播 2000::/3 地址及默认 IPv6 路由是否绕过隧道直连。' },
+    { id: 'leak.nic_dns', domain: 'leak', name: '物理网卡 DNS 安全（多网卡）', tier: 'L2', hard: false, cadence: '本地 <50ms',
+      desc: '联合 networksetup 静态配置、scutil --dns scoped 实时 DHCP 下发与离线 CN IPv4 表，逐卡排查全部物理网卡（排除桥接与蓝牙）。' },
+    { id: 'leak.dns', domain: 'leak', name: '真实 DNS 出口防泄露', tier: 'L2', hard: false, cadence: '绑定缓存 10m',
+      desc: '经受控路径发起随机子域权威查询，回收实际递归解析器 IP 与地理归属；返回空列表标告警而非通过。' },
+    { id: 'leak.webrtc_udp', domain: 'leak', name: 'WebRTC / UDP 防泄露', tier: 'L2', hard: false, cadence: '绑定缓存 10m',
+      desc: '原生 Swift RFC 5389 四源并发 UDP STUN 探测（含国内 miwifi / bilibili 与国际 google / cloudflare 源）。系统 HTTPS 模式下默认防盲发。' },
+
+    { id: 'fp.timezone', domain: 'fp', name: '系统与运行环境时区一致性', tier: 'L2', hard: false, cadence: '本地 + WebKit',
+      desc: '交叉核对系统时区、/etc/localtime 与 WebKit Intl.DateTimeFormat 时区，对照出口时区（容差 ±60 分钟），拒绝 Asia/Shanghai。' },
+    { id: 'fp.locale_lang', domain: 'fp', name: '系统地区、语言与 Claude 客户端语言', tier: 'L2', hard: false, cadence: '本地 + WebKit',
+      desc: '采集系统 AppleLocale / AppleLanguages、Claude Desktop 专属语言覆盖及 WebKit navigator.languages，对照目标地区映射。' },
+    { id: 'fp.host_device', domain: 'fp', name: '宿主机环境特征（字体 / VM / GPU）', tier: 'L2', hard: false, cadence: '绑定缓存 30m',
+      desc: '扫描系统与用户字体目录常见中文字体包、kern.hv_vmm_present 虚拟化标志与 GPU 渲染器特征。' },
+    { id: 'fp.browser_render', domain: 'fp', name: '浏览器 / WebView 渲染与 UA 指纹', tier: 'L2', hard: false, cadence: '绑定缓存 30m',
+      desc: '非持久化单实例 WKWebView（已剥离 WebRTC，<1s）采集 UA/Client Hints 一致性、WebGL 4×4 真实着色器与 Canvas FNV-1a 哈希。' },
+
+    { id: 'gate.process_integrity', domain: 'gate', name: '受保护进程与安装入口完整性', tier: 'L1', hard: true, cadence: '每 2s 现采',
+      desc: '完整枚举当前用户 Claude Desktop / Code 进程，核对内核微秒启动时间戳与已发现安装入口，不漏网不误杀无关 Node 进程。' },
+    { id: 'gate.state_permit', domain: 'gate', name: '守护状态、写入权与配置指纹闭环', tier: 'L1', hard: true, cadence: '2s + SessionGate',
+      desc: '验证独占 StateWriter 文件锁、SessionGate 双向 UID 与可执行路径核验，以及 SessionPermit.configFingerprint 强一致。' },
+    { id: 'gate.cli_env', domain: 'gate', name: 'CLI 安装冲突与环境变量卫生', tier: 'L2', hard: false, cadence: '零网络现采',
+      desc: '检测是否存在多份不同真实路径的 Claude Code 安装冲突，并审计 7 个认证/端点覆盖环境变量名（仅列键名，绝不读取变量值）。' }
+  ];
+
+  // Realistic, privacy-safe RFC 5737 documentation IPs
+  const SCENARIOS = {
+    tun_ok: {
+      id: 'tun_ok',
+      label: 'TUN 正常放行',
+      shortLabel: 'TUN · 全绿',
+      protectionEnabled: true,
+      lockedReason: null,
+      transportMode: 'tunnel',
+      transportSummary: '隧道网卡 utun4 在线 · 8 个核心域名全量经隧道转发',
+      targetCountry: 'JP',
+      exit: {
+        domesticIP: '198.51.100.24',
+        domesticGeo: '中国 · 广东深圳 · 电信',
+        cloudflareIP: '203.0.113.42',
+        cloudflareCountry: 'JP',
+        cloudflareGeo: '日本 · 东京',
+        claudeIP: '203.0.113.42',
+        claudeCountry: 'JP',
+        claudeGeo: '日本 · 东京 · 东京都',
+        trustScore: 94,
+        provider: 'Net.Coffee',
+        asn: 'AS2516',
+        org: 'KDDI Corporation',
+        cidr: '203.0.113.0/24',
+        networkType: '住宅宽带 / ISP',
+        isResidential: true,
+        riskFlags: { vpn: false, proxy: false, tor: false, crawler: false, abuser: false, blacklist: 0 }
+      },
+      processes: {
+        summary: '已核实 1 个 Claude Desktop 进程（PID 41820）与 1 个 Claude Code 终端会话',
+        desktopAvailable: true,
+        desktopPath: '/Applications/Claude.app',
+        cliAvailable: true,
+        cliPath: '/opt/homebrew/bin/claude'
+      },
+      nics: [
+        { name: 'Wi-Fi', iface: 'en0', priority: 1, state: 'active', mode: '静态 DNS', staticDNS: ['1.1.1.1', '9.9.9.9'], scopedDNS: ['1.1.1.1', '9.9.9.9'], status: 'pass', note: '境外公共 DNS，未命中受限网段' },
+        { name: 'USB 10/100/1000 LAN', iface: 'en7', priority: 2, state: 'disconnected', mode: 'DHCP 自动获取', staticDNS: [], scopedDNS: [], status: 'warn', note: '未连接但未停用，接网后可能通过 DHCP 下发本地 DNS' },
+        { name: 'Thunderbolt Ethernet', iface: 'en5', priority: 3, state: 'disabled', mode: '已停用 (*)', staticDNS: ['223.5.5.5'], scopedDNS: [], status: 'skip', note: '网卡已在系统中停用，仅展示不触发告警' }
+      ],
+      results: {
+        'net.transport': { raw: 'pass', summary: 'utun4 完整接管 · 8/8 核心域路由安全', evidence: ['活动路径：TUN 隧道接口 utun4（已在线）', '1.1.1.1 与 8.8.8.8 路由均指向 utun4', '已验证 8 个 Claude 核心域名无绕过例外', '未检测到 PAC 或按网卡冲突代理配置'] },
+        'net.path_stability': { raw: 'pass', summary: '路径连续稳定 · 42 分钟无漂移', evidence: ['当前路径与上次确认路径完全一致（tunnel:utun4）', '本会话周期内未发生代理/隧道模式互切'] },
+        'egress.country': { raw: 'pass', summary: 'JP 与目标 JP 一致 · 184 ms', evidence: ['主源 www.cloudflare.com/cdn-cgi/trace 响应 184 ms', '出口国家码 JP 匹配目标设置 JP', '单调时钟新鲜度：3.2 秒前（≤25s 阈值）'] },
+        'egress.restricted': { raw: 'pass', summary: '非 10 国受限区 · 离线 CN CIDR 未命中', evidence: ['目标出口 IP 未落入内置 6,204 段 APNIC CN IPv4 表', '国家码 JP 不在 10 国受限名单（CN/HK/MO/RU/KP/IR/SY/CU/BY/VE）'] },
+        'egress.ip_pin': { raw: 'pass', summary: '未启用固定出口 IP', evidence: ['当前配置 pinEnabled = false', '同地区出口 IP 变动时仅记录历史并提醒，不触发急停'] },
+        'egress.consistency': { raw: 'pass', summary: 'Cloudflare 与 Claude AI 出口完全一致', evidence: ['claude.ai/cdn-cgi/trace → JP（__CLAUDE_IP__）', '1.1.1.1/cdn-cgi/trace → JP（__CF_IP__）', '国内参照 IP 仅用于展示对比，不参与门禁判定'] },
+        'egress.ip_churn': { raw: 'pass', summary: '近 48h 仅 1 个出口 IP · 稳定无抖动', evidence: ['48 小时内不同公网出口 IP 数量：1（阈值 ≥3 触发告警）', '最近一次出口记录与当前一致'] },
+        'egress.ecosystem': { raw: 'pass', summary: '3 端点均可达 · 均延迟 218 ms · 官方正常', evidence: ['claude.ai/cdn-cgi/trace · HTTP 200 · 196 ms', 'api.anthropic.com/v1/models · HTTP 401（TLS 可达）· 241 ms', 'www.anthropic.com/cdn-cgi/trace · HTTP 200 · 217 ms', '官方状态页：All Systems Operational (none)'] },
+        'ip.trust_score': { raw: 'pass', summary: '信任评分 94 / 100（优质 · Net.Coffee）', evidence: ['主信誉源：Net.Coffee（缓存命中，剩余 TTL 7m 12s）', '综合纯净度分值：94（≥80 为通过）', '分数不能单独保证账号权限，仅作为环境健康依据'] },
+        'ip.risk_flags': { raw: 'pass', summary: '5 项风险标记全部清洁 · 黑名单 0 命中', evidence: ['VPN: false · Proxy: false · Tor: false', 'Crawler: false · Abuser: false · Blacklist: 0', '关键字段全部显式返回，无缺失'] },
+        'ip.network_type': { raw: 'pass', summary: '住宅宽带 / ISP · AS2516 KDDI', evidence: ['属性判定：Residential / Cable-DSL-ISP', 'ASN：AS2516 · KDDI Corporation', '归属网段：__CIDR__'] },
+        'leak.ipv6': { raw: 'pass', summary: '活跃物理网卡 IPv6 已关闭 · 无旁路路由', evidence: ['Wi-Fi (en0)：IPv6 Off', '未检测到非隧道网卡全局单播 2000::/3 地址', 'route -n get -inet6 2606:4700:4700::1111：无直连默认路由'] },
+        'leak.nic_dns': { raw: 'warn', summary: '活跃卡安全 · 1 块未连接备用网卡为 DHCP', evidence: ['活跃物理网卡 Wi-Fi (en0) 静态配置境外 DNS 1.1.1.1 / 9.9.9.9', '未连接但未停用的 USB LAN (en7) 仍为 DHCP 自动获取，接入网线后存在泄露风险', '已停用网卡 Thunderbolt Ethernet (en5) 仅展示不告警'] },
+        'leak.dns': { raw: 'pass', summary: '2 个递归解析器全部归属日本（非受限）', evidence: ['随机子域探针 *.d.ip.net.coffee 回收 2 个解析器', '解析器 1：203.0.113.53 · 日本 东京 · Cloudflare JP', '解析器 2：203.0.113.54 · 日本 大阪 · Cloudflare JP'] },
+        'leak.webrtc_udp': { raw: 'pass', summary: '4 源 RFC 5389 STUN 均与出口 IP 一致', evidence: ['stun.miwifi.com:3478 → __CLAUDE_IP__（匹配）', 'stun.chat.bilibili.com:3478 → __CLAUDE_IP__（匹配）', 'stun.l.google.com:19302 → __CLAUDE_IP__（匹配）', 'stun.cloudflare.com:3478 → __CLAUDE_IP__（匹配）'] },
+        'fp.timezone': { raw: 'pass', summary: 'Asia/Tokyo（UTC+9）与出口及 WebKit 一致', evidence: ['系统时区：Asia/Tokyo（UTC+09:00）', 'WebKit Intl 时区：Asia/Tokyo（交叉一致）', '出口目标时区：Asia/Tokyo（偏移 0 分钟）'] },
+        'fp.locale_lang': { raw: 'pass', summary: 'en_JP / en-US 与目标环境协调', evidence: ['系统 AppleLocale：en_JP', 'Claude Desktop AppleLanguages：en-US', 'WebKit navigator.languages：en-US, ja-JP'] },
+        'fp.host_device': { raw: 'pass', summary: 'Apple M3 Max 物理机 · 无虚拟化与中文字体包', evidence: ['kern.hv_vmm_present = 0（原生宿主机）', 'GPU：Apple M3 Max（Metal 硬件加速）', '用户字体目录未检出 Windows/第三方中文字体包'] },
+        'fp.browser_render': { raw: 'pass', summary: 'WebGL / Canvas 硬件渲染正常 · 耗时 420 ms', evidence: ['非持久化 WKWebView（已剥离 WebRTC）执行耗时 420 ms', 'WebGL 着色器 #115dc9 像素回读一致 · 渲染器 Apple GPU', 'Canvas 2D FNV-1a：0x8f4a21c9 · UA 与平台一致'] },
+        'gate.process_integrity': { raw: 'pass', summary: '受保护目标全部核实 · 零未核实候选', evidence: ['已核实进程：Claude Desktop（PID 41820，内核启动时间已锁定）', '已核实安装入口：/Applications/Claude.app、/opt/homebrew/bin/claude'] },
+        'gate.state_permit': { raw: 'pass', summary: '状态写入锁独占有效 · 配置指纹已闭环', evidence: ['StateWriter 独占锁已持有（0o700 目录健康）', 'SessionGate 双向 UID 校验就绪 · configFingerprint 匹配'] },
+        'gate.cli_env': { raw: 'pass', summary: '单一 CLI 安装 · 7 项认证覆盖变量全净', evidence: ['CLI 真实安装数：1（/opt/homebrew/bin/claude）', '已审计 7 项 ANTHROPIC_* / CLAUDE_CODE_* 变量键名：零命中'] }
+      },
+      policyOverrides: {}
+    },
+
+    https_warn: {
+      id: 'https_warn',
+      label: '系统 HTTPS 代理（存在告警）',
+      shortLabel: 'HTTPS · 告警',
+      protectionEnabled: true,
+      lockedReason: null,
+      transportMode: 'systemHTTPS',
+      transportSummary: 'macOS 系统静态 HTTPS 代理 127.0.0.1:7897（TCP 可达）',
+      targetCountry: 'US',
+      exit: {
+        domesticIP: '198.51.100.24',
+        domesticGeo: '中国 · 广东深圳 · 电信',
+        cloudflareIP: '192.0.2.88',
+        cloudflareCountry: 'US',
+        cloudflareGeo: '美国 · 圣何塞',
+        claudeIP: '192.0.2.88',
+        claudeCountry: 'US',
+        claudeGeo: '美国 · 加利福尼亚 · 圣何塞',
+        trustScore: 74,
+        provider: 'Net.Coffee',
+        asn: 'AS13335',
+        org: 'Cloudflare / DataCenter Edge',
+        cidr: '192.0.2.0/24',
+        networkType: '数据中心 / 机房',
+        isResidential: false,
+        riskFlags: { vpn: false, proxy: false, tor: false, crawler: false, abuser: false, blacklist: 0 }
+      },
+      processes: {
+        summary: '已核实安装入口，当前无运行中的 Claude 进程（系统代理模式下 CLI 需经 Mori 启动）',
+        desktopAvailable: true,
+        desktopPath: '/Applications/Claude.app',
+        cliAvailable: true,
+        cliPath: '/Users/dev/.local/bin/claude'
+      },
+      nics: [
+        { name: 'Wi-Fi', iface: 'en0', priority: 1, state: 'active', mode: 'DHCP 自动获取', staticDNS: [], scopedDNS: ['192.168.1.1'], status: 'warn', note: '活跃网卡使用局域网路由器私网 DNS（开启严格模式将升级为失败）' },
+        { name: 'USB 10/100/1000 LAN', iface: 'en7', priority: 2, state: 'disconnected', mode: '静态 DNS', staticDNS: ['1.1.1.1'], scopedDNS: [], status: 'pass', note: '未连接，已预配境外公共 DNS' },
+        { name: 'Thunderbolt Ethernet', iface: 'en5', priority: 3, state: 'disabled', mode: '已停用 (*)', staticDNS: [], scopedDNS: [], status: 'skip', note: '已停用，不参与判定' }
+      ],
+      results: {
+        'net.transport': { raw: 'pass', summary: '系统 HTTPS 代理 127.0.0.1:7897 可达 · 8/8 域受控', evidence: ['活动路径：systemHTTPS://127.0.0.1:7897（TCP 握手 2 ms）', 'ExceptionsList 仅含合法 RFC1918 私网段', '8 个 Claude 核心域名均命中 HTTPS 代理', '注意：终端 Claude Code 必须经 Mori 启动以继承代理环境变量'] },
+        'net.path_stability': { raw: 'pass', summary: '代理端点稳定无切换', evidence: ['端点 127.0.0.1:7897 持续稳定'] },
+        'egress.country': { raw: 'pass', summary: 'US 与目标 US 一致 · 262 ms', evidence: ['主源 www.cloudflare.com/cdn-cgi/trace 响应 262 ms', '出口国家 US 与目标 US 一致'] },
+        'egress.restricted': { raw: 'pass', summary: '非 10 国受限区 · 离线 CN 表未命中', evidence: ['出口 IP 未命中 APNIC CN IPv4 段，国家 US 合规'] },
+        'egress.ip_pin': { raw: 'pass', summary: '未启用固定出口 IP', evidence: ['pinEnabled = false'] },
+        'egress.consistency': { raw: 'pass', summary: 'Cloudflare 与 Claude AI 出口一致（US）', evidence: ['claude.ai → US (__CLAUDE_IP__)', '1.1.1.1 → US (__CF_IP__)'] },
+        'egress.ip_churn': { raw: 'warn', summary: '近 48h 出现 3 个不同出口 IP · 存在抖动', evidence: ['48 小时内不同出口 IP 计数：3（已达抖动告警阈值 ≥3）', '建议检查代理策略组是否开启了自动测速轮换'] },
+        'egress.ecosystem': { raw: 'pass', summary: '3 端点均可达 · 均延迟 310 ms · 官方正常', evidence: ['claude.ai 295 ms · api.anthropic.com 324 ms · anthropic.com 311 ms', '官方服务状态：none'] },
+        'ip.trust_score': { raw: 'warn', summary: '信任评分 74 / 100（中等 · Net.Coffee）', evidence: ['评分处于 25–79 警告区间，可能属于共享机房段'] },
+        'ip.risk_flags': { raw: 'pass', summary: '5 项高危标记清洁 · 黑名单 0 命中', evidence: ['VPN/Proxy/Tor/Crawler/Abuser 均为 false'] },
+        'ip.network_type': { raw: 'warn', summary: '机房 / 数据中心 IP · AS13335', evidence: ['判定为 Datacenter（规则规定机房属性仅告警，永不判失败）', '网段：__CIDR__'] },
+        'leak.ipv6': { raw: 'pass', summary: '活跃网卡 IPv6 已关闭', evidence: ['Wi-Fi (en0)：IPv6 Off · 无非隧道全局 IPv6 路由'] },
+        'leak.nic_dns': { raw: 'warn', summary: '活跃卡 Wi-Fi (en0) 使用私网路由器 DNS 192.168.1.1', evidence: ['scutil --dns scoped(en0) 检出 192.168.1.1（局域网路由器转发，上游未知）', '若在「出口与规则」开启「严格物理网卡 DNS」，此项将自动升级为 fail'] },
+        'leak.dns': { raw: 'pass', summary: '1 个递归解析器归属美国（非受限）', evidence: ['解析器：192.0.2.53 · 美国 圣何塞'] },
+        'leak.webrtc_udp': { raw: 'warn', summary: 'HTTPS 代理不接管 UDP · 默认未盲发直连包', manualStunAvailable: true, stunTested: false, evidence: ['当前为 .systemHTTPS 模式，HTTP(S) 代理无法代理 UDP STUN', '为防止向公网直发包暴露真实住宅 IP，默认已跳过自动探测并标告警', '如需确认本地防火墙是否拦截 UDP，可点击行内「强制实测 UDP」'] },
+        'fp.timezone': { raw: 'warn', summary: '系统时区 Asia/Tokyo 与美国出口偏移 16 小时', evidence: ['系统时区：Asia/Tokyo (UTC+9)', 'WebKit 时区：Asia/Tokyo', '出口目标时区：America/Los_Angeles (UTC-8)，偏移超过 ±60 分钟'] },
+        'fp.locale_lang': { raw: 'warn', summary: 'Claude Desktop 首选语言为 zh-Hans（与 US 不符）', evidence: ['com.anthropic.claudefordesktop AppleLanguages: zh-Hans', '系统 AppleLocale: zh_CN', '建议调整客户端语言以贴合目标地区 US'] },
+        'fp.host_device': { raw: 'pass', summary: '物理宿主机 · 无虚拟化特征', evidence: ['kern.hv_vmm_present = 0 · Apple M3 Max'] },
+        'fp.browser_render': { raw: 'pass', summary: 'WebGL / Canvas 校验通过 · 455 ms', evidence: ['硬件渲染正常 · 无软渲染器特征 · UA 一致'] },
+        'gate.process_integrity': { raw: 'pass', summary: '安装入口完整 · 进程枚举已核实', evidence: ['Desktop 与 CLI 安装入口均已确认'] },
+        'gate.state_permit': { raw: 'pass', summary: '独占写入锁与配置指纹均健康', evidence: ['SessionGate 监听正常 · 指纹一致'] },
+        'gate.cli_env': { raw: 'warn', summary: '检出 1 个认证覆盖变量：ANTHROPIC_BASE_URL', evidence: ['终端环境扫描命中变量名：ANTHROPIC_BASE_URL（按隐私规范严禁读取或记录其值）', '单一 CLI 安装，无多版本冲突'] }
+      },
+      policyOverrides: {}
+    },
+
+    l1_locked: {
+      id: 'l1_locked',
+      label: 'L1 急停锁定（命中受限区）',
+      shortLabel: 'L1 · 已锁定',
+      protectionEnabled: true,
+      lockedReason: 'L1 硬门禁触发急停：主出口 IP 命中 10 国受限地区（离线 APNIC CN IPv4 段）且与目标地区 JP 不一致。已终止受保护进程，请修复代理后手动重新检查并解锁。',
+      transportMode: 'tunnel',
+      transportSummary: '隧道网卡 utun4 在线，但节点出口已回落至受限地区',
+      targetCountry: 'JP',
+      exit: {
+        domesticIP: '198.51.100.24',
+        domesticGeo: '中国 · 广东深圳 · 电信',
+        cloudflareIP: '198.51.100.24',
+        cloudflareCountry: 'CN',
+        cloudflareGeo: '中国 · 广东深圳',
+        claudeIP: '198.51.100.24',
+        claudeCountry: 'CN',
+        claudeGeo: '中国 · 广东深圳（受限）',
+        trustScore: 0,
+        provider: 'Net.Coffee',
+        asn: 'AS4134',
+        org: 'CHINANET-BACKBONE',
+        cidr: '198.51.100.0/24',
+        networkType: '受限地区直连',
+        isResidential: true,
+        riskFlags: { vpn: false, proxy: false, tor: false, crawler: false, abuser: false, blacklist: 0 }
+      },
+      processes: {
+        summary: '急停已完成：已终止 1 个 Claude Desktop 进程，锁定期间持续阻止任何入口重启',
+        desktopAvailable: true,
+        desktopPath: '/Applications/Claude.app',
+        cliAvailable: true,
+        cliPath: '/opt/homebrew/bin/claude'
+      },
+      nics: [
+        { name: 'Wi-Fi', iface: 'en0', priority: 1, state: 'active', mode: 'DHCP 自动获取', staticDNS: [], scopedDNS: ['223.5.5.5', '119.29.29.29'], status: 'fail', note: '实时 DHCP DNS 命中离线 CN IPv4 列表（223.5.5.5）' },
+        { name: 'USB 10/100/1000 LAN', iface: 'en7', priority: 2, state: 'disconnected', mode: '静态 DNS', staticDNS: ['1.1.1.1'], scopedDNS: [], status: 'pass', note: '未连接，境外公共 DNS' },
+        { name: 'Thunderbolt Ethernet', iface: 'en5', priority: 3, state: 'disabled', mode: '已停用 (*)', staticDNS: [], scopedDNS: [], status: 'skip', note: '已停用' }
+      ],
+      results: {
+        'net.transport': { raw: 'pass', summary: 'utun4 在线（隧道本身存在，但分流规则回落直连）', evidence: ['隧道网卡 utun4 在线，但出口地址已退回国内运营商段'] },
+        'net.path_stability': { raw: 'pass', summary: '传输路径未切换', evidence: ['transport 维持 tunnel:utun4'] },
+        'egress.country': { raw: 'fail', summary: '主出口 CN 与目标 JP 不一致（已触发急停）', evidence: ['Cloudflare trace 返回 loc=CN，目标地区要求 JP', 'L1 Hard 项失败 → 立即执行 Decision.trip 急停并锁定'] },
+        'egress.restricted': { raw: 'fail', summary: '命中 10 国受限地区（CN）及离线 APNIC CN 段', evidence: ['离线二分表 OfflineCNIPv4 命中（零外网延迟拦截）', '国家码 CN 命中 10 国受限红线表 → 强制锁定'] },
+        'egress.ip_pin': { raw: 'pass', summary: '未启用固定出口 IP', evidence: ['pinEnabled = false'] },
+        'egress.consistency': { raw: 'fail', summary: 'claude.ai 出口落入受限地区 CN', evidence: ['claude.ai/cdn-cgi/trace → CN（__CLAUDE_IP__）', '受限区硬阻断'] },
+        'egress.ip_churn': { raw: 'warn', summary: '出口 IP 突发变更至受限网段', evidence: ['与上次记录 203.0.113.42 不同'] },
+        'egress.ecosystem': { raw: 'fail', summary: 'claude.ai TLS 握手超时（直连受阻）', evidence: ['claude.ai 连接重置 · api.anthropic.com 超时'] },
+        'ip.trust_score': { raw: 'fail', summary: '受限地区强制 0 / 100 分', evidence: ['规则规定：命中 10 国受限区一律强制 0 分并判 fail'] },
+        'ip.risk_flags': { raw: 'unknown', summary: '受限直连下信誉源不可用（未知）', evidence: ['未能取得完整风控字段，按 fail-closed 标为未知'] },
+        'ip.network_type': { raw: 'pass', summary: 'ISP 运营商网络 · AS4134', evidence: ['CHINANET-BACKBONE（受限区已由 egress.restricted 拦截）'] },
+        'leak.ipv6': { raw: 'fail', summary: '检出非隧道全局 IPv6 默认路由', evidence: ['Wi-Fi (en0) IPv6 为 Automatic，存在 240e::/16 直连风险'] },
+        'leak.nic_dns': { raw: 'fail', summary: '活跃网卡 Wi-Fi (en0) 命中中国大陆 DNS 223.5.5.5', evidence: ['scutil --dns scoped(en0) 返回 223.5.5.5 / 119.29.29.29', '命中 OfflineCNIPv4 国内 DNS 列表'] },
+        'leak.dns': { raw: 'fail', summary: '权威递归 DNS 出口归属中国大陆（CN）', evidence: ['递归解析器 198.51.100.53 归属 CN，存在 DNS 泄露'] },
+        'leak.webrtc_udp': { raw: 'fail', summary: 'STUN 暴露本地公网 IP（CN）', evidence: ['miwifi / bilibili STUN 返回本地直连地址'] },
+        'fp.timezone': { raw: 'fail', summary: '系统时区 Asia/Shanghai 命中敏感时区', evidence: ['当前系统时区为 Asia/Shanghai，规则强制判 fail'] },
+        'fp.locale_lang': { raw: 'warn', summary: '客户端语言 zh-Hans 与目标 JP 不符', evidence: ['检测到中文首选语言'] },
+        'fp.host_device': { raw: 'pass', summary: '物理宿主机 · 正常', evidence: ['Apple M3 Max · 非虚拟机'] },
+        'fp.browser_render': { raw: 'pass', summary: 'WebKit 硬件渲染正常', evidence: ['WebGL 与 Canvas 校验通过'] },
+        'gate.process_integrity': { raw: 'pass', summary: '已终止全部 1 个受保护进程', evidence: ['急停核验通过：当前 0 个 Claude 进程残留'] },
+        'gate.state_permit': { raw: 'fail', summary: '门禁已持久化锁定 · 需手动恢复', evidence: ['lockedReason 已落盘，SessionGate 拒绝发放新许可'] },
+        'gate.cli_env': { raw: 'pass', summary: 'CLI 安装与环境变量干净', evidence: ['无冲突安装与覆盖变量'] }
+      },
+      policyOverrides: {}
+    },
+
+    l2_block: {
+      id: 'l2_block',
+      label: 'L2 门禁阻断（物理网卡国内 DNS）',
+      shortLabel: 'L2 · 仅阻启动',
+      protectionEnabled: true,
+      lockedReason: null,
+      transportMode: 'tunnel',
+      transportSummary: '隧道网卡 utun4 在线 · L1 硬门禁全部通过（运行中进程保持运行不急停）',
+      targetCountry: 'JP',
+      exit: {
+        domesticIP: '198.51.100.24',
+        domesticGeo: '中国 · 广东深圳 · 电信',
+        cloudflareIP: '203.0.113.42',
+        cloudflareCountry: 'JP',
+        cloudflareGeo: '日本 · 东京',
+        claudeIP: '203.0.113.42',
+        claudeCountry: 'JP',
+        claudeGeo: '日本 · 东京 · 东京都',
+        trustScore: 91,
+        provider: 'Net.Coffee',
+        asn: 'AS2516',
+        org: 'KDDI Corporation',
+        cidr: '203.0.113.0/24',
+        networkType: '住宅宽带 / ISP',
+        isResidential: true,
+        riskFlags: { vpn: false, proxy: false, tor: false, crawler: false, abuser: false, blacklist: 0 }
+      },
+      processes: {
+        summary: 'L1 运行健康：1 个运行中的 Claude Desktop 进程保留不急停，但 L2 门禁已阻止新启动',
+        desktopAvailable: true,
+        desktopPath: '/Applications/Claude.app',
+        cliAvailable: true,
+        cliPath: '/opt/homebrew/bin/claude'
+      },
+      nics: [
+        { name: 'Wi-Fi', iface: 'en0', priority: 1, state: 'active', mode: '静态 DNS', staticDNS: ['223.5.5.5', '114.114.114.114'], scopedDNS: ['223.5.5.5', '114.114.114.114'], status: 'fail', note: '活跃物理网卡配置了国内公共 DNS（命中 OfflineCNIPv4）' },
+        { name: 'USB 10/100/1000 LAN', iface: 'en7', priority: 2, state: 'active', mode: '静态 DNS', staticDNS: ['1.1.1.1'], scopedDNS: ['1.1.1.1'], status: 'pass', note: '第二块活跃有线网卡 DNS 安全（1.1.1.1）' },
+        { name: 'Thunderbolt Ethernet', iface: 'en5', priority: 3, state: 'disabled', mode: '已停用 (*)', staticDNS: [], scopedDNS: [], status: 'skip', note: '已停用，不告警' }
+      ],
+      results: null, // inherits from tun_ok with leak.nic_dns = fail and action = block
+      policyOverrides: { 'leak.nic_dns': 'block' },
+      resultOverrides: {
+        'leak.nic_dns': { raw: 'fail', summary: '活跃网卡 Wi-Fi (en0) 命中中国大陆 DNS 223.5.5.5（策略已设为阻断）', evidence: ['Wi-Fi (en0) 活跃：静态与 scoped DNS 均为 223.5.5.5 / 114.114.114.114 → fail', 'USB LAN (en7) 活跃：1.1.1.1 → pass', '策略设置为「阻断」：L2 门禁阻止新启动与解锁，但绝不触发 L1 进程急停（AC-03）'] }
+      }
+    }
+  };
+
+  // Fill l2_block inherited results cleanly
+  SCENARIOS.l2_block.results = Object.assign(
+    JSON.parse(JSON.stringify(SCENARIOS.tun_ok.results)),
+    SCENARIOS.l2_block.resultOverrides
+  );
+
+  const INITIAL_HISTORY = [
+    { time: '今日 21:18', ip: '203.0.113.42', country: 'JP', city: 'Tokyo', score: 94, transport: 'utun4' },
+    { time: '今日 14:05', ip: '203.0.113.42', country: 'JP', city: 'Tokyo', score: 94, transport: 'utun4' },
+    { time: '昨日 23:41', ip: '192.0.2.88', country: 'US', city: 'San Jose', score: 74, transport: 'HTTPS :7897' },
+    { time: '昨日 16:12', ip: '203.0.113.19', country: 'JP', city: 'Osaka', score: 89, transport: 'utun4' },
+    { time: '11-30 19:20', ip: '198.51.100.77', country: 'SG', city: 'Singapore', score: 86, transport: 'utun4' },
+    { time: '11-29 10:08', ip: '203.0.113.42', country: 'JP', city: 'Tokyo', score: 94, transport: 'utun4' }
+  ];
+
+  const INITIAL_EVENTS = [
+    { id: 1, time: '21:24:12', cat: 'audit', level: 'pass', text: 'L2 统一门禁全检完成：8/8 硬门禁通过，13/14 可配通过，1 项告警（leak.nic_dns 备用网卡 DHCP）。' },
+    { id: 2, time: '21:24:10', cat: 'audit', level: 'info', text: 'IP 信誉与 ASN 命中绑定缓存（configFingerprint #7a9c4e12，TTL 剩余 7m12s）。' },
+    { id: 3, time: '21:18:04', cat: 'gate', level: 'pass', text: '启动门禁通过：已签发 SessionPermit 并启动 Claude Desktop（PID 41820）。' },
+    { id: 4, time: '21:15:30', cat: 'policy', level: 'info', text: '用户启用保护模式。L1 本机每 2 秒、出口每 10 秒实时守卫已激活。' },
+    { id: 5, time: '21:14:52', cat: 'process', level: 'info', text: '安装入口发现完成：Claude Desktop (/Applications/Claude.app) 与 Claude Code (/opt/homebrew/bin/claude) 均已核实。' },
+    { id: 6, time: '20:42:11', cat: 'policy', level: 'warn', text: '从旧版 coffee-history.json 只读迁移 6 条出口历史至 exit-history.json（原件已完整保留）。' }
+  ];
+
+  function createDefaultPolicy() {
+    const actions = {};
+    CHECK_DEFS.forEach(c => { if (!c.hard) actions[c.id] = 'warn'; });
+    return {
+      preset: 'balanced',
+      actions,
+      strictNicDNS: false,
+      requireExactMultiTargetIP: false,
+      udpBlockedPolicy: false,
+      provider: 'netCoffee',
+      enableASNFallback: true,
+      customUrl: 'https://reputation.example.net/v1/ip/{ip}',
+      customKeyConfigured: true,
+      customThreshold: 70,
+      customCacheDays: 3,
+      ip2proxyPath: '~/Library/Application Support/Mori/IP2PROXY-LITE-PX11.BIN'
+    };
+  }
+
+  // Deterministic lightweight fingerprint for live configFingerprint badge
+  function computeFingerprint(settings, policy) {
+    const str = JSON.stringify({
+      c: settings.country, pin: settings.pinEnabled ? settings.pinnedIP : '',
+      a: policy.actions, s: policy.strictNicDNS, e: policy.requireExactMultiTargetIP,
+      u: policy.udpBlockedPolicy, p: policy.provider, af: policy.enableASNFallback,
+      u2: policy.customUrl, t: policy.customThreshold, d: policy.customCacheDays
+    });
+    let h1 = 0x811c9dc5, h2 = 0x9e3779b9;
+    for (let i = 0; i < str.length; i++) {
+      h1 ^= str.charCodeAt(i);
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= str.charCodeAt(i) + i;
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    return ((h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0')).slice(0, 12);
+  }
+
+  function maskIP(text, hide) {
+    if (!hide || !text) return text;
+    return String(text)
+      .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?:\/\d{1,2})?\b/g, '••••••••')
+      .replace(/\b(?:[0-9a-fA-F]{1,4}:){2,}[0-9a-fA-F:]*\b/g, '••••••••');
+  }
+
+  function evaluateAll(scenario, settings, policy, runtimeOverrides) {
+    const items = CHECK_DEFS.map(def => {
+      const base = scenario.results[def.id] || { raw: 'unknown', summary: '尚未检测', evidence: [] };
+      const override = runtimeOverrides && runtimeOverrides[def.id];
+      const merged = override ? Object.assign({}, base, override) : base;
+      const action = def.hard ? 'hard' : (policy.actions[def.id] || 'warn');
+
+      let effectiveStatus = merged.raw;
+      let summary = merged.summary;
+      let evidence = (merged.evidence || []).map(line =>
+        line
+          .replace(/__CLAUDE_IP__/g, scenario.exit.claudeIP)
+          .replace(/__CF_IP__/g, scenario.exit.cloudflareIP)
+          .replace(/__CIDR__/g, scenario.exit.cidr)
+      );
+
+      // Dynamic policy effects
+      if (!def.hard && action === 'skip') {
+        effectiveStatus = 'skip';
+        summary = '已跳过（零发包，不执行探测）';
+        evidence = ['当前策略为「跳过」，本轮 L2 检查严格跳过此探针（调用次数 = 0）', '灰色跳过态不会被视为绿色通过'];
+      } else {
+        if (def.id === 'leak.nic_dns' && policy.strictNicDNS && scenario.nics.some(n => n.state === 'active' && n.status === 'warn')) {
+          effectiveStatus = 'fail';
+          summary = '严格模式已启：活跃网卡 Wi-Fi (en0) 私网路由器 DNS 升为失败';
+          evidence = ['已开启「严格物理网卡 DNS」开关：活跃网卡使用 192.168.1.1 路由器私网 DNS 由 warn 升级为 fail'].concat(evidence);
+        }
+        if (def.id === 'leak.webrtc_udp' && policy.udpBlockedPolicy && merged.raw === 'warn' && !merged.manualStunAvailable) {
+          effectiveStatus = 'pass';
+          summary = '已启用「节点禁用 UDP 策略」· 无暴露候选';
+        }
+        if (def.id === 'egress.ip_pin' && settings.pinEnabled && settings.pinnedIP && settings.pinnedIP !== scenario.exit.claudeIP) {
+          effectiveStatus = 'fail';
+          summary = `固定出口 IP 不匹配（当前 ${scenario.exit.claudeIP} ≠ 设定 ${settings.pinnedIP}）`;
+        }
+        if (def.id === 'egress.country' && settings.country && settings.country !== scenario.exit.claudeCountry) {
+          effectiveStatus = 'fail';
+          summary = `出口国家 ${scenario.exit.claudeCountry} 与目标地区 ${settings.country} 不一致`;
+        }
+        if ((def.id === 'ip.trust_score' || def.id === 'ip.risk_flags' || def.id === 'ip.network_type') && policy.provider === 'disabled') {
+          effectiveStatus = 'unknown';
+          summary = 'IP 信誉源已关闭（未知，绝不伪装通过）';
+        }
+      }
+
+      const blocking = (def.hard && (effectiveStatus === 'fail' || effectiveStatus === 'unknown'))
+        || (!def.hard && action === 'block' && (effectiveStatus === 'fail' || effectiveStatus === 'unknown'));
+
+      return {
+        ...def,
+        action,
+        status: effectiveStatus,
+        summary,
+        evidence,
+        blocking,
+        manualStunAvailable: Boolean(merged.manualStunAvailable && action !== 'skip'),
+        stunTested: Boolean(merged.stunTested)
+      };
+    });
+
+    // Aggregate L1 & L2 decisions strictly matching SPEC Section 2
+    const l1Items = items.filter(i => i.tier === 'L1');
+    const hardItems = items.filter(i => i.hard);
+    const cfgItems = items.filter(i => !i.hard);
+
+    const l1Fail = l1Items.find(i => i.status === 'fail');
+    const l1Unknown = l1Items.find(i => i.status === 'unknown');
+    const l2HardBlock = hardItems.find(i => i.status === 'fail' || i.status === 'unknown');
+    const l2CfgBlock = cfgItems.find(i => i.action === 'block' && (i.status === 'fail' || i.status === 'unknown'));
+    const anyWarn = items.find(i => i.status === 'warn' || (i.action === 'warn' && (i.status === 'fail' || i.status === 'unknown')));
+
+    let l1Decision = { kind: 'allow', reason: 'L1 实时守卫 7 项硬规则全部健康' };
+    if (l1Fail) l1Decision = { kind: 'trip', reason: `${l1Fail.name}：${l1Fail.summary}` };
+    else if (l1Unknown) l1Decision = { kind: 'wait', reason: `${l1Unknown.name}：${l1Unknown.summary}` };
+
+    let l2Decision = { kind: 'allow', reason: 'L1 + L2 门禁已就绪，允许受管启动 Claude Desktop 与 Claude Code' };
+    if (scenario.lockedReason || l1Fail) {
+      l2Decision = { kind: 'trip', reason: scenario.lockedReason || `${l1Fail.name}：${l1Fail.summary}` };
+    } else if (l2HardBlock) {
+      l2Decision = { kind: 'wait', reason: `硬门禁阻断 · ${l2HardBlock.name}：${l2HardBlock.summary}` };
+    } else if (l2CfgBlock) {
+      l2Decision = { kind: 'wait', reason: `L2 策略阻断（不急停运行中进程）· ${l2CfgBlock.name}：${l2CfgBlock.summary}` };
+    } else if (anyWarn) {
+      l2Decision = { kind: 'warn', reason: `门禁放行（含提醒）· ${anyWarn.name} 需关注` };
+    }
+
+    const counts = {
+      total: items.length,
+      hardTotal: hardItems.length,
+      hardPass: hardItems.filter(i => i.status === 'pass').length,
+      hardBlock: hardItems.filter(i => i.blocking).length,
+      cfgTotal: cfgItems.length,
+      cfgPass: cfgItems.filter(i => i.status === 'pass').length,
+      cfgWarn: cfgItems.filter(i => i.status === 'warn').length,
+      cfgFail: cfgItems.filter(i => i.status === 'fail').length,
+      cfgUnknown: cfgItems.filter(i => i.status === 'unknown').length,
+      cfgSkip: cfgItems.filter(i => i.status === 'skip').length,
+      cfgBlockActive: cfgItems.filter(i => i.blocking).length,
+      pass: items.filter(i => i.status === 'pass').length,
+      warn: items.filter(i => i.status === 'warn').length,
+      fail: items.filter(i => i.status === 'fail').length,
+      unknown: items.filter(i => i.status === 'unknown').length,
+      skip: items.filter(i => i.status === 'skip').length
+    };
+
+    const canLaunch = Boolean(scenario.protectionEnabled && !scenario.lockedReason && (l2Decision.kind === 'allow' || l2Decision.kind === 'warn'));
+    return { items, l1Decision, l2Decision, counts, canLaunch, fingerprint: computeFingerprint(settings, policy) };
+  }
+
+  function buildDiagnosticsJSON(scenario, settings, policy, evalRes) {
+    return JSON.stringify({
+      schema: 'mori.diagnostics.v1',
+      exportedAt: '2026-12-02T21:25:00+08:00',
+      appVersion: '0.6.5',
+      osVersion: 'macOS 15.2 (Apple Silicon)',
+      redacted: true,
+      redactionPolicy: '公网 IPv4/IPv6、CIDR、API Key、凭据与环境变量值已全部剥离',
+      configFingerprint: evalRes.fingerprint,
+      targetCountry: settings.country,
+      transportMode: scenario.transportMode,
+      provider: policy.provider,
+      apiKeyPresent: policy.provider === 'customHTTPS' ? policy.customKeyConfigured : false,
+      decisions: {
+        l1: evalRes.l1Decision.kind,
+        l2: evalRes.l2Decision.kind,
+        canLaunch: evalRes.canLaunch
+      },
+      summary: evalRes.counts,
+      checks: evalRes.items.map(i => ({
+        id: i.id,
+        domain: i.domain,
+        tier: i.tier,
+        enforcement: i.hard ? 'hard' : i.action,
+        status: i.status,
+        blocking: i.blocking,
+        summary: maskIP(i.summary, true)
+      })),
+      physicalNICs: scenario.nics.map(n => ({
+        service: n.name,
+        iface: n.iface,
+        state: n.state,
+        mode: n.mode,
+        status: n.status,
+        dnsCount: (n.scopedDNS.length || n.staticDNS.length)
+      }))
+    }, null, 2);
+  }
+
+  function runSimulation(type, settings) {
+    const map = {
+      '网络超时': {
+        l1: '等待网络确认（Decision.wait）',
+        proc: '保留运行中的 Claude 进程，不触发急停',
+        gate: '阻止新的受管启动，直到超时恢复',
+        lock: '未锁定'
+      },
+      '地区漂移': {
+        l1: 'L1 硬门禁失败（Decision.trip · egress.country）',
+        proc: '立即终止受保护的 Claude 进程（演练不执行）',
+        gate: '立即关闭启动门禁',
+        lock: '进入持久化锁定 → 需修复网络后手动检查并解锁'
+      },
+      '10国受限(CN)': {
+        l1: 'L1 硬门禁阻断（Decision.trip · egress.restricted 命中离线 APNIC CN 段）',
+        proc: '零外网延迟立即触发急停（演练不执行）',
+        gate: '强阻断启动与解锁，Trust Score 强制归零',
+        lock: '进入持久化锁定 → 即使随后切回非受限节点仍需手动解锁'
+      },
+      'IP 不匹配': {
+        l1: 'L1 硬门禁失败（Decision.trip · egress.ip_pin）',
+        proc: '立即终止受保护进程（演练不执行）',
+        gate: '拒绝放行启动许可',
+        lock: '进入持久化锁定 → 校验恢复后手动解锁'
+      },
+      '代理退出': {
+        l1: 'L1 硬门禁失败（Decision.trip · net.transport ECONNREFUSED）',
+        proc: '立即急停受保护进程（演练不执行）',
+        gate: '拒绝放行启动许可',
+        lock: '进入持久化锁定 → 恢复代理并验证 8 域路由后解锁'
+      },
+      'L2 可配项阻断': {
+        l1: 'L1 实时守卫保持 Allow（7 项硬规则全部健康）',
+        proc: '保留运行中的 Claude 进程，绝不触发 L1 急停（验证 AC-03 边界分离）',
+        gate: 'L2 启动门禁返回 Decision.wait，明确阻止新启动与解锁并点名 leak.nic_dns',
+        lock: '未触发急停锁定'
+      }
+    };
+    const r = map[type] || map['网络超时'];
+    return [
+      `模拟场景：${type}（目标地区 ${settings.country}）`,
+      `L1 实时守卫：${r.l1}`,
+      `运行中进程：${r.proc}`,
+      `L2 启动门禁：${r.gate}`,
+      `锁定与恢复：${r.lock}`,
+      `隔离声明：本演练使用独立沙盒状态，未改变真实设置、锁定状态与运行进程。`
+    ];
+  }
+
+  return {
+    RESTRICTED_COUNTRIES,
+    RESTRICTED_NAMES,
+    COMMON_REGIONS,
+    DOMAINS,
+    CHECK_DEFS,
+    SCENARIOS,
+    INITIAL_HISTORY,
+    INITIAL_EVENTS,
+    createDefaultPolicy,
+    computeFingerprint,
+    maskIP,
+    evaluateAll,
+    buildDiagnosticsJSON,
+    runSimulation
+  };
+})();
+
+(function() {
+  const E = window.MORI_SPEC_ENGINE;
+
+  const ICONS = {
+    pass: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+    lock: '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>',
+    eyeOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.9 10.9 0 0 1 12 19c-6.5 0-10-7-10-7a18.5 18.5 0 0 1 5.06-5.94"/><path d="M9.9 4.24A10.6 10.6 0 0 1 12 5c6.5 0 10 7 10 7a18.5 18.5 0 0 1-2.16 3.19"/><line x1="2" y1="2" x2="22" y2="22"/></svg>',
+    desktop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="8" y1="20" x2="16" y2="20"/><line x1="12" y1="16" x2="12" y2="20"/></svg>',
+    terminal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>'
+  };
+
+  const ARCH_NORMAL = '<path d="M4.5 19.5V11.2a7.5 7.5 0 0 1 15 0v8.3H4.5z"/><path d="M8.8 19.5v-7.2a3.2 3.2 0 0 1 6.4 0v7.2"/><circle cx="12" cy="11.8" r="1.5" fill="currentColor" stroke="none"/>';
+  const ARCH_LOCKED = '<path d="M4.5 19.5V11.2a7.5 7.5 0 0 1 15 0v8.3H4.5z" fill="currentColor" stroke="currentColor" stroke-width="1.4"/><path d="M9.4 13.5l5.2 5.2M14.6 13.5l-5.2 5.2" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>';
+
+  document.getElementById('navIcon').src = ICON_A_URI;
+
+  function statusLabel(st) {
+    return { pass: '通过', warn: '告警', fail: '失败', unknown: '未知', skip: '已跳过' }[st] || st;
+  }
+
+  function toast(msg) {
+    const t = document.getElementById('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(t._tid);
+    t._tid = setTimeout(() => t.classList.remove('show'), 2500);
+  }
+
+  // Theme management (follows macOS prefers-color-scheme by default)
+  let themeMode = 'system';
+  const mq = window.matchMedia('(prefers-color-scheme: dark)');
+  function applyTheme() {
+    const dark = themeMode === 'dark' || (themeMode === 'system' && mq.matches);
+    document.documentElement.classList.toggle('is-dark', dark);
+    document.querySelectorAll('[data-theme-mode]').forEach(b => b.classList.toggle('active', b.dataset.themeMode === themeMode));
+  }
+  mq.addEventListener('change', applyTheme);
+  applyTheme();
+
+  // Live Sandbox State
+  const live = {
+    scenarioKey: 'tun_ok', // 'tun_ok' | 'https_warn' | 'l2_block' | 'l1_locked' | 'observe'
+    barMode: 'compact',    // 'compact' | 'label'
+    popoverOpen: true,
+    hideIP: false,
+    scanning: false,
+    view: 'attention',
+    peekId: 'leak.nic_dns',
+    expandedDom: null,
+    protectionEnabled: true,
+    lockedReason: null,
+    settings: { country: 'JP', pinEnabled: false, pinnedIP: '', protectDesktop: true, protectCLI: true },
+    policy: E.createDefaultPolicy(),
+    runtimeOverrides: {}
+  };
+
+  function setFeedback(html) {
+    document.getElementById('liveFeedback').innerHTML = html;
+  }
+
+  function loadLiveScenario(key) {
+    live.scenarioKey = key;
+    const baseKey = key === 'observe' ? 'tun_ok' : key;
+    const sc = E.SCENARIOS[baseKey];
+    live.protectionEnabled = key === 'observe' ? false : sc.protectionEnabled;
+    live.lockedReason = key === 'observe' ? null : sc.lockedReason;
+    live.settings.country = sc.targetCountry;
+    live.policy = E.createDefaultPolicy();
+    Object.assign(live.policy.actions, sc.policyOverrides || {});
+    live.runtimeOverrides = {};
+    live.expandedDom = null;
+    live.view = 'attention';
+    if (key === 'https_warn') live.peekId = 'leak.webrtc_udp';
+    else if (key === 'l2_block') live.peekId = 'leak.nic_dns';
+    else if (key === 'l1_locked') live.peekId = 'egress.restricted';
+    else live.peekId = null;
+
+    document.querySelectorAll('[data-live-sc]').forEach(b => b.classList.toggle('active', b.dataset.liveSc === key));
+    renderLive();
+  }
+
+  // Reusable Popover HTML builder (used for BOTH live sandbox & 4-state gallery)
+  function buildPopoverHTML(opts) {
+    const { sc, ev, settings, policy, hideIP, scanning, view, peekId, expandedDom, withCaret, idPrefix, interactive } = opts;
+    const m = (txt) => E.maskIP(txt, hideIP);
+    const locked = Boolean(sc.lockedReason);
+    const hasBlocking = locked || ev.l2Decision.kind === 'trip' || ev.l2Decision.kind === 'wait';
+    const postureState = hasBlocking ? 'fail' : (!sc.protectionEnabled || ev.counts.warn >= 3 ? 'warn' : 'pass');
+    const titleText = locked ? '保护已锁定'
+      : (!sc.protectionEnabled ? '观察模式'
+      : (ev.l2Decision.kind === 'wait' ? 'L2 门禁已阻断' : '保护运行中'));
+    const attentionItems = ev.items.filter(i => i.status !== 'pass' && i.status !== 'skip');
+    const subText = locked ? '命中受限地区，已急停受保护进程'
+      : (!sc.protectionEnabled ? '仅监测环境，未激活自动急停'
+      : (ev.l2Decision.kind === 'wait' ? `${ev.counts.hardBlock + ev.counts.cfgBlockActive} 项阻断新启动 · 运行中进程保留`
+      : `硬门禁 ${ev.counts.hardPass}/${ev.counts.hardTotal} 通过${attentionItems.length ? ` · ${attentionItems.length} 项提醒` : ' · 全部健康'}`));
+
+    const score = sc.exit.trustScore;
+    const scoreColor = score >= 80 ? 'var(--pass)' : (score >= 25 ? 'var(--warn)' : 'var(--fail)');
+    const dash = Math.round((score / 100) * 88);
+
+    const hard = ev.items.filter(i => i.hard);
+    const cfg = ev.items.filter(i => !i.hard);
+    const cellHtml = (item) => `
+      <button class="mbp-mcell ${item.status} ${item.hard ? 'hard' : ''} ${peekId === item.id ? 'selected' : ''}"
+        ${interactive ? `data-p-peek="${item.id}"` : ''}
+        title="${item.name}（${item.tier} · ${item.hard ? '硬门禁' : '可配'} · ${statusLabel(item.status)}）"></button>`;
+
+    let bannerHtml = '';
+    if (locked) {
+      bannerHtml = `
+        <div class="mbp-gate-banner fail">
+          <span>命中受限区，解锁前禁止启动。</span>
+          <button class="mbp-banner-link" ${interactive ? 'data-p-act="unlock"' : ''}>重新检查并解锁</button>
+        </div>`;
+    } else if (!sc.protectionEnabled) {
+      bannerHtml = `
+        <div class="mbp-gate-banner warn">
+          <span>启用保护后方可执行受管启动。</span>
+          <button class="mbp-banner-link" ${interactive ? 'data-p-act="enable"' : ''}>立即启用</button>
+        </div>`;
+    } else if (ev.l2Decision.kind === 'wait') {
+      const blocker = ev.items.find(i => i.blocking);
+      bannerHtml = `
+        <div class="mbp-gate-banner fail">
+          <span>阻断项：${blocker ? blocker.name : '门禁未通过'}（不急停运行中进程）</span>
+          <button class="mbp-banner-link" ${interactive ? `data-p-jump="${blocker ? blocker.id : ''}"` : ''}>去主窗</button>
+        </div>`;
+    }
+
+    let peekHtml = '';
+    const peekItem = peekId ? ev.items.find(i => i.id === peekId) : null;
+    if (peekItem) {
+      let extra = '';
+      if (peekItem.id === 'leak.nic_dns' && peekItem.status !== 'skip') {
+        extra = `<div class="mbp-peek-nics">${sc.nics.map(n => {
+          const eff = (policy.strictNicDNS && n.state === 'active' && n.status === 'warn') ? 'fail' : n.status;
+          const dnsStr = n.scopedDNS.length ? m(n.scopedDNS.join(', ')) : (n.staticDNS.length ? m(n.staticDNS.join(', ')) : n.mode);
+          return `<div class="mbp-nic-mini"><span style="color:var(--ink)"><strong>${n.name}</strong> <span class="mono" style="color:var(--ink-3)">${n.iface}</span></span><span class="mono" style="color:var(--ink-2)">${dnsStr}</span><span class="pill ${eff}" style="padding:0 6px;font-size:11px">${statusLabel(eff)}</span></div>`;
+        }).join('')}</div>`;
+      } else if (peekItem.id === 'leak.webrtc_udp' && peekItem.manualStunAvailable && !peekItem.stunTested) {
+        extra = `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;background:var(--warn-bg);border:1px solid var(--warn-border);font-size:11.5px;color:var(--warn)"><span>HTTPS 代理默认防盲发 UDP</span><button class="btn sm" ${interactive ? 'data-p-act="stun"' : ''} style="height:24px;padding:0 8px;border-color:var(--warn);color:var(--warn)">强制实测 UDP</button></div>`;
+      }
+      const ctrl = peekItem.hard
+        ? `<span class="hard-lock-pill">${ICONS.lock}<span>硬门禁不可关</span></span>`
+        : `<div class="seg-policy">${[['block','阻断'],['warn','告警'],['skip','跳过']].map(([act,lbl]) =>
+            `<button class="seg-btn ${peekItem.action===act?'active-'+act:''}" ${interactive ? `data-p-pol="${peekItem.id}:${act}"` : ''}>${lbl}</button>`
+          ).join('')}</div>`;
+      peekHtml = `
+        <div class="mbp-peek">
+          <div class="mbp-peek-top">
+            <div class="mbp-peek-name">
+              <span>${peekItem.name}</span>
+              <span class="tier-tag ${peekItem.tier==='L1'?'l1':''}">${peekItem.tier}</span>
+              <span class="pill ${peekItem.status}" style="padding:0 6px;font-size:11px">${statusLabel(peekItem.status)}</span>
+            </div>
+            ${interactive ? '<button class="mbp-peek-close" data-p-act="closePeek" title="收起">×</button>' : ''}
+          </div>
+          <div class="mbp-peek-sum ${peekItem.status}">${m(peekItem.summary)}</div>
+          ${extra}
+          <div class="mbp-peek-foot">
+            ${ctrl}
+            <button class="mbp-banner-link" style="color:var(--brand)" ${interactive ? `data-p-jump="${peekItem.id}"` : ''}>在主窗查看</button>
+          </div>
+        </div>`;
+    }
+
+    let listHtml = '';
+    if (view === 'attention') {
+      if (!attentionItems.length) {
+        listHtml = `<div class="mbp-all-clear">${ICONS.pass}<span>22 项环境门禁全部健康，未发现异常项。</span></div>`;
+      } else if (!(peekItem && attentionItems.length === 1 && attentionItems[0].id === peekItem.id)) {
+        const shown = interactive ? attentionItems : attentionItems.slice(0, 2);
+        listHtml = `<div class="mbp-qlist">${shown.map(it => `
+          <button class="mbp-qrow ${peekId===it.id?'selected':''}" ${interactive ? `data-p-peek="${it.id}"` : ''}>
+            <span class="mbp-qdot ${it.status}"></span>
+            <div class="mbp-qmain">
+              <div class="mbp-qname">${it.name}${it.blocking ? ' · 阻断' : ''}</div>
+              <div class="mbp-qsub">${m(it.summary)}</div>
+            </div>
+            <span class="pill ${it.status}" style="padding:0 6px;font-size:11px">${statusLabel(it.status)}</span>
+          </button>`).join('')}${(!interactive && attentionItems.length > 2) ? `<div style="padding:5px 9px;font-size:11.5px;color:var(--ink-3);text-align:center;background:var(--sheet-bg)">其余 ${attentionItems.length - 2} 项可滚动查看</div>` : ''}</div>`;
+      }
+    } else {
+      listHtml = `<div class="mbp-qlist">${E.DOMAINS.map(dom => {
+        const dItems = ev.items.filter(i => i.domain === dom.id);
+        const passN = dItems.filter(i => i.status === 'pass').length;
+        const domSt = dItems.some(i => i.status === 'fail') ? 'fail'
+          : (dItems.some(i => i.status === 'unknown') ? 'unknown'
+          : (dItems.some(i => i.status === 'warn') ? 'warn' : 'pass'));
+        const isExp = expandedDom === dom.id;
+        return `
+          <button class="mbp-qrow" ${interactive ? `data-p-dom="${dom.id}"` : ''}>
+            <span class="mbp-qdot ${domSt}"></span>
+            <div class="mbp-qmain"><div class="mbp-qname">${dom.name}</div></div>
+            <span class="mbp-qcount num">${passN}/${dItems.length}</span>
+          </button>
+          ${isExp ? `<div class="mbp-dom-children">${dItems.map(it => `
+            <button class="mbp-qrow ${peekId===it.id?'selected':''}" ${interactive ? `data-p-peek="${it.id}"` : ''}>
+              <span class="mbp-qdot ${it.status}"></span>
+              <div class="mbp-qmain"><div class="mbp-qname" style="font-weight:500">${it.name}</div></div>
+              <span style="font-size:11px;color:var(--ink-3)">${statusLabel(it.status)}</span>
+            </button>`).join('')}</div>` : ''}`;
+      }).join('')}</div>`;
+    }
+
+    return `
+      <div class="mbp-card ${withCaret ? 'with-caret' : ''}" id="${idPrefix}">
+        <div class="mbp-shell">
+          <div class="mbp-head state-${postureState}">
+            ${locked
+              ? `<div class="mbp-lock-icon"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>`
+              : `<img class="mbp-app-icon" src="${ICON_A_URI}" alt="Mori" />`}
+            <div class="mbp-head-meta">
+              <div class="mbp-title ${postureState}">${titleText}</div>
+              <div class="mbp-sub">${subText}</div>
+            </div>
+            <div class="mbp-head-tools">
+              <button class="mbp-icon-btn ${hideIP?'active':''}" ${interactive ? 'data-p-act="hideIP"' : ''} title="${hideIP?'显示 IP':'隐藏 IP'}">${hideIP ? ICONS.eyeOff : ICONS.eye}</button>
+              <button class="mbp-icon-btn ${scanning?'spinning':''}" ${interactive ? 'data-p-act="scan"' : ''} title="立即全检">${ICONS.refresh}</button>
+            </div>
+          </div>
+
+          <div class="mbp-launch-deck">
+            <div class="mbp-launch-grid">
+              <button class="mbp-launch-btn primary" ${interactive ? 'data-p-act="launchDesktop"' : ''} ${ev.canLaunch && settings.protectDesktop ? '' : 'disabled'}>
+                ${ICONS.desktop}<span>Claude Desktop</span>
+              </button>
+              <button class="mbp-launch-btn" ${interactive ? 'data-p-act="launchCLI"' : ''} ${ev.canLaunch && settings.protectCLI ? '' : 'disabled'}>
+                ${ICONS.terminal}<span>Claude Code</span>
+              </button>
+            </div>
+            ${bannerHtml}
+          </div>
+
+          <div class="mbp-egress">
+            <div class="mbp-eg-left">
+              <div class="mbp-eg-ip-row">
+                <span class="mbp-eg-ip mono">${m(sc.exit.claudeIP)}</span>
+                <span class="mbp-eg-path">${sc.transportMode === 'tunnel' ? 'TUN utun4' : 'HTTPS :7897'}</span>
+              </div>
+              <div class="mbp-eg-geo">${sc.exit.claudeGeo} · 目标 ${settings.country}</div>
+            </div>
+            <div class="mbp-ring-wrap" title="信任评分 ${score}/100">
+              <svg width="34" height="34" viewBox="0 0 34 34">
+                <circle cx="17" cy="17" r="14" fill="none" stroke="var(--border)" stroke-width="3.2"/>
+                ${score > 0 ? `<circle cx="17" cy="17" r="14" fill="none" stroke="${scoreColor}" stroke-width="3.2" stroke-dasharray="${dash} 88" stroke-linecap="round" transform="rotate(-90 17 17)"/>` : ''}
+              </svg>
+              <div class="mbp-ring-val num" style="color:${scoreColor}">${score}</div>
+            </div>
+          </div>
+
+          <div class="mbp-gate-sec">
+            <div class="mbp-sec-bar">
+              <div class="mbp-sec-title">
+                <span>环境门禁 22 项</span>
+                <span class="pill ${ev.counts.hardBlock + ev.counts.cfgBlockActive > 0 ? 'fail' : (ev.counts.warn > 0 ? 'warn' : 'pass')}" style="padding:0 6px;font-size:11px">硬 ${ev.counts.hardPass}/${ev.counts.hardTotal}</span>
+              </div>
+              <div class="mbp-view-seg">
+                <button class="mbp-vbtn ${view==='attention'?'active':''}" ${interactive ? 'data-p-view="attention"' : ''}>需关注${attentionItems.length ? ` (${attentionItems.length})` : ''}</button>
+                <button class="mbp-vbtn ${view==='domains'?'active':''}" ${interactive ? 'data-p-view="domains"' : ''}>6 域总览</button>
+              </div>
+            </div>
+            <div class="mbp-matrix">
+              ${hard.map(cellHtml).join('')}
+              <div class="mbp-mdiv"></div>
+              ${cfg.map(cellHtml).join('')}
+            </div>
+            ${peekHtml}
+            ${listHtml}
+          </div>
+
+          <div class="mbp-foot">
+            <div class="mbp-foot-acts">
+              <div class="mbp-foot-left">
+                <button class="btn sm" ${interactive ? 'data-p-open="overview"' : ''}>保护概览</button>
+                <button class="btn sm" ${interactive ? 'data-p-open="gate"' : ''}>环境门禁检测</button>
+              </div>
+              ${sc.protectionEnabled
+                ? `<button class="btn sm" ${interactive ? 'data-p-act="toggleGuard"' : ''}>暂停保护</button>`
+                : `<button class="btn sm primary" ${interactive ? 'data-p-act="toggleGuard"' : ''}>启用保护</button>`}
+            </div>
+            <div class="mbp-foot-meta">
+              <span class="mono">2s/10s · #${ev.fingerprint.slice(0, 8)}</span>
+              <button class="mbp-quit-link" ${interactive ? 'data-p-act="quit"' : ''}>退出并停止保护</button>
+            </div>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  function renderLive() {
+    const baseKey = live.scenarioKey === 'observe' ? 'tun_ok' : live.scenarioKey;
+    const sc = Object.assign({}, E.SCENARIOS[baseKey], {
+      protectionEnabled: live.protectionEnabled,
+      lockedReason: live.lockedReason
+    });
+    const ev = E.evaluateAll(sc, live.settings, live.policy, live.runtimeOverrides);
+
+    // Update top macOS menu bar icon & label
+    const locked = Boolean(live.lockedReason);
+    const hasBlocking = locked || ev.l2Decision.kind === 'trip' || ev.l2Decision.kind === 'wait';
+    const st = hasBlocking ? 'fail' : (!live.protectionEnabled ? 'observe' : (ev.counts.warn >= 3 ? 'warn' : 'pass'));
+    const barBtn = document.getElementById('liveBarBtn');
+    const iconWrap = document.getElementById('liveBarIconWrap');
+    const svg = document.getElementById('liveBarSvg');
+    const pip = document.getElementById('liveBarPip');
+    const txt = document.getElementById('liveBarText');
+
+    barBtn.classList.toggle('open', live.popoverOpen);
+    barBtn.classList.toggle('is-locked', locked);
+    iconWrap.classList.toggle('is-observe', !live.protectionEnabled && !locked);
+    if (locked) {
+      svg.innerHTML = ARCH_LOCKED;
+      pip.className = 'sb-pip hidden';
+      txt.textContent = '已锁定';
+      txt.style.display = 'inline';
+    } else {
+      svg.innerHTML = ARCH_NORMAL;
+      pip.className = 'sb-pip ' + (st === 'pass' ? '' : st);
+      if (live.barMode === 'label') {
+        const ctry = sc.exit.claudeCountry || live.settings.country;
+        txt.textContent = !live.protectionEnabled ? '观察中'
+          : (ev.l2Decision.kind === 'wait' ? '门禁阻断'
+          : (ev.counts.warn >= 3 ? `${ctry} · ${ev.counts.warn} 提醒` : `${ctry} · 保护中`));
+        txt.style.display = 'inline';
+      } else {
+        txt.textContent = '';
+        txt.style.display = 'none';
+      }
+    }
+
+    const anchor = document.getElementById('livePopoverAnchor');
+    if (!live.popoverOpen) {
+      anchor.innerHTML = `<div class="popover-closed-hint">菜单已收起 · 点击右上角 macOS 状态栏里的 <strong>Mori 拱门图标</strong> 即可重新弹出</div>`;
+      return;
+    }
+
+    anchor.innerHTML = buildPopoverHTML({
+      sc, ev, settings: live.settings, policy: live.policy,
+      hideIP: live.hideIP, scanning: live.scanning,
+      view: live.view, peekId: live.peekId, expandedDom: live.expandedDom,
+      withCaret: true, idPrefix: 'livePopoverCard', interactive: true
+    });
+
+    // Align popover caret dead-center under the Mori status bar trigger
+    requestAnimationFrame(() => {
+      const card = document.getElementById('livePopoverCard');
+      if (!card) return;
+      const br = barBtn.getBoundingClientRect();
+      const cr = card.getBoundingClientRect();
+      const centerFromRight = cr.right - (br.left + br.width / 2);
+      const clamped = Math.max(24, Math.min(cr.width - 36, Math.round(centerFromRight - 5.5)));
+      card.style.setProperty('--caret-right', clamped + 'px');
+    });
+
+    // Bind live popover interactions
+    const root = anchor;
+    root.querySelectorAll('[data-p-peek]').forEach(el => {
+      el.onclick = () => {
+        const id = el.dataset.pPeek;
+        live.peekId = (live.peekId === id) ? null : id;
+        const item = ev.items.find(i => i.id === id);
+        if (live.peekId && item) setFeedback(`已在弹出菜单原地展开 <strong>${item.name}</strong>（${item.tier} · ${statusLabel(item.status)}）。`);
+        renderLive();
+      };
+    });
+    root.querySelectorAll('[data-p-view]').forEach(el => {
+      el.onclick = () => {
+        live.view = el.dataset.pView;
+        setFeedback(`切换快速检视视图为 <strong>${live.view === 'domains' ? '6 域总览（固定原序）' : '需关注异常项'}</strong>。`);
+        renderLive();
+      };
+    });
+    root.querySelectorAll('[data-p-dom]').forEach(el => {
+      el.onclick = () => {
+        const d = el.dataset.pDom;
+        live.expandedDom = (live.expandedDom === d) ? null : d;
+        renderLive();
+      };
+    });
+    root.querySelectorAll('[data-p-pol]').forEach(el => {
+      el.onclick = () => {
+        const [id, act] = el.dataset.pPol.split(':');
+        live.policy.actions[id] = act;
+        const actCn = { block: '阻断', warn: '告警', skip: '跳过' }[act];
+        setFeedback(`已将 <strong>${id}</strong> 设为「<strong>${actCn}</strong>」，L2 启动门禁已实时重算。`);
+        toast(`已设为「${actCn}」`);
+        renderLive();
+      };
+    });
+    root.querySelectorAll('[data-p-jump]').forEach(el => {
+      el.onclick = () => {
+        const id = el.dataset.pJump;
+        setFeedback(`将唤起主窗口并定位到 <strong>${id || '环境门禁检测'}</strong>（点右上角「主窗口设计稿」可查看联动效果）。`);
+        toast(`跳转主窗口定位：${id || '环境门禁检测'}`);
+      };
+    });
+    root.querySelectorAll('[data-p-open]').forEach(el => {
+      el.onclick = () => {
+        const tab = el.dataset.pOpen;
+        location.href = `dir-1.html#tab=${tab}&scenario=${baseKey}`;
+      };
+    });
+    root.querySelectorAll('[data-p-act]').forEach(el => {
+      el.onclick = () => {
+        const act = el.dataset.pAct;
+        if (act === 'hideIP') { live.hideIP = !live.hideIP; setFeedback(live.hideIP ? '已开启 <strong>全局隐藏 IP 掩码</strong>。' : '已恢复显示出口 IP。'); renderLive(); }
+        else if (act === 'scan') {
+          if (live.scanning) return;
+          live.scanning = true; renderLive();
+          setTimeout(() => { live.scanning = false; toast('22 项统一门禁全检完成'); setFeedback('已通过状态栏菜单完成 <strong>22 项 L1+L2 全量复核</strong>。'); renderLive(); }, 750);
+        }
+        else if (act === 'launchDesktop') { toast('门禁放行：已受管启动 Claude Desktop'); setFeedback('L1+L2 门禁实时复核通过，已启动 <strong>Claude Desktop</strong>。'); }
+        else if (act === 'launchCLI') { toast('门禁放行：已签发 SessionPermit 启动 Claude Code'); setFeedback('SessionGate 已签发带配置指纹许可并打开 <strong>Claude Code</strong> 终端。'); }
+        else if (act === 'closePeek') { live.peekId = null; renderLive(); }
+        else if (act === 'enable' || act === 'toggleGuard') {
+          live.protectionEnabled = !live.protectionEnabled;
+          if (!live.protectionEnabled) live.scenarioKey = 'observe';
+          else if (live.scenarioKey === 'observe') live.scenarioKey = 'tun_ok';
+          document.querySelectorAll('[data-live-sc]').forEach(b => b.classList.toggle('active', b.dataset.liveSc === live.scenarioKey));
+          setFeedback(live.protectionEnabled ? '已开启 <strong>实时守护与自动急停</strong>。' : '已切换为 <strong>观察模式</strong>（不执行急停，不清除已有锁定）。');
+          renderLive();
+        }
+        else if (act === 'unlock') {
+          toast('解锁前检测仍命中受限地区 CN，保持锁定（fail-closed）');
+          setFeedback('手动解锁复核：主出口仍命中 <strong>10 国受限地区 CN</strong>，门禁严格保持锁定。');
+        }
+        else if (act === 'stun') {
+          live.runtimeOverrides['leak.webrtc_udp'] = {
+            raw: 'fail', summary: '手动实测暴露本地公网 IP 198.51.100.24（≠ 代理出口 192.0.2.88）',
+            manualStunAvailable: true, stunTested: true, evidence: []
+          };
+          toast('UDP STUN 实测完成：检出直连候选');
+          setFeedback('在状态栏弹窗内完成 <strong>强制实测 UDP STUN</strong>：检出本地直连公网地址。');
+          renderLive();
+        }
+        else if (act === 'quit') {
+          toast('真实应用中退出前会弹出二次确认，停止持续监控');
+          setFeedback('触发 <strong>退出并停止保护</strong> 二次确认（遵循 Entry.swift 确认流程）。');
+        }
+      };
+    });
+  }
+
+  // Render Section 2: 5-State macOS Status Bar Icon Spec Table
+  function renderStatusBarSpec() {
+    const rows = [
+      {
+        name: '保护运行中', badge: 'pass', badgeText: '安全放行',
+        pipLight: 'background:#1a936f', pipDark: 'background:#32d09d',
+        label: 'JP · 保护中', locked: false, observe: false,
+        rule: '16×16pt 单色拱门模板 + 右下角 5.5pt 松绿抠边圆点。8/8 硬门禁健康且无阻断项，允许直接受管启动。'
+      },
+      {
+        name: '非阻断提醒', badge: 'warn', badgeText: '存在告警',
+        pipLight: 'background:#df8d14', pipDark: 'background:#f5b342',
+        label: 'US · 8 提醒', locked: false, observe: false,
+        rule: '单色拱门模板 + 琥珀状态点。8/8 硬门禁通过且 0 阻断，但存在 ≥3 项可配告警（如 HTTPS 代理 UDP 未接管 / 机房 IP）。'
+      },
+      {
+        name: 'L2 门禁阻断', badge: 'fail', badgeText: '阻止启动',
+        pipLight: 'background:#d42e35', pipDark: 'background:#f7646a',
+        label: '门禁阻断', locked: false, observe: false,
+        rule: '单色拱门模板 + 绯红状态点。L1 运行态健康（绝不急停正在运行的 Claude），但某项阻断规则阻止新启动与解锁。'
+      },
+      {
+        name: 'L1 急停锁定', badge: 'fail', badgeText: '高危急停',
+        pipLight: '', pipDark: '',
+        label: '已锁定', locked: true, observe: false,
+        rule: '绯红实心带叉警示拱门 + 强制伴随「已锁定」红底胶囊（即便在紧凑纯图标模式下也不隐藏，确保零漏看）。'
+      },
+      {
+        name: '观察模式（暂停）', badge: 'neutral', badgeText: '未开急停',
+        pipLight: 'background:#edf3f0;border:1.5px solid #63756f', pipDark: 'background:#1c2421;border:1.5px solid #8ea19a',
+        label: '观察中', locked: false, observe: true,
+        rule: '拱门线框降为 54% 不透明度 + 右下角空心灰环。持续监测但未激活自动急停，且禁止受管启动。'
+      }
+    ];
+
+    const iconChip = (r, isDark, showLabel) => {
+      if (r.locked) {
+        return `<span class="bs-chip ${isDark ? 'lock-dark' : 'lock-light'}">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none">${ARCH_LOCKED}</svg>
+          <span>${r.label}</span>
+        </span>`;
+      }
+      const pipStyle = isDark ? r.pipDark : r.pipLight;
+      const ringCls = isDark ? 'dark-ring' : 'light-ring';
+      return `<span class="bs-chip">
+        <span class="sb-icon-wrap ${r.observe ? 'is-observe' : ''}">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">${ARCH_NORMAL}</svg>
+          <span class="bs-pip ${ringCls}" style="${pipStyle}"></span>
+        </span>
+        ${showLabel ? `<span>${r.label}</span>` : ''}
+      </span>`;
+    };
+
+    document.getElementById('statusBarSpecRows').innerHTML = rows.map(r => `
+      <tr>
+        <td>
+          <div style="font-weight:700;color:var(--ink)">${r.name}</div>
+          <div style="margin-top:4px"><span class="pill ${r.badge}">${r.badgeText}</span></div>
+        </td>
+        <td>
+          <div class="bar-sample light">
+            ${iconChip(r, false, false)}
+            <span class="bs-sep"></span>
+            ${iconChip(r, false, true)}
+          </div>
+        </td>
+        <td>
+          <div class="bar-sample dark">
+            ${iconChip(r, true, false)}
+            <span class="bs-sep"></span>
+            ${iconChip(r, true, true)}
+          </div>
+        </td>
+        <td style="color:var(--ink-2);line-height:1.55">${r.rule}</td>
+      </tr>`).join('');
+  }
+
+  // Render Section 3: 4-State Side-by-Side Gallery
+  function renderGallery() {
+    const cards = [
+      {
+        title: 'TUN 正常放行 · 6 域总览态',
+        desc: '健康态冷静松青头，双快速启动全亮；下方切换至「6 域总览」，6 大域按规范固定原序一目了然。',
+        pill: '<span class="pill pass">放行启动</span>',
+        scKey: 'tun_ok', view: 'domains', peekId: null, expandedDom: null
+      },
+      {
+        title: 'HTTPS 代理告警 · 原地 UDP 实测态',
+        desc: '8/8 硬门禁通过但含多告警；点选 22 格矩阵原地展开 leak.webrtc_udp，行内直接提供「强制实测 UDP」。',
+        pill: '<span class="pill warn">提醒放行</span>',
+        scKey: 'https_warn', view: 'attention', peekId: 'leak.webrtc_udp', expandedDom: null
+      },
+      {
+        title: 'L2 门禁阻断 · 物理多网卡速查态',
+        desc: '运行中进程保留不急停，但启动按钮锁定并精准点名阻断项；原地展开 3 块物理网卡与阻断/告警/跳过切换。',
+        pill: '<span class="pill fail">仅阻新启动</span>',
+        scKey: 'l2_block', view: 'attention', peekId: 'leak.nic_dns', expandedDom: null
+      },
+      {
+        title: 'L1 急停锁定 · 受限区恢复态',
+        desc: '命中受限地区 CN 后全顶栏切绯红锁盾、信任分强制 0 分，启动禁用并提供「重新检查并解锁」闭环。',
+        pill: '<span class="pill fail">急停锁定</span>',
+        scKey: 'l1_locked', view: 'attention', peekId: 'egress.restricted', expandedDom: null
+      }
+    ];
+
+    document.getElementById('galleryGrid').innerHTML = cards.map((c, idx) => {
+      const sc = E.SCENARIOS[c.scKey];
+      const settings = { country: sc.targetCountry, pinEnabled: false, pinnedIP: '', protectDesktop: true, protectCLI: true };
+      const policy = E.createDefaultPolicy();
+      Object.assign(policy.actions, sc.policyOverrides || {});
+      const ev = E.evaluateAll(sc, settings, policy, {});
+      return `
+        <div class="gallery-slot">
+          <div class="gs-meta">
+            <div>
+              <div class="gs-name">${c.title}</div>
+              <div class="gs-desc">${c.desc}</div>
+            </div>
+            ${c.pill}
+          </div>
+          ${buildPopoverHTML({
+            sc, ev, settings, policy, hideIP: false, scanning: false,
+            view: c.view, peekId: c.peekId, expandedDom: c.expandedDom,
+            withCaret: false, idPrefix: 'gal-' + idx, interactive: false
+          })}
+        </div>`;
+    }).join('');
+  }
+
+  // Bind global sandbox controls
+  document.querySelectorAll('[data-theme-mode]').forEach(b => {
+    b.onclick = () => { themeMode = b.dataset.themeMode; applyTheme(); };
+  });
+  document.querySelectorAll('[data-live-sc]').forEach(b => {
+    b.onclick = () => loadLiveScenario(b.dataset.liveSc);
+  });
+  document.querySelectorAll('[data-bar-mode]').forEach(b => {
+    b.onclick = () => {
+      live.barMode = b.dataset.barMode;
+      document.querySelectorAll('[data-bar-mode]').forEach(x => x.classList.toggle('active', x.dataset.barMode === live.barMode));
+      renderLive();
+    };
+  });
+  document.getElementById('liveBarBtn').onclick = () => { live.popoverOpen = !live.popoverOpen; renderLive(); };
+  document.getElementById('toggleLivePopoverBtn').onclick = () => { live.popoverOpen = !live.popoverOpen; renderLive(); };
+
+  // Hash support for headless polish shots
+  function applyHash() {
+    const h = (location.hash || '').replace(/^#/, '');
+    if (!h) return;
+    const p = new URLSearchParams(h);
+    if (p.get('theme') && ['system', 'light', 'dark'].includes(p.get('theme'))) { themeMode = p.get('theme'); applyTheme(); }
+    if (p.get('sc')) loadLiveScenario(p.get('sc'));
+    if (p.get('bar') && ['compact', 'label'].includes(p.get('bar'))) {
+      live.barMode = p.get('bar');
+      document.querySelectorAll('[data-bar-mode]').forEach(x => x.classList.toggle('active', x.dataset.barMode === live.barMode));
+    }
+    if (p.get('view') && ['attention', 'domains'].includes(p.get('view'))) live.view = p.get('view');
+    if (p.get('peek')) live.peekId = p.get('peek') === 'none' ? null : p.get('peek');
+    renderLive();
+    if (p.get('scroll')) {
+      const target = document.getElementById(p.get('scroll'));
+      if (target) target.scrollIntoView({ behavior: 'instant' });
+    }
+  }
+  window.addEventListener('hashchange', applyHash);
+
+  renderStatusBarSpec();
+  renderGallery();
+  loadLiveScenario('tun_ok');
+  live.peekId = 'leak.nic_dns';
+  renderLive();
+  applyHash();
+})();
+</script>
+</body>
+</html>
