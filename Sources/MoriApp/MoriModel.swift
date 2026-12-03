@@ -40,6 +40,21 @@ enum MoriPage: String, CaseIterable, Sendable {
     }
 }
 
+enum MoriStatusBarDisplayMode: String, CaseIterable, Sendable, Equatable {
+    case compact
+    case withStatusText
+
+    static let storageKey = "mori.ui.statusBarDisplayMode"
+}
+
+enum MoriStatusBarPosture: Equatable, Sendable {
+    case protected
+    case warning(Int)
+    case l2Blocked
+    case l1Locked
+    case observing
+}
+
 enum MoriEventCategory: String, Codable, CaseIterable, Sendable {
     case audit
     case gate
@@ -157,7 +172,6 @@ final class MoriModel: ObservableObject {
     @Published private(set) var stopping = false
     @Published private(set) var savingError: String?
     @Published var simulationOutput: [String] = []
-    @Published private(set) var lastChecked: Date?
 
     // Unified 22-item gate audit state (absorbed from legacy diagnostic models)
     @Published private(set) var auditReport: AuditReport
@@ -453,27 +467,6 @@ final class MoriModel: ObservableObject {
         ExitHistoryStore.distinctIPCount(in: exitHistory, including: currentObservation?.ip)
     }
 
-    var statusTitle: String {
-        if state.lockedReason != nil { return "保护已锁定" }
-        if !state.enabled { return "观察模式" }
-        switch decision {
-        case .allow, .warn: return "保护运行中"
-        case .wait(let reason):
-            if processStatus.blockingReason == reason { return "等待进程确认" }
-            return "等待网络确认"
-        case .trip: return "检测到异常"
-        }
-    }
-
-    var statusDetail: String {
-        if let reason = state.lockedReason { return reason }
-        if !state.enabled { return "正在检测环境。启用保护后，异常将触发急停。" }
-        switch decision {
-        case .allow: return "启动门禁已就绪，正在持续检查代理、出口与进程。"
-        case .warn(let reason), .wait(let reason), .trip(let reason): return reason
-        }
-    }
-
     var currentObservation: ExitObservation? {
         if case .known(let result) = exit { return result }
         return nil
@@ -523,6 +516,51 @@ final class MoriModel: ObservableObject {
             return auditReport.l2Decision.mayLaunch
         }
         return !auditReport.blockingFailures.contains { $0.status == .fail }
+    }
+
+    var statusBarPosture: MoriStatusBarPosture {
+        if state.lockedReason != nil {
+            return .l1Locked
+        }
+        if !state.enabled {
+            return .observing
+        }
+        if case .trip = decision {
+            return .l1Locked
+        }
+        if hasConfirmedL2Block || auditReport.confirmedBlockingFailures.contains(where: { $0.status == .fail }) {
+            return .l2Blocked
+        }
+        if case .wait = decision {
+            return .warning(max(1, auditReport.attentionCount))
+        }
+        let issues = auditReport.nonBlockingIssueCount
+        if issues >= 3 {
+            return .warning(issues)
+        }
+        return .protected
+    }
+
+    var verifiedExitCountryCode: String? {
+        let raw = auditReport.claudeExit?.country
+            ?? auditReport.exitCountry
+            ?? currentObservation?.country
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    var statusBarCountryCode: String {
+        verifiedExitCountryCode ?? state.settings.country.uppercased()
+    }
+
+    /// On-demand L2 audit trigger when the user opens the macOS menu bar popover.
+    /// Preserves cold-start zero-external-probe boundary and reuses bound caches.
+    func openMenuBarPopover() {
+        guard !auditReport.isCompleteL2 else { return }
+        enterEnvironmentGateTab()
     }
 
     private func makeAuditBaseSnapshot(ignoreLockForRecovery: Bool = false) -> AuditObservationSnapshot {
@@ -759,7 +797,6 @@ final class MoriModel: ObservableObject {
             self.exit = result
             self.exitChecked = received
             self.nextExit = received.advanced(by: .seconds(10))
-            self.lastChecked = Date()
             if case .trip(let reason) = self.decision { self.trip(reason) }
             if case .known(let observation) = result {
                 if let priorExitIP, priorExitIP != observation.ip {
@@ -939,8 +976,8 @@ final class MoriModel: ObservableObject {
         }
     }
 
-    func exportRedactedDiagnosticsJSON(appVersion: String = "unknown") throws -> Data {
-        try DiagnosticsExporter.encodeJSON(
+    func exportDiagnosticsJSON(appVersion: String = "unknown") throws -> String {
+        let data = try DiagnosticsExporter.encodeJSON(
             settings: state.settings,
             report: auditReport,
             eventCount: events.count,
@@ -948,10 +985,6 @@ final class MoriModel: ObservableObject {
             customAPIKeyConfigured: hasConfiguredAPIKey(for: state.settings.auditPolicy.customReputationURL),
             extraSecrets: currentAPIKey.map { [$0] } ?? []
         )
-    }
-
-    func exportDiagnosticsJSON(appVersion: String = "unknown") throws -> String {
-        let data = try exportRedactedDiagnosticsJSON(appVersion: appVersion)
         return String(decoding: data, as: UTF8.self)
     }
 

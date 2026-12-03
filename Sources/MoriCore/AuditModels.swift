@@ -4,13 +4,6 @@ import Foundation
 public enum CheckTier: String, Codable, CaseIterable, Sendable, Hashable {
     case l1 = "L1"
     case l2 = "L2"
-
-    public var label: String {
-        switch self {
-        case .l1: return "L1 实时"
-        case .l2: return "L2 门禁"
-        }
-    }
 }
 
 /// Six active check domains plus a reserved `.proxyClient` slot for future proxy-client rules.
@@ -52,18 +45,6 @@ public enum CheckDomain: String, Codable, CaseIterable, Sendable, Hashable, Iden
         case .proxyClient: return "代理客户端专属扩展检测（预留）"
         }
     }
-
-    public var icon: String {
-        switch self {
-        case .network: return "network"
-        case .egress: return "globe.asia.australia"
-        case .ipIntelligence: return "checkmark.shield"
-        case .leakProtection: return "antenna.radiowaves.left.and.right"
-        case .fingerprint: return "desktopcomputer"
-        case .gateHygiene: return "lock.shield"
-        case .proxyClient: return "slider.horizontal.3"
-        }
-    }
 }
 
 /// Configurable enforcement action for the 14 non-hard checks.
@@ -89,11 +70,6 @@ public enum EnforcementPolicy: Equatable, Codable, Sendable, Hashable {
     public var isHard: Bool {
         if case .hard = self { return true }
         return false
-    }
-
-    public var configurableAction: ConfigurableAction? {
-        if case .configurable(let action) = self { return action }
-        return nil
     }
 
     public var label: String {
@@ -221,7 +197,6 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
 
     public static let hardChecks: [CheckID] = allCases.filter(\.isHard)
     public static let configurableChecks: [CheckID] = allCases.filter { !$0.isHard }
-    public static let l1Checks: [CheckID] = allCases.filter { $0.tier == .l1 }
 
     public static func checks(in domain: CheckDomain) -> [CheckID] {
         allCases.filter { $0.domain == domain }
@@ -438,15 +413,6 @@ public enum AuditPreset: String, Codable, CaseIterable, Sendable, Hashable {
     case strict
     case minimal
     case custom
-
-    public var label: String {
-        switch self {
-        case .standard: return "均衡守护（默认）"
-        case .strict: return "严格门禁"
-        case .minimal: return "轻量快速"
-        case .custom: return "已逐项微调"
-        }
-    }
 }
 
 /// User-configurable gate policy stored inside `MoriSettings`.

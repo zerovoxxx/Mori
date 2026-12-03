@@ -5,7 +5,6 @@ public enum MoriIdentity {
     public static let legacyBundleIdentifier = "dev.local.agent-account-guardian"
     public static let cliArgument = "--session-cli"
     public static let legacyCLIArgument = "--guarded-cli"
-    public static let launcherFilename = "Mori Session.command"
 
     // Keep the on-wire value unchanged. Release builds obscure its stored representation.
     public static let probeUserAgent = "AccountGuardian"

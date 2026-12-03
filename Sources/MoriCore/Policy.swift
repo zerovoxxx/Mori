@@ -333,12 +333,6 @@ public enum MoriPolicy {
         snapshot.previousIP = previousIP
         return AuditEvaluator.evaluate(settings: settings, snapshot: snapshot).l1Decision
     }
-
-    public static func evaluateReport(settings: MoriSettings,
-                                      snapshot: AuditObservationSnapshot,
-                                      ignoreLockForRecovery: Bool = false) -> AuditReport {
-        AuditEvaluator.evaluate(settings: settings, snapshot: snapshot, ignoreLockForRecovery: ignoreLockForRecovery)
-    }
 }
 
 public struct ProtectionState: Codable, Sendable {

@@ -31,7 +31,7 @@ TYPE_NAMES = {
     "Command", "CommandResult", "CommandCancellation", "IPAddress", "Decision",
     "LocalHealth", "LocalInspector", "ExitObservation", "ExitHealth", "ExitInspector",
     "InstallationDiscovery", "StateStore", "ProtectionState",
-    "StopReport", "CLIEntry", "MenuContents", "MainWindowReopenHandler",
+    "StopReport", "CLIEntry", "MainWindowReopenHandler",
 }
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]*")
 

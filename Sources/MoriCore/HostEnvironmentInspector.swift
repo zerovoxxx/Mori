@@ -345,18 +345,6 @@ public enum HostEnvironmentInspector {
         )
     }
 
-    public static func parseAllNetworkServices(_ output: String) -> [(name: String, disabled: Bool)] {
-        var services: [(String, Bool)] = []
-        for rawLine in output.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("An asterisk (*)") { continue }
-            let disabled = line.hasPrefix("*")
-            let name = disabled ? String(line.dropFirst()).trimmingCharacters(in: .whitespaces) : line
-            if !name.isEmpty { services.append((name, disabled)) }
-        }
-        return services
-    }
-
     public static func parseIPv6Enabled(fromGetInfo output: String) -> Bool? {
         for rawLine in output.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)

@@ -38,6 +38,8 @@ private struct MoriDiagnosticsSnapshot: Identifiable {
 struct MoriView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: MoriModel
+    @AppStorage(MoriStatusBarDisplayMode.storageKey)
+    private var statusBarDisplayModeRaw = MoriStatusBarDisplayMode.compact.rawValue
 
     @State private var draft: MoriSettings
     @State private var apiKeyDraft = ""
@@ -1213,6 +1215,24 @@ struct MoriView: View {
                 }
                 .buttonStyle(MoriButtonStyle(variant: .primary))
                 .disabled(draft.validationError != nil || model.stopping)
+            }
+
+            // Lightweight UI Preference (stored strictly in UserDefaults, never in MoriSettings)
+            MoriPrefGroup("macOS 状态栏显示偏好", subtitle: "即时生效，不影响配置指纹与门禁缓存") {
+                switchRow(
+                    title: "在 macOS 状态栏显示地区与态势文字",
+                    description: "关闭时默认保持紧凑纯图标（适合刘海屏）；L1 急停锁定时无论是否开启均强制显示「已锁定」红标。",
+                    isOn: Binding(
+                        get: {
+                            (MoriStatusBarDisplayMode(rawValue: statusBarDisplayModeRaw) ?? .compact) == .withStatusText
+                        },
+                        set: { showText in
+                            statusBarDisplayModeRaw = (showText ? MoriStatusBarDisplayMode.withStatusText : .compact).rawValue
+                        }
+                    ),
+                    isLast: true,
+                    palette: palette
+                )
             }
         }
     }

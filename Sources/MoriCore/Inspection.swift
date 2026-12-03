@@ -192,10 +192,6 @@ public enum ProcessInspector {
         return arguments
     }
 
-    public static func claudeCommand(settings: MoriSettings = MoriSettings()) -> URL? {
-        InstallationDiscovery.discover(settings: settings).cliCommands.first
-    }
-
     public static func workingDirectory(pid: Int32) -> String? {
         var info = proc_vnodepathinfo()
         let size = MemoryLayout<proc_vnodepathinfo>.size
@@ -318,7 +314,6 @@ public struct StopReport {
     public var gone = 0
     public var changed = 0
     public var unreadable = 0
-    public var inspectionFailed: Bool { unreadable > 0 }
     public init() {}
 }
 

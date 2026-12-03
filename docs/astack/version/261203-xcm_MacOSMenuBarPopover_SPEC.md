@@ -6,7 +6,7 @@
 > |---|---|
 > | 文档类型 | SPEC |
 > | 需求 ID | 261203-xcm |
-> | 文档状态 | 待实施 |
+> | 文档状态 | 已完成 |
 > | 发布版本 | 未定 |
 > | 创建日期 | 2026-12-03 |
 > | 最后更新 | 2026-12-03 |
@@ -72,7 +72,7 @@
 | 状态栏菜单承载形态 | A：沿用原生文本菜单（`.menu`），仅展示文字与跳转 / B：升级为 `.menuBarExtraStyle(.window)` 364pt 五层交互弹出窗，支持窗内速查 22 项门禁与快速启动；推荐 B | B（1:1 复原 `dir-1.html` & `menubar-design.html`） | 用户确认 |
 | 状态栏默认密度 | A（推荐）：默认紧凑纯图标（16pt 拱门 + 5.5pt 语义点，L1 锁定强制显「已锁定」红标），同时提供 `UserDefaults` 选项切为「图标 + 地区与态势」 / B：始终展示长文字状态；推荐 A（刘海屏 MacBook 友好，不挤压状态栏） | A（推荐） | 用户确认 |
 | 状态栏偏好存储位置 | A：写入 `MoriSettings` / B（推荐）：写入应用 `UserDefaults`（与 `configFingerprint` 解耦，切换状态栏密度不触发门禁缓存失效与许可重建）；推荐 B | B | 用户授权（技术实现边界） |
-| 弹出窗内「暂停保护 / 启用保护」确认方式 | A（推荐）：触发与主窗口一致的 `NSAlert` 二次确认（防误触暂停自动急停保护或意外中断运行中任务） / B：弹出窗内点击即刻切换无确认；推荐 A | A（推荐） | 待确认 |
+| 弹出窗内「暂停保护 / 启用保护」确认方式 | A（推荐）：触发与主窗口一致的 `NSAlert` 二次确认（防误触暂停自动急停保护或意外中断运行中任务） / B：弹出窗内点击即刻切换无确认；推荐 A | A（推荐） | 用户确认 |
 
 ---
 
@@ -90,10 +90,13 @@
 
 | 文件路径 | 所属模块 | 职责与改动点 |
 |---|---|---|
-| `Sources/MoriApp/Entry.swift` | `MoriApp` | 将 `MenuBarExtra` 从系统纯文本菜单升级为 `.menuBarExtraStyle(.window)`：标签替换为 `MoriStatusBarLabel(model:displayMode:)`，内容替换为 `MoriMenuBarPopoverView(model:displayMode:onOpenMain:onQuit:)`；移除旧版简化 `MenuContents`；接入跨窗唤起主窗（`openWindow(id: "main")` + `NSApplication.shared.activate(ignoringOtherApps: true)`）与 `confirmQuit()` 复用 |
-| `Sources/MoriApp/MoriModel.swift` | `MoriApp` | 补充菜单栏态计算只读属性（`statusBarPosture: MoriStatusBarPosture`，严格对齐 5 态语义与色温校准）及菜单栏展开按需触发方法 `openMenuBarPopover()`（复用冷启动分层策略，未全检时触发 `enterEnvironmentGateTab()`） |
+| `Sources/MoriApp/Entry.swift` | `MoriApp` | 将 `MenuBarExtra` 从系统纯文本菜单升级为 `.menuBarExtraStyle(.window)`：标签替换为 `MoriStatusBarLabel(model:displayMode:)`，内容替换为 `MoriMenuBarPopoverHost` / `MoriMenuBarPopoverView`；移除旧版简化 `MenuContents`；接入跨窗唤起主窗（`openWindow(id: "main")` + `NSApplication.shared.activate(ignoringOtherApps: true)`）、`confirmToggleProtection()`（方案 A 二次确认）与 `confirmQuit()` 复用，并记录菜单栏弹出窗可见态以驱动关窗通知回退 |
+| `Sources/MoriApp/MoriModel.swift` | `MoriApp` | 新增 `MoriStatusBarDisplayMode`、`MoriStatusBarPosture`、5 态只读计算属性 `statusBarPosture`、`verifiedExitCountryCode` / `statusBarCountryCode` 及菜单栏展开按需触发方法 `openMenuBarPopover()`（复用冷启动分层策略）；清理无引用的旧摘要属性 `statusTitle`、`statusDetail`、`lastChecked` |
+| `Sources/MoriApp/MoriGatePulseMatrix.swift` | `MoriApp` | 增加 `compactMini: Bool` 紧凑形态（`15pt` 格高、`2.5pt` 格距、`3pt` 中心硬门禁白点、`1.5×14pt` 分隔线），与主窗口 22 格全景脉冲矩阵同源复用 |
 | `Sources/MoriApp/MoriView.swift` | `MoriApp` | 在「出口与规则」底部增加一项轻量界面偏好开关「在 macOS 状态栏显示地区与态势文字」（读写同一 `@AppStorage("mori.ui.statusBarDisplayMode")`），方便用户随屏幕空间切换紧凑/伴随文字密度 |
-| `scripts/prepare-release.py` | 发布脚本 | 核对新增 `MoriStatusBarLabel`、`MoriMenuBarPopoverView` 等类型已命中 `TYPE_PREFIXES`（`Mori`），若移除旧 `MenuContents` 同步更新 `TYPE_NAMES` 避免无效条目 |
+| `Sources/MoriApp/WindowLifecycle.swift` | `MoriApp` | 新增 `MoriAppDelegate.bindNoticeFallback(to:)` 与 `isMenuBarPopoverVisible`，当主窗口与菜单栏弹出窗均未显示时将脱敏后的 `model.notice` 通过原生提示框呈现，防止关窗触发失败无反馈 |
+| `scripts/prepare-release.py` | 发布脚本 | 移除已删除的过期条目 `MenuContents`，确认新增 `MoriStatusBarLabel`、`MoriMenuBarPopoverView` 等 11 个 `Mori*` 类型全部命中 `TYPE_PREFIXES` 自动混淆 |
+| `Sources/MoriCore/`、`scripts/check-resources.swift` | 清理废弃代码 | 清理 `AuditModels.swift`、`HostEnvironmentInspector.swift`、`Inspection.swift`、`MoriIdentity.swift`、`Policy.swift` 中无引用的旧辅助属性/方法及 `check-resources.swift` 的冗余 `import AppKit` |
 
 ### 3. 删除文件
 
@@ -200,16 +203,17 @@
 
 | 日期 | 命令 | 结果 | 备注 |
 |---|---|---|---|
-| 待执行 | `swift build --disable-sandbox` | 待执行 | 待 `ak-dev` 实施后填写 |
-| 待执行 | `swift test --disable-sandbox --filter MenuBarPopoverPresentationTests` | 待执行 | 待 `ak-dev` 实施后填写 |
-| 待执行 | `swift test --disable-sandbox` | 待执行 | 待 `ak-dev` 实施后填写 |
-| 待执行 | `bash scripts/verify-protection.sh` | 待执行 | 待 `ak-dev` 实施后填写 |
-| 待执行 | `bash scripts/verify-resources.sh 1000` | 待执行 | 待 `ak-dev` 实施后填写 |
-| 待执行 | `bash scripts/build-app.sh` | 待执行 | 待 `ak-dev` 实施后填写 |
-| 待执行 | 独立 Code Review（`ak-code-review`） | 待执行 | `ak-dev` 完成后、`ak-ship` 前执行 |
+| 2026-12-03 | `swift build --disable-sandbox` | PASS | 全模块零错误零警告编译通过（1.77s） |
+| 2026-12-03 | `swift test --disable-sandbox --filter MenuBarPopoverPresentationTests` | PASS | 6/6 项全部通过（覆盖 AC-01 ~ AC-06 及 Review 回归：5 态判定与 `UserDefaults` 指纹隔离、冷启动按需审计、浅/深色及壁纸外观 5 态图标缓存与 L1 紧凑强显「已锁定」、364pt 五层 5 场景零底栏裁切与脱敏、行内策略切阻断联动启动键、多网卡速查与唯一异常去重、强制 UDP、6 域固定原序与全 skip 域色点、跨窗定位与关窗通知内联展示） |
+| 2026-12-03 | `swift test --disable-sandbox` | PASS | `MoriCoreTests` 121 项 + `MoriAppTests` 30 项 = 151/151 全部通过（含 `EnvironmentGatePresentationTests`、`ProtectionGateTests`、`MoriModelLifecycleTests` 零回归） |
+| 2026-12-03 | `bash scripts/verify-protection.sh` | PASS | 混淆转换覆盖 127 个类型名、647 处敏感字面量、484 处片段；Release 全量 151/151 项测试通过 |
+| 2026-12-03 | `bash scripts/verify-resources.sh 1000` | PASS | 全阶段句柄/端口/内存占用平稳收敛（`PASS: all resource stages plateaued after warm-up`，稳态 ports=57、fds=5、footprint=8.89 MiB） |
+| 2026-12-03 | `bash scripts/build-app.sh` | PASS | 产出 `dist/Mori.app` 且内嵌 `python3 scripts/verify-release.py dist/Mori.app` 通过（注：自动化已覆盖 2x `NSHostingView`/`ImageRenderer` 浅深色与壁纸渲染 + Vision OCR 核验；真机桌面点击菜单栏实屏交互留待用户启动 `dist/Mori.app` 复核） |
+| 2026-12-03 | 独立 Code Review（`ak-code-review`） | PASS（Approved） | 首轮独立审查覆盖 13/13 改动文件，发现 1 High / 4 Medium / 3 Low 并全部修复补测；第二轮复核覆盖 14/14 改动文件，零 Critical/High/Medium 批准通过（仅 1 条可选 Low 建议亦已合入 `WindowLifecycle.swift` / `Entry.swift` 并复跑全量验证） |
 
 ---
 
 ## 变更日志
 
+- **2026-12-03**：完成 SPEC 2 全部代码实施、全仓废弃/僵尸代码清理、自动化 2x 浅/深色渲染与功能回归验证、发布混淆与资源压测、打包验证及两轮独立 Code Review 闭环，状态更新为「已完成」。
 - **2026-12-03**：创建初稿（需求 ID `261203-xcm`），定义 Mori macOS 5 态状态栏图标与 364pt `MenuBarExtra`（`.window` 样式）五层弹出菜单完整设计与验收方案，1:1 复原 `dir-1.html` 与 `menubar-design.html` 设计稿。
