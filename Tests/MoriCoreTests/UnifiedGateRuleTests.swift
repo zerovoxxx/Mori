@@ -242,15 +242,13 @@ final class UnifiedGateRuleTests: XCTestCase {
 
     func testFingerprintAndNetworkFailuresAreIndependentOfPolicy() {
         var snapshot = healthySnapshot()
-        snapshot.intelligence = .success(IPIntelligenceData(providerName: "fixture", providerKind: .netCoffee,
-                                                           ip: "8.8.8.8", isDatacenter: true))
         snapshot.hostDevice = HostDeviceObservation(vmPresent: true)
         snapshot.browserRender = .success(BrowserRenderSnapshot(timeZone: "Asia/Tokyo", offsetMinutes: 540, languages: ["ja-JP"], platform: "MacIntel",
                                                                  userAgent: "Macintosh", webglState: "passed", webglRenderer: "SwiftShader", canvasState: "passed"))
         snapshot.hostLocale = HostLocaleObservation(systemLanguages: ["en-US"], desktopLanguages: ["ja-JP"])
         var settings = MoriSettings()
         settings.auditPolicy.setAction(.warn, for: .fpLocaleLang)
-        for id in [CheckID.ipNetworkType, .fpHostDevice, .fpBrowserRender, .fpLocaleLang] {
+        for id in [CheckID.fpHostDevice, .fpBrowserRender, .fpLocaleLang] {
             let warning = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot)
             XCTAssertEqual(warning.check(id)?.status, .fail)
             XCTAssertTrue(warning.l2Decision.mayLaunch)
@@ -269,6 +267,29 @@ final class UnifiedGateRuleTests: XCTestCase {
         XCTAssertEqual(stable.check(.egressIPChurn)?.status, .warn)
         XCTAssertEqual(stable.check(.leakWebRTCUDP)?.status, .warn)
         XCTAssertTrue(stable.l2Decision.mayLaunch)
+    }
+
+    func testDatacenterExitWarnsUnderBothPoliciesAndUnknownStillWithholdsAdmission() {
+        var settings = MoriSettings()
+        var snapshot = healthySnapshot()
+        snapshot.intelligence = .success(IPIntelligenceData(providerName: "fixture", providerKind: .netCoffee,
+                                                            ip: "8.8.8.8", trustScore: 95, isDatacenter: true))
+        for action in ConfigurableAction.allCases {
+            settings.auditPolicy.setAction(action, for: .ipNetworkType)
+            snapshot.blockingOnly = action == .block
+            let report = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot)
+            XCTAssertEqual(report.check(.ipNetworkType)?.status, .warn)
+            XCTAssertEqual(report.networkTypeLabel, "数据中心机房")
+            XCTAssertEqual(report.l1Decision, .allow)
+            XCTAssertTrue(report.l2Decision.mayLaunch)
+        }
+
+        settings.auditPolicy.setAction(.block, for: .ipNetworkType)
+        snapshot.intelligence = .failure("请求超时")
+        let unknown = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot)
+        XCTAssertEqual(unknown.check(.ipNetworkType)?.status, .unknown)
+        XCTAssertEqual(unknown.l1Decision, .allow)
+        guard case .wait = unknown.l2Decision else { return XCTFail("Unknown classification must withhold admission") }
     }
 
     func testConfirmedNonDatacenterExitPassesWithoutResidentialClassification() {

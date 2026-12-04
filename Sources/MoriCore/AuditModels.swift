@@ -216,7 +216,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .egressIPChurn: return .dynamicIP("出口 IP 变化将立即急停。手动复检通过后会将当前 IP 设为新基准。")
         case .egressEcosystem: return .heavy("需要连接三个服务站点及状态页，最长约 6 秒。运行中连续两次不可达将触发急停。")
         case .ipTrustScore, .ipRiskFlags: return .heavy("启动和换 IP 时可能需要等待信誉服务，最长约 10 秒。")
-        case .ipNetworkType: return .heavy("查询网络归属时可能需要补查 ASN，检测到机房出口将触发急停。")
+        case .ipNetworkType: return .heavy("启动时需要确认网络类型，可能需要补查 ASN。识别为数据中心机房时仅告警。")
         case .leakDNS: return .heavy("需要等待权威 DNS 采样并查询解析器归属，采样约需 1.5 至 3 秒。")
         case .leakWebRTCUDP: return .heavy("需要检查 UDP 出口，禁用 UDP 的隧道可能等待 4 秒。")
         case .fpHostDevice: return .heavy("读取硬件信息会占用 CPU，检出虚拟设备或中文办公字体将触发急停。")
@@ -274,7 +274,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .egressEcosystem: return "任一核心站点不可达时拦截启动，运行中连续两次不可达时急停。"
         case .ipTrustScore: return "信任分低于 25 或风险分达到配置阈值时急停。"
         case .ipRiskFlags: return "发现匿名代理、爬虫、滥用或黑名单标记时急停。"
-        case .ipNetworkType: return "出口被识别为数据中心机房时急停。"
+        case .ipNetworkType: return "识别为数据中心机房时仅告警。设为阻断后，无法确认网络类型时暂缓启动与解锁。"
         case .leakIPv6: return "活跃网卡开启 IPv6，或发现绕过隧道的 IPv6 地址、路由时急停。"
         case .leakNICDNS: return "活跃网卡使用国内、私网、公网 IPv6 或未确认的自动 DNS，或发现额外国内 DNS 时急停。"
         case .leakDNS: return "权威侧发现受限地区的 DNS 解析器时急停。"

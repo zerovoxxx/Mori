@@ -9,7 +9,7 @@
 > | 文档状态 | 已完成 |
 > | 发布版本 | 未定 |
 > | 创建日期 | 2026-12-04 |
-> | 最后更新 | 2026-12-04 |
+> | 最后更新 | 2026-12-05 |
 > | 作者 | zerovoxxx |
 > | 关联文档 | 前置文案与二分策略 SPEC：[261203-7hu_CopyStrategyAndUXPolish_SPEC.md](261203-7hu_CopyStrategyAndUXPolish_SPEC.md)；核心门禁规则 SPEC：[261202-00g_UnifiedEnvironmentGate_SPEC.md](261202-00g_UnifiedEnvironmentGate_SPEC.md)；主窗口 UI 改版 SPEC：[261203-4n1_MainAppUIRedesign_SPEC.md](261203-4n1_MainAppUIRedesign_SPEC.md)；状态栏弹出窗 SPEC：[261203-xcm_MacOSMenuBarPopover_SPEC.md](261203-xcm_MacOSMenuBarPopover_SPEC.md) |
 > | 一句话目标 | 将 22 项环境检测彻底收敛为无模式的「阻断 / 告警」单一策略体系与 F1–F4 四档触发频率，移除均衡/严格预设及 3 个独立开关，让所有阻断项统一参与启动拦截与运行期急停，并对重型探针实现告警态按需执行与切换阻断二次确认。 |
@@ -35,8 +35,8 @@
      - **`严格检查网卡 DNS`** → 并入 `leak.nic_dns` 固定采用严格判定口径（活跃网卡命中中国大陆 DNS、路由器私网 DNS、公网 IPv6 DNS 或未确认自动 DNS 均判 `fail`）；
      - **`要求多站点出口 IP 完全一致`** → 净化职责边界后，由 `egress.country` 与 `egress.restricted`（固定阻断）覆盖全部探测站点（Cloudflare + Claude）的地区与受限区防线，`egress.consistency` 纯粹化为「多站点出口 IP 一致性」（F4 默认告警 / 可切换，两路同国不同 IP 即判 `fail`）；
      - **`代理已禁止 UDP`** → 直接取消该开关，`leak.webrtc_udp` 仅在 STUN 确诊测出受限地区 IP 或与 Claude 出口不同的公网 IP 时判 `fail`，4 台 STUN 全无响应或 HTTPS 代理跳过盲发统一判 `warn` 提醒，确保不误杀主动禁止 UDP 的安全用户。
-3. **补齐 4 项原“永不阻断”规则的客观 `fail` 判定与运行期防误杀/防死锁闭环**：
-   - 为原代码中永远只产 `warn` 的 4 项（`egress.ip_churn`、`ip.network_type`、`fp.host_device`、`fp.browser_render`）建立明确客观的 `fail` 条件，并将 `fp.locale_lang`、`gate.cli_env` 与策略解耦（客观检出违规恒标 `fail`，由策略决定阻断还是仅提醒），彻底消灭“切了阻断却不阻断”的幽灵状态；
+3. **明确客观失败与告警条件，防止运行期误杀和解锁死锁**：
+   - 为 `egress.ip_churn`、`fp.host_device`、`fp.browser_render` 明确客观的 `fail` 条件。`fp.locale_lang`、`gate.cli_env` 检出违规时同样判 `fail`，由策略决定是否阻断。`ip.network_type` 识别为数据中心机房时仅判 `warn`。
    - `egress.ecosystem` 在运行期采用 **连续 2 次失败防抖** 后再触发急停（入口启动前 1 次失败即拦截），防止站点瞬断误杀；
    - `egress.ip_churn` 在因出口 IP 变动触发锁定后，用户执行「重新检查并解锁」通过时自动将当前出口 IP 确认为新基线（刷新 `state.lastIP`），避免解锁死锁；累计 48h ≥3 个不同 IP 但当前未再变化时仅判 `warn`，不形成 48 小时永久锁死。
 4. **F4 重型探针按需执行（Lazy Execution）与切换阻断二次确认**：
@@ -94,7 +94,7 @@
 | 文件路径 | 所属模块 | 职责与改动要点 |
 |---|---|---|
 | `Sources/MoriCore/AuditModels.swift` | `MoriCore` | 新增 `CheckFrequencyTier`（`.f1`/`.f2`/`.f3`/`.f4`）与 `BlockingToggleNotice`（区分重型性能提示与动态节点触发提示）；更新 `CheckID` 的 `isHard`（7 项）、`frequencyTier`、`defaultAction`、`cadenceLabel`、`blockingToggleNotice` 与 `egress.consistency` 标题/说明；`EnforcementPolicy.hard.label` 改为 `"阻断"`；`ConfigurableAction` 仅接受 `"block"` / `"warn"`（移除旧 `"skip"` 兼容分支）；**彻底移除** `AuditPreset` 枚举及 `AuditPolicyConfig` 中的 `strictNICDNS`、`requireExactMultiTargetIP`、`udpBlockedByPolicy`、`apply(preset:)`、`matchedPreset`；`AuditPolicyConfig` 新增 `isDefaultPolicy`、`resetActionsToDefault()`、`activeBlockingConfigurableChecks`，保持 7 项固定阻断项 fail-closed 拒绝解码篡改；`AuditReport` 新增 `blockingPassCount` / `blockingTotalCount` / `fixedBlockingChecks`。 |
-| `Sources/MoriCore/AuditEvaluator.swift` | `MoriCore` | 升级 `egress.country`、`egress.restricted`、`egress.ip_pin` 核验双路全部探测站点；净化 `egress.consistency` 专查多站点出口 IP 一致性（不同 IP 判 `.fail`）；补齐 `egress.ip_churn`（IP 变动判 `.fail`，解锁时确认新基线，48h ≥3 且未变仅 `.warn`）、`ip.network_type`（机房判 `.fail`）、`fp.host_device`（VM/虚拟 GPU/中文字体判 `.fail`）、`fp.browser_render`（软渲染/绘图异常/平台矛盾判 `.fail`）；解耦 `fp.locale_lang`、`gate.cli_env` 恒产客观 `.fail`；`leak.nic_dns` 恒用严格口径（选 B）；`leak.webrtc_udp` 取消 `udpBlockedByPolicy` 分支并将无响应统一判 `.warn`；重构 `aggregateRuntime` / `aggregateLaunch`（兼容映射 `l1Decision`/`l2Decision`），让所有设为「阻断」且确诊 `.fail` 的检查（含 F3/F4，且 `egress.ecosystem` 运行期支持 2 次失败防抖）均触发 `.trip`，`unknown` 仅触发 `.wait`。 |
+| `Sources/MoriCore/AuditEvaluator.swift` | `MoriCore` | 升级 `egress.country`、`egress.restricted`、`egress.ip_pin` 核验双路全部探测站点；净化 `egress.consistency` 专查多站点出口 IP 一致性（不同 IP 判 `.fail`）；补齐 `egress.ip_churn`（IP 变动判 `.fail`，解锁时确认新基线，48h ≥3 且未变仅 `.warn`）、`ip.network_type`（机房判 `.warn`）、`fp.host_device`（VM/虚拟 GPU/中文字体判 `.fail`）、`fp.browser_render`（软渲染/绘图异常/平台矛盾判 `.fail`）；解耦 `fp.locale_lang`、`gate.cli_env` 恒产客观 `.fail`；`leak.nic_dns` 恒用严格口径（选 B）；`leak.webrtc_udp` 取消 `udpBlockedByPolicy` 分支并将无响应统一判 `.warn`；重构 `aggregateRuntime` / `aggregateLaunch`（兼容映射 `l1Decision`/`l2Decision`），让所有设为「阻断」且确诊 `.fail` 的检查（含 F3/F4，且 `egress.ecosystem` 运行期支持 2 次失败防抖）均触发 `.trip`，`unknown` 仅触发 `.wait`。 |
 | `Sources/MoriCore/GateAuditRunner.swift` | `MoriCore` | 扩展 `runFullL2WithSnapshot` / 新增按需执行接口 `runTargetedChecks(_ targetChecks: Set<CheckID>, ...)`：支持仅执行指定阻断集合（F3 仅本机零延迟 API 不拉 `WKWebView`；F4 仅对设为阻断的项检查 TTL 缓存并执行未命中探针），保持手动全检 22 项完整覆盖与 18s 预算。 |
 | `Sources/MoriCore/DiagnosticsExporter.swift` | `MoriCore` | `RedactedCheck` 新增 `frequencyTier`；`RedactedConfigSummary` 彻底移除 `preset`、`strictNICDNS`、`requireExactMultiTargetIP`、`udpBlockedByPolicy`，仅保留当前生效的配置摘要与脱敏 `actions`（零公网 IP / 密钥泄露）。 |
 | `Sources/MoriApp/MoriModel.swift` | `MoriApp` | 新增 `f3Loop`（每 60 秒 + 路径变化 + 唤醒触发，仅跑当前设为阻断的 F3 项）与 F4 按需调度（仅在保护开启且存在设为阻断的 F4 重型项时，按换 IP / 换路径 / TTL 到期 / 新切阻断事件异步触发）；新增 `consecutiveEcosystemFailures` 防抖计数；`freshCheck()` 仅阻塞等待当前设为阻断的检查项（告警态 F4 零阻塞）；`recover()` 解锁通过时刷新 `state.lastIP` 防 `egress.ip_churn` 死锁；新增 `resetAuditPolicyToDefault()`；更新 `simulate(_:)` 模拟演练脚本与事件文案。 |
@@ -143,7 +143,7 @@
 | **F4 · TTL 3m** | 默认告警（可切） | `egress.ecosystem` Claude 服务连通性 | 3 个核心站点任一不可达（运行期**连续 2 次失败**才急停） | 延迟 ≥500ms、官方非 `none` 或状态页失败 | **⚠️ 拖慢提示**：外联 3 站点+状态页（最长 6s） |
 | **F4 · TTL 10m / 换IP** | 默认告警（可切） | `ip.trust_score` IP 信任分 | Net.Coffee `<25`、自定义/本地库 `≥阈值`、受限区强制 0/100 | Net.Coffee 25–79 分 | **⚠️ 拖慢提示**：换 IP/10m 阻塞等信誉 API（最长 10s） |
 | **F4 · TTL 10m / 换IP** | 默认告警（可切） | `ip.risk_flags` IP 风险标记 | 命中 VPN / Proxy / Tor / 爬虫 / 滥用 / 黑名单任一 | — | **⚠️ 拖慢提示**：同上（共享信誉查询与缓存） |
-| **F4 · TTL 10m / 换IP** | 默认告警（可切） | `ip.network_type` IP 网络类型 | 识别为数据中心机房 IP | — | **⚠️ 拖慢提示**：ASN/PeeringDB 补查耗时；机房节点将被阻断 |
+| **F4 · TTL 10m / 换IP** | 默认告警（可切） | `ip.network_type` IP 网络类型 | — | 识别为数据中心机房 IP | **⚠️ 拖慢提示**：启动时可能等待 ASN/PeeringDB 补查。 |
 | **F4 · TTL 10m / 换IP** | 默认告警（可切） | `leak.dns` DNS 出口防泄露 | 权威侧捕获的递归 DNS 任一位于受限地区 | 无解析器结果或部分归属待确认 | **⚠️ 拖慢提示**：内置 1.5–3s 等待 + GeoIP 查询 |
 | **F4 · TTL 10m / 换IP** | 默认告警（可切） | `leak.webrtc_udp` UDP 防泄露 | STUN 测出受限区或 ≠ Claude 出口的公网 IP | STUN 全无响应（禁 UDP 亦属安全）、HTTPS 代理自动跳过 | **⚠️ 拖慢提示**：禁 UDP 代理会跑满 4 秒超时 |
 | **F4 · TTL 30m** | 默认告警（可切） | `fp.host_device` 本机设备环境 | 检出虚拟机、虚拟显卡或中文办公字体 | — | **⚠️ 拖慢提示**：`system_profiler` 耗时占 CPU；装过中文字体会阻断 |
@@ -185,8 +185,9 @@
   - 当 Cloudflare 出口 `SG`、Claude 出口 `CN`（目标 `SG`）时，即使 `egress.consistency` 为告警，`egress.country` 与 `egress.restricted` 仍返回 `.fail` 并触发 `.trip` 急停；
   - 当 Cloudflare 与 Claude 同为 `SG` 但 IP 不同时，`egress.country` 与 `egress.restricted` 均 `.pass`，`egress.consistency` 返回 `.fail`——策略为告警时不拦截不急停，切为阻断后立即拦截启动并在运行期触发急停。
 - **AC-03（统一阻断机制参与运行期急停，超时绝不误杀）**：
-  - 保护开启时，任意设为「阻断」的 F3/F4 项确诊 `.fail`（如 `leak.nic_dns` 命中 `192.168.1.1`、`fp.timezone` 切到 `Asia/Shanghai`、`ip.network_type` 设为阻断且为数据中心机房、`fp.host_device` 设为阻断且检出虚拟机、`fp.browser_render` 设为阻断且检出软渲染）均触发 `.trip`、调用 `ProcessStopper` 终止受保护 Claude 并持久化锁定；
-  - 同一规则返回 `.unknown`（网络超时/第三方接口报错）时，运行期不触发 `.trip`、不杀运行中进程，但启动与解锁判定返回 `.wait` 严格拦截；
+  - 保护开启时，任意设为「阻断」的 F3/F4 项确诊 `.fail`（如 `leak.nic_dns` 命中 `192.168.1.1`、`fp.timezone` 切到 `Asia/Shanghai`、`fp.host_device` 设为阻断且检出虚拟机、`fp.browser_render` 设为阻断且检出软渲染）均触发 `.trip`、调用 `ProcessStopper` 终止受保护 Claude 并持久化锁定；
+  - `ip.network_type` 识别为数据中心机房 IP 时，在告警和阻断策略下均返回 `.warn`，允许启动与解锁，运行中继续放行。
+  - 设为阻断的规则返回 `.unknown`（网络超时/第三方接口报错）时，运行期不触发 `.trip`、不杀运行中进程，但启动与解锁判定返回 `.wait` 严格拦截；
   - `egress.ecosystem` 设为阻断时，运行期单次不可达不急停，连续 2 次不可达触发急停锁定；启动前单次不可达即拦截。
 - **AC-04（`leak.nic_dns` 选 B、`leak.webrtc_udp` 无开关防误杀、`egress.ip_churn` 解锁防死锁）**：
   - `leak.nic_dns` 对活跃网卡路由器私网 DNS（如 `192.168.1.1`）、公网 IPv6 DNS 与未确认自动 DNS 恒判 `.fail`；
@@ -254,11 +255,15 @@
 | 2026-12-04 | `ocr delegate preview --format json`、`ocr delegate rule --format json …`，独立 ak-code-review | PASS | 按开展本次实现前的工作区快照审查 16 个源码文件、9 个测试文件和本 SPEC，共 26/26，无跳过项。独立 12 个场景与仓库 9 个专项均通过；原锁定落盘断言另连续通过 10 次。最终无遗留发现。 |
 | 2026-12-04 | `git diff --check`、`python3 .claude/skills/ak-spec/scripts/spec_workflow.py list --root .` | PASS | 变更无空白错误，索引识别本 SPEC 为已完成。 |
 | 2026-12-04 | `swift test --disable-sandbox` | PASS | 修复 `MenuBarPopoverPresentationTests.testAC03` 中 `blockedModel` 未先将默认阻断的 `leak.nic_dns` 切为告警导致的竞态超时后，132 项核心 + 52 项应用共 184 项测试全量通过。 |
+| 2026-12-05 | `swift test --disable-sandbox --filter UnifiedGateRuleTests`、`swift run mori-diagnostics --audit --json` | PASS | 24 项核心规则测试通过。回归覆盖两种策略下机房均告警放行，以及阻断策略下分类未知时暂缓启动。本机 CLI 实测 `ip.network_type` 为 F4、`warn`，识别为数据中心机房。 |
+| 2026-12-05 | `swift build --disable-sandbox`、`swift test --disable-sandbox`、`bash scripts/verify-protection.sh`、`bash scripts/build-app.sh` | PASS | 首轮调试测试有一项弹出窗快照因进程采样过期失败。单独重跑全量后，调试和发布各 185 项通过。应用包及签名校验通过。独立复核覆盖本次 4 个变更文件，6 项专项通过。 |
+| 2026-12-05 | `swift build --disable-sandbox`、`swift test --disable-sandbox` | PASS | 与 `origin/main` 对齐后的合并交付检查。包含机房告警规则及「出口与规则」交互的全量 189 项测试通过。 |
 
 ---
 
 ## 变更日志
 
+- **2026-12-05**　按用户要求将数据中心机房 IP 调整为 `ip.network_type` 的告警条件，更新 AC-03 与界面提示。
 - **2026-12-04（实施完成）**　AC-01 至 AC-09 均已验证。四档策略已接入主窗、状态栏、启动、解锁与终端；逐项验证和独立复审见上表。
 - **2026-12-04（修订定稿）**：根据用户确认敲定全部决策——① 确认 `egress.ip_pin` 保留为 F2 固定阻断（共 7 固定阻断 + 5 F3 默认阻断 + 10 F4 默认告警）；② 确认旧版完全卸载重装、无需存量迁移，彻底移除 `AuditPreset`、`strictNICDNS`、`requireExactMultiTargetIP`、`udpBlockedByPolicy` 与旧 `"skip"` 兼容分支及 `policySchemaVersion` 迁移层，同步更新变更范围、AC-06 与验证计划。全部待确认项清零，可进入 `ak-dev`。
 - **2026-12-04**：新建 SPEC（需求 ID `261204-db6`），确立无模式「阻断 / 告警」统一阻断机制、F1–F4 四档触发频率（7 固定阻断 + 5 F3 默认阻断 + 10 F4 默认告警）、3 个独立开关融合与移除方案、F4 按需执行与二次确认设计及完整验收/验证计划。

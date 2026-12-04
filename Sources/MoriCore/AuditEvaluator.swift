@@ -733,7 +733,7 @@ public enum AuditEvaluator {
 
         if data.isDatacenter == true {
             return AuditCheckResult(
-                id: .ipNetworkType, enforcement: enf, status: .fail,
+                id: .ipNetworkType, enforcement: enf, status: .warn,
                 summary: "数据中心机房" + (orgLine.isEmpty ? "" : "（\(orgLine)）"),
                 detail: "该出口被识别为数据中心机房。",
                 metadata: meta, checkedAt: now, fromCache: cached
