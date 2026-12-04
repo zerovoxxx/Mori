@@ -50,8 +50,6 @@ struct MoriView: View {
     @State private var confirmPause = false
     @State private var confirmRealTest = false
 
-    private static let commonRegions = ["JP", "US", "SG", "GB", "DE", "CA", "AU", "KR", "TW"]
-
     private static let simulationDrills: [(name: String, subtitle: String)] = [
         ("网络超时", "等待网络确认，已运行的 Claude 继续运行"),
         ("多站点出口不一致", "出口地区不一致时急停并锁定"),
@@ -214,18 +212,6 @@ struct MoriView: View {
         .onChange(of: model.activePage) { newPage in
             if newPage == .environmentGate {
                 model.enterEnvironmentGateTab()
-            } else if newPage == .settings {
-                draft = model.state.settings
-            }
-        }
-        .onChange(of: model.state.settings) { latest in
-            if model.activePage == .settings {
-                // Inline policy changes in the popover also apply to the open settings draft.
-                for id in CheckID.configurableChecks {
-                    draft.auditPolicy.setAction(latest.auditPolicy.configurableAction(for: id), for: id)
-                }
-            } else {
-                draft = latest
             }
         }
         .sheet(item: $diagnosticsSnapshot) { snapshot in
@@ -446,6 +432,16 @@ struct MoriView: View {
                         .buttonStyle(MoriButtonStyle(variant: .primary))
                         .disabled(model.validating)
                     }
+                } else if model.activePage == .settings {
+                    let settings = settingsToSave
+                    if settings != model.state.settings || hasPendingAPIKey {
+                        Text("有未保存项")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(palette.warn)
+                    }
+                    Button("保存并重新检测", action: saveSettings)
+                        .buttonStyle(MoriButtonStyle(variant: .primary))
+                        .disabled(settings.validationError != nil || apiKeyValidationError != nil || model.stopping)
                 }
             }
             .fixedSize(horizontal: true, vertical: false)
@@ -789,17 +785,57 @@ struct MoriView: View {
 
     // MARK: - Tab 3: Settings ("出口与规则")
 
+    private var settingsToSave: MoriSettings {
+        var settings = draft
+        // Check actions are saved immediately from the audit page and menu bar.
+        var policy = model.state.settings.auditPolicy
+        policy.providerKind = draft.auditPolicy.providerKind
+        policy.customReputationURL = draft.auditPolicy.customReputationURL
+        policy.customReputationThreshold = draft.auditPolicy.customReputationThreshold
+        policy.customReputationCacheDays = draft.auditPolicy.customReputationCacheDays
+        policy.ip2ProxyDatabasePath = draft.auditPolicy.ip2ProxyDatabasePath
+        policy.enableASNFallback = draft.auditPolicy.enableASNFallback
+        settings.auditPolicy = policy
+        return settings
+    }
+
+    private var hasPendingAPIKey: Bool {
+        draft.auditPolicy.providerKind == .customHTTPS && !apiKeyDraft.isEmpty
+    }
+
+    private var apiKeyValidationError: String? {
+        hasPendingAPIKey ? AuditSecretStore.validateAPIKey(apiKeyDraft) : nil
+    }
+
+    private func saveSettings() {
+        let settings = settingsToSave
+        let saveAPIKey = hasPendingAPIKey
+        guard settings.validationError == nil, apiKeyValidationError == nil, !model.stopping else { return }
+        guard model.saveSettings(settings, customAPIKey: saveAPIKey ? apiKeyDraft : nil) else { return }
+        draft = settings
+        if saveAPIKey { apiKeyDraft = "" }
+    }
+
+    @ViewBuilder
+    private func settingsValidationMessage(
+        _ issue: (field: MoriSettings.ValidationField, message: String)?,
+        for field: MoriSettings.ValidationField,
+        palette: MoriPalette
+    ) -> some View {
+        if let issue, issue.field == field {
+            settingsValidationMessage(issue.message, palette: palette)
+        }
+    }
+
+    private func settingsValidationMessage(_ message: String, palette: MoriPalette) -> some View {
+        Text(message)
+            .font(.system(size: 12.5, weight: .medium))
+            .foregroundStyle(palette.fail)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func settingsPage(palette: MoriPalette) -> some View {
-        let countryValidation: String? = {
-            let code = draft.country.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            if code.count != 2 || !code.utf8.allSatisfy({ (65...90).contains($0) }) {
-                return "请输入两位地区代码，例如 JP、US 或 SG。"
-            }
-            if let restricted = RestrictedRegions.name(forCountryCode: code) {
-                return "\(restricted)（\(code)）是受限地区，请选择其他目标地区。"
-            }
-            return nil
-        }()
+        let validation = settingsToSave.validationIssue
         let isCustomURLInvalid = draft.auditPolicy.providerKind == .customHTTPS
             && !AuditSecretStore.isValidHTTPSURL(draft.auditPolicy.customReputationURL)
 
@@ -812,61 +848,13 @@ struct MoriView: View {
                         .foregroundStyle(palette.ink)
                         .frame(width: 150, alignment: .leading)
 
-                    moriTextField(
-                        placeholder: "JP",
-                        text: $draft.country,
-                        invalid: countryValidation != nil,
-                        palette: palette
-                    )
-                    .frame(width: 88)
-                    .onChange(of: draft.country) { value in
-                        let filtered = String(value.uppercased().prefix(2))
-                        if filtered != value { draft.country = filtered }
-                    }
-
-                    HStack(spacing: 6) {
-                        ForEach(Self.commonRegions, id: \.self) { code in
-                            let selected = draft.country == code
-                            Button {
-                                draft.country = code
-                            } label: {
-                                Text(code)
-                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 28)
-                                    .foregroundStyle(selected ? .white : palette.ink2)
-                                    .background(selected ? palette.brandSolid : palette.sheetBg, in: RoundedRectangle(cornerRadius: 7))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 7)
-                                            .stroke(selected ? palette.brandSolid : palette.border, lineWidth: 1)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    MoriRegionPicker(selection: $draft.country, savedRegion: model.state.settings.country)
                 }
 
-                if let countryValidation {
-                    HStack(spacing: 8) {
-                        Image(systemName: "xmark.octagon.fill")
-                        Text(countryValidation)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(palette.fail)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.failBg, in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9)
-                            .stroke(palette.failBorder, lineWidth: 1)
-                    )
-                } else {
-                    Text("受限地区包括 CN、HK、MO、RU、KP、IR、SY、CU、BY、VE。保护开启时，检测到受限出口就会急停并锁定。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.ink3)
-                }
+                settingsValidationMessage(validation, for: .country, palette: palette)
+                Text("受限地区包括 \(RestrictedRegions.orderedCodes.joined(separator: "、"))。保护开启时，检测到受限出口就会急停并锁定。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(palette.ink3)
             }
 
             // Group 3: IP Intelligence Provider (4 Sources + Expanded Custom/IP2Proxy + Expanded 4-Source ASN Fallback)
@@ -947,7 +935,7 @@ struct MoriView: View {
                             }
                         }
                         .buttonStyle(MoriButtonStyle(variant: .secondary, compact: true))
-                        .disabled(apiKeyDraft.isEmpty || isCustomURLInvalid)
+                        .disabled(apiKeyDraft.isEmpty || isCustomURLInvalid || apiKeyValidationError != nil)
 
                         if hasConfiguredKey || keyReadError != nil {
                             Button("清除密钥") {
@@ -957,6 +945,9 @@ struct MoriView: View {
                         }
                     }
 
+                    if let apiKeyValidationError {
+                        settingsValidationMessage(apiKeyValidationError, palette: palette)
+                    }
                     if let keyReadError {
                         Text(keyReadError)
                             .font(.system(size: 12))
@@ -1004,6 +995,8 @@ struct MoriView: View {
                         .foregroundStyle(palette.warn)
                 }
 
+                settingsValidationMessage(validation, for: .auditPolicy, palette: palette)
+
                 Rectangle()
                     .fill(palette.borderSoft)
                     .frame(height: 1)
@@ -1028,11 +1021,10 @@ struct MoriView: View {
                 )
 
                 HStack(spacing: 10) {
-                    let pinInvalid = draft.pinEnabled && (IPAddress.normalized(draft.pinnedIP) == nil || !IPAddress.isPublic(draft.pinnedIP))
                     moriTextField(
                         placeholder: "例如 203.0.113.42",
                         text: $draft.pinnedIP,
-                        invalid: pinInvalid,
+                        invalid: validation?.field == .pinnedIP,
                         disabled: !draft.pinEnabled,
                         palette: palette
                     )
@@ -1054,6 +1046,7 @@ struct MoriView: View {
                     .buttonStyle(MoriButtonStyle(variant: .secondary, compact: true))
                     .disabled(freshObs == nil)
                 }
+                settingsValidationMessage(validation, for: .pinnedIP, palette: palette)
             }
 
             // Group 5: Protected Targets & Expanded Custom Paths
@@ -1068,6 +1061,7 @@ struct MoriView: View {
                         .font(.system(size: 14))
                         .foregroundStyle(palette.ink)
                 }
+                settingsValidationMessage(validation, for: .protectTargets, palette: palette)
 
                 HStack(alignment: .center, spacing: 12) {
                     Text("Claude Desktop 路径")
@@ -1077,10 +1071,11 @@ struct MoriView: View {
                     moriTextField(
                         placeholder: "留空自动查找",
                         text: $draft.desktopApplicationPath,
-                        invalid: false,
+                        invalid: validation?.field == .desktopApplicationPath,
                         palette: palette
                     )
                 }
+                settingsValidationMessage(validation, for: .desktopApplicationPath, palette: palette)
 
                 HStack(alignment: .center, spacing: 12) {
                     Text("Claude Code 路径")
@@ -1090,40 +1085,16 @@ struct MoriView: View {
                     moriTextField(
                         placeholder: "留空自动查找",
                         text: $draft.cliExecutablePath,
-                        invalid: false,
+                        invalid: validation?.field == .cliExecutablePath,
                         palette: palette
                     )
                 }
-
+                settingsValidationMessage(validation, for: .cliExecutablePath, palette: palette)
             }
 
-            // Save Bar
-            HStack(alignment: .center, spacing: 12) {
-                if let error = draft.validationError {
-                    Text(error)
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(palette.fail)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text("保存后将按新规则重新检测，不会解除已有锁定。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.ink3)
-                }
-
-                Spacer()
-
-                Button("保存并重新检测") {
-                    if !apiKeyDraft.isEmpty && draft.auditPolicy.providerKind == .customHTTPS {
-                        guard model.saveCustomAPIKey(apiKeyDraft, for: draft.auditPolicy.customReputationURL) else {
-                            return
-                        }
-                        apiKeyDraft = ""
-                    }
-                    model.saveSettings(draft)
-                }
-                .buttonStyle(MoriButtonStyle(variant: .primary))
-                .disabled(draft.validationError != nil || model.stopping)
-            }
+            Text("保存后将按新规则重新检测。已有锁定需要手动解除。")
+                .font(.system(size: 12))
+                .foregroundStyle(palette.ink3)
 
             // Lightweight UI Preference (stored strictly in UserDefaults, never in MoriSettings)
             MoriPrefGroup("菜单栏显示") {

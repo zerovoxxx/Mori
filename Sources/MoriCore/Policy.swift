@@ -48,29 +48,43 @@ public struct MoriSettings: Codable, Equatable, Sendable {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    public var validationError: String? {
-        guard desktopApplicationPath.utf8.count < Int(MAXPATHLEN), cliExecutablePath.utf8.count < Int(MAXPATHLEN),
-              pinnedIP.utf8.count < Int(INET6_ADDRSTRLEN) else { return "地址或安装路径过长。" }
+    public enum ValidationField: Equatable, Sendable {
+        case country, pinnedIP, protectTargets, desktopApplicationPath, cliExecutablePath, auditPolicy
+    }
+
+    public var validationError: String? { validationIssue?.message }
+
+    public var validationIssue: (field: ValidationField, message: String)? {
+        let paths: [(String, ValidationField)] = [
+            (desktopApplicationPath, .desktopApplicationPath),
+            (cliExecutablePath, .cliExecutablePath),
+        ]
+        for (path, field) in paths where path.utf8.count >= Int(MAXPATHLEN) {
+            return (field, "地址或安装路径过长。")
+        }
+        if pinnedIP.utf8.count >= Int(INET6_ADDRSTRLEN) {
+            return (.pinnedIP, "地址或安装路径过长。")
+        }
         if country.count != 2 || !country.utf8.allSatisfy({ (65...90).contains($0) }) {
-            return "目标地区需要填写两位大写国家代码，例如 JP。"
+            return (.country, "目标地区需要填写两位大写国家代码，例如 JP。")
         }
         if let restrictedName = RestrictedRegions.name(forCountryCode: country) {
-            return "目标地区不能设为受限地区（\(restrictedName) · \(country)），请选择非受限国家代码。"
+            return (.country, "目标地区不能设为受限地区（\(restrictedName) · \(country)），请选择非受限国家代码。")
         }
         if pinEnabled && IPAddress.normalized(pinnedIP) == nil {
-            return "请输入有效的公网 IPv4 或 IPv6 地址，不包含端口。"
+            return (.pinnedIP, "请输入有效的公网 IPv4 或 IPv6 地址，不包含端口。")
         }
         if pinEnabled && !IPAddress.isPublic(pinnedIP) {
-            return "指定出口应为公网地址，不能使用本机、局域网或 Fake-IP 地址。"
+            return (.pinnedIP, "指定出口应为公网地址，不能使用本机、局域网或 Fake-IP 地址。")
         }
-        if !protectDesktop && !protectCLI { return "至少选择一个保护对象。" }
-        for path in [desktopApplicationPath, cliExecutablePath] where !path.isEmpty {
+        if !protectDesktop && !protectCLI { return (.protectTargets, "至少选择一个保护对象。") }
+        for (path, field) in paths where !path.isEmpty {
             if !(path.hasPrefix("/") || path.hasPrefix("~/")) || path.contains("\0") || path.contains("\n") {
-                return "安装路径请填写绝对路径或以 ~/ 开头的路径。"
+                return (field, "安装路径请填写绝对路径或以 ~/ 开头的路径。")
             }
         }
         if let policyError = auditPolicy.validationError {
-            return policyError
+            return (.auditPolicy, policyError)
         }
         return nil
     }

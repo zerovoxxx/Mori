@@ -17,7 +17,8 @@ final class EnvironmentGatePresentationTests: XCTestCase {
     private func makeFixtureModel(transport: NetworkTransport = .systemHTTPS(ProxyEndpoint(host: "127.0.0.1", port: 7890)!),
                                   nicDNSFailing: Bool = false,
                                   trustScore: Double = 92,
-                                  onTrustScoreQuery: (@Sendable () -> Void)? = nil) throws -> (MoriModel, URL) {
+                                  onTrustScoreQuery: (@Sendable () -> Void)? = nil,
+                                  onExitProbe: (@Sendable () -> Void)? = nil) throws -> (MoriModel, URL) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
@@ -25,7 +26,10 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         let now = Date()
         var probes = ProtectionProbes()
         probes.connection = { NetworkInspection(health: .healthy(interface: transport.summary), transport: transport) }
-        probes.exit = { _ in .known(ExitObservation(ip: "8.8.4.4", country: "JP", timestamp: now)) }
+        probes.exit = { _ in
+            onExitProbe?()
+            return .known(ExitObservation(ip: "8.8.4.4", country: "JP", timestamp: now))
+        }
         probes.processes = { _, _ in
             let url = URL(fileURLWithPath: "/bin/echo")
             let installs = ClaudeInstallations(cliCommands: [url], nativeExecutables: [InstallationDiscovery.canonical(url.path)])
@@ -278,7 +282,9 @@ final class EnvironmentGatePresentationTests: XCTestCase {
     }
 
     @MainActor
-    private func textPoint(_ label: String, in window: NSWindow, sidebar: Bool = false) throws -> CGPoint {
+    private func textPoint(
+        _ label: String, in window: NSWindow, sidebar: Bool = false, below minimumY: CGFloat = 0
+    ) throws -> CGPoint {
         let host = try XCTUnwrap(window.contentView)
         let request = VNRecognizeTextRequest()
         request.recognitionLanguages = ["zh-Hans", "en-US"]
@@ -286,6 +292,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         try VNImageRequestHandler(cgImage: windowImage(window)).perform([request])
         let match = try XCTUnwrap(request.results?.first { result in
             (!sidebar || result.boundingBox.midX * host.bounds.width < 214) &&
+                (1 - result.boundingBox.midY) * host.bounds.height > minimumY &&
                 result.topCandidates(1).first.map { norm($0.string).contains(norm(label)) } == true
         }, "Visible label \(label); observed \(request.results?.compactMap { $0.topCandidates(1).first?.string } ?? [])")
         return CGPoint(x: match.boundingBox.midX * host.bounds.width,
@@ -760,6 +767,225 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             restricted.country = code
             XCTAssertNotNil(restricted.validationError, "\(code) must be rejected by validationError")
         }
+    }
+
+    @MainActor
+    private func openRegionMenu(in window: NSWindow) async throws -> NSWindow {
+        window.makeKey()
+        try clickLabel("其他地区", in: window)
+        try await waitUntil("region popover opens") {
+            window.childWindows?.contains(where: \.isVisible) == true
+        }
+        return try XCTUnwrap(window.childWindows?.first(where: \.isVisible))
+    }
+
+    @MainActor
+    private func searchRegions(_ term: String, in popover: NSWindow) async throws {
+        if !(popover.firstResponder is NSTextView) {
+            try clickLabel("搜索地区名称或代码", in: popover)
+        }
+        let editor = try XCTUnwrap(popover.firstResponder as? NSTextView)
+        editor.insertText(term, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        try await Task.sleep(nanoseconds: 80_000_000)
+    }
+
+    private func blockStateWrites(in directory: URL) throws -> () throws -> Void {
+        let stateFile = StateStore(directory: directory).url
+        let backup = directory.appendingPathComponent("test-state-backup.json")
+        try FileManager.default.moveItem(at: stateFile, to: backup)
+        try FileManager.default.createDirectory(at: stateFile, withIntermediateDirectories: false)
+        return {
+            try FileManager.default.removeItem(at: stateFile)
+            try FileManager.default.moveItem(at: backup, to: stateFile)
+        }
+    }
+
+    @MainActor
+    func testSettingsRegionSearchAndSelection() async throws {
+        let (model, _) = try makeFixtureModel()
+        let window = try await hostInWindow(
+            MoriView(model: model, initialPage: .settings), width: 980, height: 720
+        )
+        defer { window.close() }
+
+        let shortcuts = try ["SG", "US", "JP", "其他地区"].map { try textPoint($0, in: window).x }
+        XCTAssertEqual(shortcuts, shortcuts.sorted())
+        XCTAssertEqual(Set(shortcuts).count, 4)
+        assertExcludes(try capture(window).0, "荷兰")
+
+        let popover = try await openRegionMenu(in: window)
+        try await searchRegions("荷兰", in: popover)
+        assertContains(try capture(popover).0, "荷兰（NL）")
+        try await searchRegions("CN", in: popover)
+        assertContains(try capture(popover).0, "没有匹配")
+        try await searchRegions("nz", in: popover)
+        assertContains(try capture(popover).0, "新西兰（NZ）")
+        try await searchRegions("in", in: popover)
+        assertContains(try capture(popover).0, "印度（IN）")
+        try await searchRegions("nl", in: popover)
+        try clickLabel("荷兰", in: popover)
+        try await waitUntil("selecting a region closes the popover") { !popover.isVisible }
+
+        let (text, _) = try capture(window)
+        assertContains(text, "荷兰（NL）")
+        assertContains(text, "有未保存项")
+        XCTAssertEqual(model.state.settings.country, "JP")
+    }
+
+    @MainActor
+    func testSettingsDraftSurvivesNavigationAndSaveRetry() async throws {
+        let exitProbes = PresentationCounter()
+        let (model, dir) = try makeFixtureModel(onExitProbe: { exitProbes.increment() })
+        let window = try await hostInWindow(
+            MoriView(model: model, initialPage: .settings), width: 980, height: 720
+        )
+        defer { window.close(); model.cancelAudit() }
+
+        assertExcludes(try capture(window).0, "有未保存项")
+        try clickLabel("SG", in: window)
+        assertContains(try capture(window).0, "有未保存项")
+        try clickLabel("JP", in: window)
+        assertExcludes(try capture(window).0, "有未保存项")
+        try clickLabel("SG", in: window)
+
+        try clickLabel(MoriPage.tests.title, in: window, sidebar: true)
+        try await waitUntil { model.activePage == .tests }
+        let check = CheckID.leakNICDNS
+        let action: ConfigurableAction = model.state.settings.auditPolicy.configurableAction(for: check) == .warn ? .block : .warn
+        model.updateCheckAction(action, for: check)
+        try clickLabel(MoriPage.settings.title, in: window, sidebar: true)
+        try await waitUntil { model.activePage == .settings }
+        assertContains(try capture(window).0, "有未保存项")
+        XCTAssertEqual(model.state.settings.country, "JP")
+
+        let save = "保存并重新检测"
+        let beforeScroll = try textPoint(save, in: window)
+        XCTAssertGreaterThan(beforeScroll.x, 800)
+        XCTAssertLessThan(beforeScroll.y, 65)
+        let scroll = try XCTUnwrap(scrollView(in: try XCTUnwrap(window.contentView)))
+        let originalY = scroll.documentVisibleRect.minY
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: originalY + 220))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        XCTAssertGreaterThan(scroll.documentVisibleRect.minY, originalY)
+        let afterScroll = try textPoint(save, in: window)
+        XCTAssertEqual(beforeScroll.y, afterScroll.y, accuracy: 2)
+
+        let restoreStateFile = try blockStateWrites(in: dir)
+        try clickLabel(save, in: window)
+        try await waitUntil("save reports a write failure") { model.savingError != nil }
+        try await waitUntil { window.attachedSheet != nil }
+        try pressAlertButton("知道了", in: window)
+        try await waitUntil { window.attachedSheet == nil }
+        assertContains(try capture(window).0, "有未保存项")
+        XCTAssertEqual(model.state.settings.country, "JP")
+
+        try restoreStateFile()
+        let previousProbeCount = exitProbes.value
+        try clickLabel(save, in: window)
+        try await waitUntil("retry persists the draft") { model.state.settings.country == "SG" }
+        try await waitUntil("successful save triggers another exit check") { exitProbes.value > previousProbeCount }
+        try await waitUntil { window.attachedSheet != nil }
+        try pressAlertButton("知道了", in: window)
+        try await waitUntil { window.attachedSheet == nil }
+        XCTAssertEqual(try StateStore(directory: dir).load().settings.country, "SG")
+        XCTAssertEqual(model.state.settings.auditPolicy.configurableAction(for: check), action)
+        assertExcludes(try capture(window).0, "有未保存项")
+    }
+
+    @MainActor
+    func testSettingsLegacyRegionAndInlineValidation() async throws {
+        let (model, _) = try makeFixtureModel()
+        var settings = model.state.settings
+        settings.country = "XK"
+        XCTAssertTrue(model.saveSettings(settings))
+        model.notice = ""
+        let window = try await hostInWindow(
+            MoriView(model: model, initialPage: .settings), width: 1080, height: 1060
+        )
+        defer { window.close() }
+
+        assertContains(try capture(window).0, "XK")
+        try clickLabel("SG", in: window)
+        let popover = try await openRegionMenu(in: window)
+        try await searchRegions("xk", in: popover)
+        let searchText = try textPoint("xk", in: popover)
+        let savedCode = try textPoint("XK", in: popover, below: searchText.y + 10)
+        try click(popover, x: savedCode.x, fromTop: savedCode.y)
+        try await waitUntil("selecting the stored code closes the popover") { !popover.isVisible }
+        assertExcludes(try capture(window).0, "有未保存项")
+
+        try clickLabel("保护 Claude Desktop", in: window)
+        try clickLabel("保护 Claude Code", in: window)
+        let error = try textPoint("至少选择一个保护对象", in: window)
+        let field = try textPoint("保护 Claude Desktop", in: window)
+        XCTAssertGreaterThan(error.y, field.y)
+        XCTAssertLessThan(error.y - field.y, 70)
+        try clickLabel("保存并重新检测", in: window)
+        XCTAssertTrue(model.notice.isEmpty)
+        XCTAssertTrue(model.state.settings.protectDesktop)
+        XCTAssertTrue(model.state.settings.protectCLI)
+        assertContains(try capture(window).0, "有未保存项")
+
+        try clickLabel("保护 Claude Desktop", in: window)
+        assertExcludes(try capture(window).0, "至少选择一个保护对象")
+        try clickLabel("保存并重新检测", in: window)
+        try await waitUntil("corrected settings save") { !model.state.settings.protectCLI }
+        XCTAssertEqual(model.state.settings.country, "XK")
+    }
+
+    @MainActor
+    func testSettingsCustomKeyDraftValidationAndSaveRetry() async throws {
+        let (model, dir) = try makeFixtureModel()
+        var settings = model.state.settings
+        let savedURL = "https://reputation.example/check"
+        let savedKey = "original-fixture-key"
+        let newURL = "https://new-reputation.example/check"
+        settings.auditPolicy.providerKind = .customHTTPS
+        settings.auditPolicy.customReputationURL = savedURL
+        XCTAssertTrue(model.saveSettings(settings))
+        XCTAssertTrue(model.saveCustomAPIKey(savedKey, for: savedURL))
+        model.notice = ""
+        let window = try await hostInWindow(
+            MoriView(model: model, initialPage: .settings), width: 1080, height: 800
+        )
+        defer { window.close() }
+        window.makeKey()
+        try clickLabel(savedURL, in: window)
+        let urlEditor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        urlEditor.insertText(newURL, replacementRange: NSRange(location: 0, length: urlEditor.string.utf16.count))
+        try clickLabel("可选", in: window)
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+
+        editor.insertText(String(repeating: "a", count: 2049), replacementRange: editor.selectedRange())
+        let invalidText = try capture(window).0
+        assertContains(invalidText, "服务密钥过长")
+        assertContains(invalidText, "有未保存项")
+        try clickLabel("保存并重新检测", in: window)
+        XCTAssertTrue(model.notice.isEmpty)
+
+        let secretStore = AuditSecretStore(directory: dir)
+        XCTAssertNil(secretStore.loadKey(for: newURL))
+        let key = "fixture-key"
+        editor.insertText(key, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        assertExcludes(try capture(window).0, "服务密钥过长")
+
+        let restoreStateFile = try blockStateWrites(in: dir)
+        try clickLabel("保存并重新检测", in: window)
+        try await waitUntil("save reports a write failure") { model.savingError != nil }
+        try await waitUntil { window.attachedSheet != nil }
+        try pressAlertButton("知道了", in: window)
+        try await waitUntil { window.attachedSheet == nil }
+        XCTAssertEqual(model.state.settings.auditPolicy.customReputationURL, savedURL)
+        XCTAssertEqual(secretStore.loadKey(for: savedURL), savedKey)
+        XCTAssertNil(secretStore.loadKey(for: newURL))
+        assertContains(try capture(window).0, "有未保存项")
+
+        try restoreStateFile()
+        try clickLabel("保存并重新检测", in: window)
+        try await waitUntil("the new URL and key are both persisted") {
+            model.state.settings.auditPolicy.customReputationURL == newURL && secretStore.loadKey(for: newURL) == key
+        }
+        assertExcludes(try capture(window).0, "有未保存项")
     }
 
     // MARK: - AC-08: Protection Tests (6 Sandbox Drills) & Categorized Event Log

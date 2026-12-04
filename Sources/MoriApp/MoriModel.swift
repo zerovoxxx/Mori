@@ -1231,13 +1231,16 @@ final class MoriModel: ObservableObject {
         syncLiveAuditReport()
     }
 
-    func saveSettings(_ settings: MoriSettings) {
-        if let error = settings.validationError { notice = error; return }
-        revokeStop()
+    @discardableResult
+    func saveSettings(_ settings: MoriSettings, customAPIKey: String? = nil) -> Bool {
+        if let error = settings.validationError {
+            notice = error
+            return false
+        }
         let old = state.settings
         var candidate = state
         candidate.settings = settings
-        guard commit(candidate, repair: true) else { notice = savingError ?? "无法保存设置。"; scheduleStop(); return }
+        guard commitSettings(candidate, customAPIKey: customAPIKey) else { return false }
         revision += 1
         processGeneration += 1
         if (old.protectCLI != settings.protectCLI || old.cliExecutablePath != settings.cliExecutablePath
@@ -1256,6 +1259,42 @@ final class MoriModel: ObservableObject {
         notice = "设置已保存。"
         record(notice, category: .policy, level: .info)
         recheck()
+        return true
+    }
+
+    private func commitSettings(_ candidate: ProtectionState, customAPIKey: String?) -> Bool {
+        var stateSaveError: String?
+        func saveState() -> Bool {
+            revokeStop()
+            guard commit(candidate, repair: true) else {
+                let message = savingError ?? "无法保存设置。"
+                stateSaveError = message
+                notice = message
+                scheduleStop()
+                return false
+            }
+            return true
+        }
+
+        guard let customAPIKey else { return saveState() }
+        do {
+            let saved = try secretStore.saveKey(customAPIKey,
+                                               for: candidate.settings.auditPolicy.customReputationURL,
+                                               committingSettings: saveState)
+            if saved {
+                record("已更新自定义 IP 信誉服务的密钥。", category: .policy, level: .info)
+            } else {
+                syncLiveAuditReport()
+            }
+            return saved
+        } catch {
+            if let stateSaveError {
+                notice = "\(stateSaveError)\n无法恢复原服务密钥（\(error.localizedDescription)）。"
+            } else {
+                notice = error.localizedDescription
+            }
+            return false
+        }
     }
 
     func recheck() {

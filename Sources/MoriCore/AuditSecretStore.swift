@@ -1,10 +1,12 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// Stores the custom HTTPS IP reputation API key in an isolated 0o600 file (`audit-secret.json`).
 /// The key is strictly bound to its configured URL so changing the URL never reuses an old key.
 public struct AuditSecretStore: Sendable {
     public static let filename = "audit-secret.json"
+    private static let maximumFileBytes = 16_384
     private let directory: URL
 
     private struct StoredSecret: Codable {
@@ -43,7 +45,7 @@ public struct AuditSecretStore: Sendable {
         guard !normalizedTarget.isEmpty else { return .notConfigured }
         let data: Data
         do {
-            data = try PrivateFile.read(url, limit: 16_384)
+            data = try PrivateFile.read(url, limit: Self.maximumFileBytes)
         } catch let error as POSIXError where error.code == .ENOENT {
             return .notConfigured
         } catch {
@@ -108,6 +110,25 @@ public struct AuditSecretStore: Sendable {
                                                 attributes: [.posixPermissions: 0o700])
         let payload = StoredSecret(url: normalizedTarget, apiKey: apiKey)
         try PrivateFile.write(JSONEncoder().encode(payload), to: url, mode: 0o600)
+    }
+
+    /// Restore the previous payload if the settings paired with this key cannot be committed.
+    public func saveKey(_ apiKey: String, for targetURL: String, committingSettings commit: () -> Bool) throws -> Bool {
+        let previous: Data?
+        do {
+            previous = try PrivateFile.read(url, limit: Self.maximumFileBytes)
+        } catch let error as POSIXError where error.code == .ENOENT {
+            previous = nil
+        }
+
+        try saveKey(apiKey, for: targetURL)
+        if commit() { return true }
+        if let previous {
+            try PrivateFile.write(previous, to: url)
+        } else if unlink(url.path) != 0 && errno != ENOENT {
+            throw PrivateFile.posixError()
+        }
+        return false
     }
 
     public func clear() throws {
