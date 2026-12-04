@@ -26,14 +26,14 @@ if arguments.contains("--help") || arguments.contains("-h") {
     mori-diagnostics [--audit [--json] [--show-ip]] [--network [--show-ip]]
                      [--list-processes] [--list-installations]
 
-    --audit               运行统一 L1+L2 环境门禁审计（全量 22 项，含多物理网卡 DNS 明细）。
-    --json                与 --audit 联用，输出 JSON（默认脱敏隐藏公网 IP，绝不输出 API Key）。
-    --network             运行多源受控出口 trace 查询。
-    --show-ip             显示检测取得的公网 IP（与 --audit 或 --network 联用，绝不输出任何 API Key）。
+    --audit               运行 22 项环境检测，包括各网卡的 DNS 检查。
+    --json                与 --audit 一起输出结构化诊断报告，默认隐藏公网 IP 和密钥。
+    --network             查询当前公网出口。
+    --show-ip             与 --audit 或 --network 一起显示公网 IP。
     --list-processes      列出已识别的受保护进程。
-    --list-installations  列出已发现的 Desktop 与 CLI 安装路径。
+    --list-installations  列出 Claude Desktop 与 Claude Code 的安装位置。
 
-    --audit 退出码：0=门禁可放行，1=存在阻断 fail，2=存在阻断 unknown。
+    --audit 退出码：0 表示允许启动，1 表示阻断项失败，2 表示仍需确认阻断项。
     所有诊断均不会修改代理、DNS 或保护状态，也不会启动或终止 Claude。
     """)
     exit(0)
@@ -119,7 +119,7 @@ if arguments.contains("--audit") {
     )
 
     let probes = GateAuditRunner.Probes.live(secretDirectory: store.directory) {
-        .failure("CLI 诊断不包含 WebKit，请在应用「环境门禁检测」页查看渲染指纹。")
+        .failure("请在 Mori 的「环境检测」页检查浏览器渲染环境。")
     }
     let runner = GateAuditRunner(probes: probes)
     let report = await runner.runFullL2(
@@ -151,22 +151,19 @@ if arguments.contains("--audit") {
         let mask: (String) -> String = { text in
             DiagnosticsExporter.redact(text, secrets: apiKey.map { [$0] } ?? [], redactPublicIPs: !showIP)
         }
-        let displayedFingerprint = showIP
-            ? report.configFingerprint
-            : DiagnosticsExporter.redactedConfigFingerprint(settings: settings, customAPIKeyConfigured: apiKey != nil)
-        print("统一环境门禁审计（共 \(report.checks.count) 项）")
-        print("配置指纹：\(displayedFingerprint.prefix(24))…")
-        print("硬门禁：\(report.hardPassCount)/\(report.hardTotalCount) 通过 · 总状态：\(report.overallStatus.label)")
+        print("Claude 网络保护 · 环境检测（共 \(report.checks.count) 项）")
+        print("阻断项 \(report.blockingPassCount)/\(report.blockingTotalCount) 通过 · 总状态 \(report.overallStatus.label)")
+        print("阻断策略 \(report.blockingStrategyCount) 项 · 告警策略 \(report.warningStrategyCount) 项")
         if let ip = report.exitIP, let country = report.exitCountry {
             print("出口：\(country) · \(showIP ? ip : "••••••••")")
         }
         for domain in CheckDomain.activeDomains {
             print("\n[\(domain.title)]")
             for item in report.checks(in: domain) {
-                print("  [\(item.status.label)] [\(item.tier.rawValue)/\(item.enforcement.label)] \(item.id.title)：\(mask(item.summary))")
+                print("  [\(item.status.label)] [\(item.id.frequencyTier.rawValue) · \(item.enforcement.label)] \(item.id.title)：\(mask(item.summary))")
                 if !item.nicDNSDetails.isEmpty {
                     for nic in item.nicDNSDetails {
-                        let dnsList = nic.effectiveDNS.isEmpty ? "DHCP 自动" : nic.effectiveDNS.map(mask).joined(separator: ", ")
+                        let dnsList = nic.effectiveDNS.isEmpty ? "自动获取" : nic.effectiveDNS.map(mask).joined(separator: ", ")
                         print("    - \(nic.serviceName) (\(nic.device), \(nic.state.label)): [\(nic.status.label)] \(dnsList) · \(mask(nic.reason))")
                     }
                 }
@@ -200,10 +197,10 @@ do {
             print("已识别 PID \(target.pid)：\(target.executable)")
         }
     }
-    print("安装发现：Desktop \(installations.desktopApplications.count) 处 · CLI 命令 \(installations.cliCommands.count) 个 · 原生文件 \(installations.nativeExecutables.count) 个")
+    print("安装情况：Claude Desktop \(installations.desktopApplications.count) 处 · Claude Code \(installations.cliCommands.count) 处")
     if arguments.contains("--list-installations") {
-        for app in installations.desktopApplications { print("Desktop 安装：\(app.path)") }
-        for command in installations.cliCommands { print("CLI 入口：\(command.path)") }
+        for app in installations.desktopApplications { print("Claude Desktop：\(app.path)") }
+        for command in installations.cliCommands { print("Claude Code：\(command.path)") }
     }
     print("Claude Code：\(installations.cliCommands.isEmpty ? "未找到" : "已找到")")
 } catch {
@@ -218,13 +215,13 @@ if arguments.contains("--network") {
     }
     switch result {
     case .known(let observation):
-        print("出口探针：有效；地区 \(observation.country)；地址默认隐藏")
+        print("出口已确认，当前地区 \(observation.country)")
         if arguments.contains("--show-ip") { print("出口 IP：\(observation.ip)") }
     case .unknown(let reason):
-        print("出口探针：\(reason)")
+        print("出口检测：\(reason)")
     }
 } else {
-    print("未发送网络探测；使用 --network 或 --audit 启用统一门禁探测。")
+    print("使用 --network 检查出口，或使用 --audit 运行完整环境检测。")
 }
 print("诊断结束：未启动或终止任何 Claude 进程，未修改代理、DNS 或保护状态。")
 exit(0)

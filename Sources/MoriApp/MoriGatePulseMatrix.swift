@@ -1,9 +1,7 @@
 import SwiftUI
 import MoriCore
 
-/// Signature 22-cell unified gate pulse matrix shared by "保护概览", "环境门禁检测", and the macOS menu bar popover:
-/// Left 8 cells (with centered white dot) = non-overridable Hard checks (L1×7 + L2×1);
-/// Hairline vertical separator; Right 14 cells = Configurable checks.
+/// The seven fixed blocking checks have a white dot. The remaining cells represent configurable checks.
 struct MoriGatePulseMatrix: View {
     @Environment(\.colorScheme) private var colorScheme
     let report: AuditReport
@@ -14,7 +12,7 @@ struct MoriGatePulseMatrix: View {
     var onExpandAll: (() -> Void)? = nil
 
     private var hardItems: [AuditCheckResult] {
-        CheckID.hardChecks.compactMap { report.check($0) }
+        report.fixedBlockingChecks
     }
 
     private var configurableItems: [AuditCheckResult] {
@@ -26,11 +24,12 @@ struct MoriGatePulseMatrix: View {
     }
 
     private var headerPill: (text: String, tone: MoriTone) {
+        let passes = "阻断项 \(report.blockingPassCount)/\(report.blockingTotalCount) 通过"
         if blockingCount > 0 {
-            return ("\(blockingCount) 项阻断", .fail)
+            return ("\(passes) · \(blockingCount) 项阻断", .fail)
         }
         let tone: MoriTone = (report.nonBlockingIssueCount > 0 || report.unknownCount > 0) ? .warn : .pass
-        return ("硬门禁 \(report.hardPassCount)/\(report.hardTotalCount) 通过", tone)
+        return (passes, tone)
     }
 
     var body: some View {
@@ -44,7 +43,7 @@ struct MoriGatePulseMatrix: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 10) {
                     HStack(spacing: 8) {
-                        Text("22 项统一门禁全景矩阵")
+                        Text("环境检测总览")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(palette.ink)
                         MoriPill(text: pill.text, tone: pill.tone)
@@ -52,30 +51,16 @@ struct MoriGatePulseMatrix: View {
 
                     Spacer(minLength: 8)
 
-                    HStack(spacing: 12) {
-                        Text("通过 \(report.passCount)")
-                        Text("告警 \(report.warnCount)")
-                        Text("失败 \(report.failCount)")
-                        if report.unknownCount > 0 {
-                            Text("未知 \(report.unknownCount)")
-                        }
-                        if report.skipCount > 0 {
-                            Text("跳过 \(report.skipCount)")
-                        }
-                        if showExpandAllButton, let onExpandAll {
-                            Button("展开全部 22 项", action: onExpandAll)
-                                .buttonStyle(MoriButtonStyle(variant: .secondary, compact: true))
-                        }
+                    if showExpandAllButton, let onExpandAll {
+                        Button("查看全部", action: onExpandAll)
+                            .buttonStyle(MoriButtonStyle(variant: .secondary, compact: true))
                     }
-                    .font(.system(size: 12))
-                    .monospacedDigit()
-                    .foregroundStyle(palette.ink2)
                 }
 
                 matrixStrip(palette: palette)
 
                 HStack(alignment: .center, spacing: 10) {
-                    Text("左 8 格带白点为不可关闭硬门禁（L1×7 + L2×1），右 14 格为可配置项；点击任意格直达检视")
+                    Text("白点为核心阻断项（不可改为告警） · 点击色块定位详情")
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.ink3)
                         .lineLimit(1)
@@ -85,11 +70,10 @@ struct MoriGatePulseMatrix: View {
                     Spacer(minLength: 6)
 
                     HStack(spacing: 9) {
-                        legendItem(color: palette.pmPass, label: "通过", palette: palette)
-                        legendItem(color: palette.pmWarn, label: "告警", palette: palette)
-                        legendItem(color: palette.pmFail, label: "失败", palette: palette)
-                        legendItem(color: palette.pmUnknown, label: "未知", palette: palette)
-                        legendItem(color: palette.pmSkip, label: "跳过", palette: palette)
+                        legendItem(color: palette.pmPass, label: "通过 \(report.passCount)", palette: palette)
+                        legendItem(color: palette.pmWarn, label: "告警 \(report.warnCount)", palette: palette)
+                        legendItem(color: palette.pmFail, label: "失败 \(report.failCount)", palette: palette)
+                        legendItem(color: palette.pmUnknown, label: "未知 \(report.unknownCount)", palette: palette)
                     }
                     .fixedSize(horizontal: true, vertical: false)
                 }
@@ -106,7 +90,7 @@ struct MoriGatePulseMatrix: View {
 
     private func matrixStrip(palette: MoriPalette) -> some View {
         HStack(spacing: compactMini ? 2.5 : 4) {
-            ForEach(hardItems) { item in
+            ForEach(hardItems, id: \.id.rawValue) { item in
                 matrixCell(item: item, isHard: true, palette: palette)
             }
             RoundedRectangle(cornerRadius: 1)
@@ -114,7 +98,7 @@ struct MoriGatePulseMatrix: View {
                 .frame(width: compactMini ? 1.5 : 2, height: compactMini ? 14 : 20)
                 .padding(.horizontal, compactMini ? 1.5 : 3)
                 .accessibilityHidden(true)
-            ForEach(configurableItems) { item in
+            ForEach(configurableItems, id: \.id.rawValue) { item in
                 matrixCell(item: item, isHard: false, palette: palette)
             }
         }
@@ -148,8 +132,9 @@ struct MoriGatePulseMatrix: View {
             )
         }
         .buttonStyle(.plain)
-        .help("\(item.id.title)（\(item.tier.rawValue) · \(isHard ? "硬门禁" : "可配") · \(item.status.label)）")
+        .help("\(item.id.title)（\(item.enforcement.label) · \(item.status.label)）")
         .accessibilityLabel("\(item.id.title)，\(item.status.label)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func legendItem(color: Color, label: String, palette: MoriPalette) -> some View {

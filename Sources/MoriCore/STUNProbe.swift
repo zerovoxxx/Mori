@@ -130,7 +130,7 @@ public enum STUNProbe {
                                overallTimeout: TimeInterval = 4.0) async -> STUNObservation {
         guard let transport else {
             guard force else {
-                return STUNObservation(mode: .skippedNoTransport, error: "网络路径未确认，未发送直连 UDP STUN 包")
+                return STUNObservation(mode: .skippedNoTransport, error: "确认网络连接后才能测试 UDP")
             }
             return await queryServers(servers, mode: .forcedSystemHTTPS, perServerTimeout: perServerTimeout, overallTimeout: overallTimeout)
         }

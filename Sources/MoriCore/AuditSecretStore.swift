@@ -23,10 +23,10 @@ public struct AuditSecretStore: Sendable {
     }
 
     public static func validateAPIKey(_ key: String) -> String? {
-        guard key.utf8.count <= 2048 else { return "API Key 过长。" }
+        guard key.utf8.count <= 2048 else { return "服务密钥过长。" }
         for scalar in key.unicodeScalars {
             if scalar.value < 0x20 || scalar.value == 0x7f {
-                return "API Key 包含非法控制字符。"
+                return "服务密钥包含不支持的字符。"
             }
         }
         return nil
@@ -47,19 +47,19 @@ public struct AuditSecretStore: Sendable {
         } catch let error as POSIXError where error.code == .ENOENT {
             return .notConfigured
         } catch {
-            return .unreadable("无法读取自定义信誉源密钥文件（\(Self.filename)）：\(error.localizedDescription)")
+            return .unreadable("无法读取信誉服务密钥（\(error.localizedDescription)）")
         }
         let stored: StoredSecret
         do {
             stored = try JSONDecoder().decode(StoredSecret.self, from: data)
         } catch {
-            return .unreadable("自定义信誉源密钥文件（\(Self.filename)）已损坏或格式无效。")
+            return .unreadable("已保存的信誉服务密钥无法识别。")
         }
         guard Self.canonicalURL(stored.url) == normalizedTarget, !stored.apiKey.isEmpty else {
             return .notConfigured
         }
         if let validationError = Self.validateAPIKey(stored.apiKey) {
-            return .unreadable("自定义信誉源密钥文件包含无效凭据：\(validationError)")
+            return .unreadable("已保存的信誉服务密钥无效（\(validationError)）")
         }
         return .configured(stored.apiKey)
     }
@@ -95,7 +95,7 @@ public struct AuditSecretStore: Sendable {
     public func saveKey(_ apiKey: String, for targetURL: String) throws {
         let normalizedTarget = Self.canonicalURL(targetURL)
         guard Self.isValidHTTPSURL(normalizedTarget) else {
-            throw StateStoreError.invalid("自定义信誉接口地址必须为有效的 https:// 地址，且不得包含凭据或换行。")
+            throw StateStoreError.invalid("请输入有效的 HTTPS 信誉服务地址，地址中不能包含登录信息或换行。")
         }
         if let error = Self.validateAPIKey(apiKey) {
             throw StateStoreError.invalid(error)

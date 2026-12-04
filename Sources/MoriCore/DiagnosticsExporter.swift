@@ -9,15 +9,11 @@ public enum DiagnosticsExporter {
         public let pinEnabled: Bool
         public let protectDesktop: Bool
         public let protectCLI: Bool
-        public let preset: AuditPreset
         public let providerKind: IPIntelligenceProviderKind
         public let customHTTPSConfigured: Bool
         public let customHTTPSHost: String?
         public let customAPIKeyConfigured: Bool
         public let localIP2ProxyConfigured: Bool
-        public let strictNICDNS: Bool
-        public let requireExactMultiTargetIP: Bool
-        public let udpBlockedByPolicy: Bool
         public let actions: [String: ConfigurableAction]
     }
 
@@ -38,6 +34,7 @@ public enum DiagnosticsExporter {
         public let id: CheckID
         public let domain: CheckDomain
         public let tier: CheckTier
+        public let frequencyTier: CheckFrequencyTier
         public let enforcement: EnforcementPolicy
         public let status: CheckStatus
         public let summary: String
@@ -72,7 +69,7 @@ public enum DiagnosticsExporter {
     ]
 
     public static func makeConfigSummary(settings: MoriSettings,
-                                         customAPIKeyConfigured: Bool = false) -> RedactedConfigSummary {
+                                         customAPIKeyConfigured: Bool = false, secrets: [String] = []) -> RedactedConfigSummary {
         let customHost: String? = {
             guard settings.auditPolicy.providerKind == .customHTTPS,
                   let parsed = URLComponents(string: settings.auditPolicy.customReputationURL.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -85,16 +82,14 @@ public enum DiagnosticsExporter {
             pinEnabled: settings.pinEnabled,
             protectDesktop: settings.protectDesktop,
             protectCLI: settings.protectCLI,
-            preset: settings.auditPolicy.matchedPreset,
             providerKind: settings.auditPolicy.providerKind,
             customHTTPSConfigured: customHost != nil,
-            customHTTPSHost: customHost,
+            customHTTPSHost: customHost.map { redact($0, secrets: secrets) },
             customAPIKeyConfigured: customAPIKeyConfigured,
             localIP2ProxyConfigured: settings.auditPolicy.providerKind == .localIP2Proxy && !settings.auditPolicy.ip2ProxyDatabasePath.isEmpty,
-            strictNICDNS: settings.auditPolicy.strictNICDNS,
-            requireExactMultiTargetIP: settings.auditPolicy.requireExactMultiTargetIP,
-            udpBlockedByPolicy: settings.auditPolicy.udpBlockedByPolicy,
-            actions: settings.auditPolicy.actions
+            actions: Dictionary(uniqueKeysWithValues: CheckID.configurableChecks.map {
+                ($0.rawValue, settings.auditPolicy.configurableAction(for: $0))
+            })
         )
     }
 
@@ -128,7 +123,7 @@ public enum DiagnosticsExporter {
                                   extraSecrets: [String] = [],
                                   redactPublicIPs: Bool = true,
                                   now: Date = Date()) -> RedactedReport {
-        let configSummary = makeConfigSummary(settings: settings, customAPIKeyConfigured: customAPIKeyConfigured)
+        let configSummary = makeConfigSummary(settings: settings, customAPIKeyConfigured: customAPIKeyConfigured, secrets: extraSecrets)
         let transportKind: String = {
             switch report.transport {
             case .none: return "none"
@@ -151,9 +146,9 @@ public enum DiagnosticsExporter {
             }
             let nicDetails = item.nicDNSDetails.map { nic in
                 RedactedNICDetail(
-                    serviceName: nic.serviceName,
-                    hardwarePort: nic.hardwarePort,
-                    device: nic.device,
+                    serviceName: sanitize(nic.serviceName),
+                    hardwarePort: sanitize(nic.hardwarePort),
+                    device: sanitize(nic.device),
                     priority: nic.priority,
                     state: nic.state,
                     staticDNS: nic.staticDNS.map { redactPublicIPs ? redactDNSAddress($0) : $0 },
@@ -167,6 +162,7 @@ public enum DiagnosticsExporter {
                 id: item.id,
                 domain: item.domain,
                 tier: item.tier,
+                frequencyTier: item.id.frequencyTier,
                 enforcement: item.enforcement,
                 status: item.status,
                 summary: sanitize(item.summary),
@@ -185,14 +181,14 @@ public enum DiagnosticsExporter {
             appVersion: appVersion,
             macOSVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             configFingerprint: exportedFingerprint,
-            transportKind: transportKind,
+            transportKind: sanitize(transportKind),
             overallStatus: report.overallStatus,
             l1Decision: sanitize(describeDecision(report.l1Decision)),
             l2Decision: sanitize(describeDecision(report.l2Decision)),
             exitCountry: report.exitCountry,
             trustScore: report.trustScore,
             riskScore: report.riskScore,
-            providerName: report.providerName,
+            providerName: report.providerName.map(sanitize),
             eventCount: eventCount,
             configSummary: configSummary,
             checks: checks

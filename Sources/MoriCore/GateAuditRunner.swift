@@ -4,16 +4,17 @@ import Foundation
 /// Supports:
 /// - Cold-start tiered local-only execution (zero external heavy probes)
 /// - Full L2 concurrent execution with 18s overall budget and cooperative cancellation
-/// - Strict zero-invocation guarantee for any `.skip` configurable check
 /// - Automatic cache invalidation on fingerprint, transport, exitIP change or `invalidateCache()`
 public actor GateAuditRunner {
     public struct RunOutput: Equatable, Sendable {
         public let report: AuditReport
         public let snapshot: AuditObservationSnapshot
+        public let cachedSampleDates: [CheckID: Date]
 
-        public init(report: AuditReport, snapshot: AuditObservationSnapshot) {
+        public init(report: AuditReport, snapshot: AuditObservationSnapshot, cachedSampleDates: [CheckID: Date] = [:]) {
             self.report = report
             self.snapshot = snapshot
+            self.cachedSampleDates = cachedSampleDates
         }
     }
 
@@ -178,16 +179,9 @@ public actor GateAuditRunner {
     private let nowProvider: @Sendable () -> Date
     private let totalTimeoutSeconds: TimeInterval
 
-    // TTL constants per SPEC
-    private let ecosystemTTL: TimeInterval = 180      // 3m
-    private let intelligenceTTL: TimeInterval = 600   // 10m
-    private let dnsLeakTTL: TimeInterval = 600        // 10m
-    private let stunTTL: TimeInterval = 600           // 10m
-    private let hostDeviceTTL: TimeInterval = 1800    // 30m
-    private let browserRenderTTL: TimeInterval = 1800 // 30m
-
     private var cachedEcosystem: TimedValue<EcosystemObservation>?
     private var cachedIntelligence: TimedValue<ProbeOutcome<IPIntelligenceData>>?
+    private var cachedIntelligenceIncludesASN = false
     private var cachedDNSLeak: TimedValue<ProbeOutcome<DNSLeakObservation>>?
     private var cachedSTUN: TimedValue<STUNObservation>?
     private var cachedHostDevice: TimedValue<HostDeviceObservation>?
@@ -221,8 +215,8 @@ public actor GateAuditRunner {
         lastCacheKey = key
     }
 
-    private func validCache<T>(_ entry: TimedValue<T>?, key: CacheKey, ttl: TimeInterval, now: Date) -> T? {
-        guard let entry, entry.key == key else { return nil }
+    private func validCache<T>(_ entry: TimedValue<T>?, key: CacheKey, for check: CheckID, now: Date) -> T? {
+        guard let ttl = check.probeTTL, let entry, entry.key == key else { return nil }
         let age = now.timeIntervalSince(entry.storedAt)
         guard age >= 0 && age < ttl else { return nil }
         return entry.value
@@ -249,71 +243,14 @@ public actor GateAuditRunner {
                                               installations: ClaudeInstallations? = nil,
                                               environment: [String: String] = ProcessInfo.processInfo.environment,
                                               ignoreLockForRecovery: Bool = false) async -> RunOutput {
-        let now = nowProvider()
-        let policy = settings.auditPolicy
-        var snapshot = baseSnapshot
-        snapshot.now = now
-        snapshot.isCompleteL2 = false
-        snapshot.timedOutChecks = []
-
-        let runIPv6 = !policy.isSkipped(.leakIPv6)
-        let runNICDNS = !policy.isSkipped(.leakNICDNS)
-        let runTZ = !policy.isSkipped(.fpTimezone)
-        let runLocale = !policy.isSkipped(.fpLocaleLang)
-        let runCLI = !policy.isSkipped(.gateCLIEnv)
-
-        async let ipv6Task: HostIPv6Observation? = runIPv6 ? await probes.ipv6() : nil
-        async let nicTask: HostNICDNSObservation? = runNICDNS ? await probes.nicDNS() : nil
-        async let tzTask: HostTimezoneObservation? = runTZ ? await probes.hostTimezone() : nil
-        async let localeTask: HostLocaleObservation? = runLocale ? await probes.hostLocale() : nil
-        async let cliTask: HostCLIEnvObservation? = runCLI ? await probes.cliEnv(settings, installations, environment) : nil
-
-        snapshot.ipv6 = await ipv6Task
-        snapshot.nicDNS = await nicTask
-        snapshot.hostTimezone = await tzTask
-        snapshot.hostLocale = await localeTask
-        snapshot.cliEnv = await cliTask
-
-        // Reuse valid cached heavy observations if they match current fingerprint/transport/exitIP.
-        let exitIP: String? = {
-            if case .known(let obs) = snapshot.exit { return obs.ip }
-            return nil
-        }()
-        let key = CacheKey(configFingerprint: snapshot.configFingerprint, transport: snapshot.transport, exitIP: exitIP)
-        invalidateIfKeyChanged(key)
-        var cachedSet: Set<CheckID> = []
-        if !policy.isSkipped(.egressEcosystem), let eco = validCache(cachedEcosystem, key: key, ttl: ecosystemTTL, now: now) {
-            snapshot.ecosystem = eco
-            cachedSet.insert(.egressEcosystem)
-        }
-        if let intel = validCache(cachedIntelligence, key: key, ttl: intelligenceTTL, now: now) {
-            snapshot.intelligence = intel
-            cachedSet.formUnion([.ipTrustScore, .ipRiskFlags, .ipNetworkType])
-        }
-        if !policy.isSkipped(.leakDNS), let dns = validCache(cachedDNSLeak, key: key, ttl: dnsLeakTTL, now: now) {
-            snapshot.dnsLeak = dns
-            cachedSet.insert(.leakDNS)
-        }
-        if !policy.isSkipped(.leakWebRTCUDP), let stun = validCache(cachedSTUN, key: key, ttl: stunTTL, now: now) {
-            snapshot.stun = stun
-            cachedSet.insert(.leakWebRTCUDP)
-        }
-        if !policy.isSkipped(.fpHostDevice), let dev = validCache(cachedHostDevice, key: key, ttl: hostDeviceTTL, now: now) {
-            snapshot.hostDevice = dev
-            cachedSet.insert(.fpHostDevice)
-        }
-        if !policy.isSkipped(.fpBrowserRender), let br = validCache(cachedBrowserRender, key: key, ttl: browserRenderTTL, now: now) {
-            snapshot.browserRender = br
-            cachedSet.insert(.fpBrowserRender)
-        }
-        snapshot.cachedChecks = cachedSet
-
-        let report = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot, ignoreLockForRecovery: ignoreLockForRecovery)
-        return RunOutput(report: report, snapshot: snapshot)
+        let local = settings.auditPolicy.activeBlockingConfigurableChecks.filter { $0.frequencyTier == .f3 }
+        return await runTargetedChecks(local, settings: settings, baseSnapshot: baseSnapshot,
+                                       installations: installations, environment: environment,
+                                       ignoreLockForRecovery: ignoreLockForRecovery)
     }
 
     /// Full L2 gate audit: runs local checks, multi-target consistency, and cache-miss heavy probes
-    /// concurrently within an 18s total deadline. Skipped checks invoke ZERO probes.
+    /// concurrently within an 18s total deadline.
     public func runFullL2(settings: MoriSettings,
                           baseSnapshot: AuditObservationSnapshot,
                           apiKey: String? = nil,
@@ -342,16 +279,35 @@ public actor GateAuditRunner {
                                       forceRefresh: Bool = false,
                                       forceSTUN: Bool = false,
                                       ignoreLockForRecovery: Bool = false) async -> RunOutput {
-        let startedMonotonic = ContinuousClock.now
+        await runTargetedChecks(Set(CheckID.allCases), settings: settings, baseSnapshot: baseSnapshot,
+                                apiKey: apiKey, installations: installations, environment: environment,
+                                forceRefresh: forceRefresh, forceSTUN: forceSTUN, ignoreLockForRecovery: ignoreLockForRecovery)
+    }
+
+    /// F2 observations are normally supplied by the exit sampler. A caller can explicitly
+    /// request egressCountry to collect a new pair. Both dynamic F4 rules use that same pair.
+    public func runTargetedChecks(_ targets: Set<CheckID>, settings: MoriSettings,
+                                  baseSnapshot: AuditObservationSnapshot,
+                                  apiKey: String? = nil, installations: ClaudeInstallations? = nil,
+                                  environment: [String: String] = ProcessInfo.processInfo.environment,
+                                  forceRefresh: Bool = false, forceSTUN: Bool = false,
+                                  ignoreLockForRecovery: Bool = false) async -> RunOutput {
         let now = nowProvider()
-        let policy = settings.auditPolicy
+        var selectedPolicy = settings.auditPolicy
+        selectedPolicy.enableASNFallback = selectedPolicy.enableASNFallback && targets.contains(.ipNetworkType)
+        let policy = selectedPolicy
         var snapshot = baseSnapshot
         snapshot.now = now
-        snapshot.isCompleteL2 = true
-        snapshot.timedOutChecks = []
+        let fullAudit = targets.count == CheckID.allCases.count
+        snapshot.blockingOnly = !fullAudit
+        snapshot.isCompleteL2 = baseSnapshot.isCompleteL2 || fullAudit
+        snapshot.confirmCurrentIPAsBaselineForRecovery = ignoreLockForRecovery
 
         let exitIP: String? = {
-            if case .known(let obs) = snapshot.exit { return obs.ip }
+            if let pair = snapshot.consistency {
+                return pair.claude.value.flatMap { $0.isFresh(at: now) ? $0.ip : nil }
+            }
+            if case .known(let obs) = snapshot.exit, obs.isFresh(at: now) { return obs.ip }
             return nil
         }()
         let key = CacheKey(configFingerprint: snapshot.configFingerprint, transport: snapshot.transport, exitIP: exitIP)
@@ -363,32 +319,28 @@ public actor GateAuditRunner {
         }
         let entryEpoch = cacheEpoch
 
-        let needIntelligence = (!policy.isSkipped(.ipTrustScore) || !policy.isSkipped(.ipRiskFlags) || !policy.isSkipped(.ipNetworkType))
-            && policy.providerKind != .disabled
-        let needEcosystem = !policy.isSkipped(.egressEcosystem)
-        let needDNSLeak = !policy.isSkipped(.leakDNS)
-        let needSTUN = !policy.isSkipped(.leakWebRTCUDP)
-        let needIPv6 = !policy.isSkipped(.leakIPv6)
-        let needNICDNS = !policy.isSkipped(.leakNICDNS)
-        let needTZ = !policy.isSkipped(.fpTimezone)
-        let needLocale = !policy.isSkipped(.fpLocaleLang)
-        let needHostDevice = !policy.isSkipped(.fpHostDevice)
-        let needBrowser = !policy.isSkipped(.fpBrowserRender)
-        let needCLI = !policy.isSkipped(.gateCLIEnv)
+        let intelIDs: Set<CheckID> = [.ipTrustScore, .ipRiskFlags, .ipNetworkType]
+        let needsIntelData = !targets.isDisjoint(with: intelIDs)
+        let needIntelligence = needsIntelData && policy.providerKind != .disabled
+        let refreshIntelligenceSource = forceRefresh || !settings.auditPolicy.activeBlockingConfigurableChecks.isDisjoint(with: intelIDs)
+        let collectRoutes = targets.contains(.egressCountry)
 
         var cachedSet: Set<CheckID> = []
-        let cachedEco = needEcosystem ? validCache(cachedEcosystem, key: key, ttl: ecosystemTTL, now: now) : nil
+        let cachedEco = targets.contains(.egressEcosystem) ? validCache(cachedEcosystem, key: key, for: .egressEcosystem, now: now) : nil
         if cachedEco != nil { cachedSet.insert(.egressEcosystem) }
-        let cachedIntel = needIntelligence ? validCache(cachedIntelligence, key: key, ttl: intelligenceTTL, now: now) : nil
+        let cachedIntel = needIntelligence && (!policy.enableASNFallback || cachedIntelligenceIncludesASN) ? validCache(cachedIntelligence, key: key, for: .ipTrustScore, now: now) : nil
         if cachedIntel != nil { cachedSet.formUnion([.ipTrustScore, .ipRiskFlags, .ipNetworkType]) }
-        let cachedDNS = needDNSLeak ? validCache(cachedDNSLeak, key: key, ttl: dnsLeakTTL, now: now) : nil
+        let cachedDNS = targets.contains(.leakDNS) ? validCache(cachedDNSLeak, key: key, for: .leakDNS, now: now) : nil
         if cachedDNS != nil { cachedSet.insert(.leakDNS) }
-        let cachedStunVal = (needSTUN && !forceSTUN) ? validCache(cachedSTUN, key: key, ttl: stunTTL, now: now) : nil
+        let cachedStunVal = forceSTUN || !targets.contains(.leakWebRTCUDP) ? nil : validCache(cachedSTUN, key: key, for: .leakWebRTCUDP, now: now)
         if cachedStunVal != nil { cachedSet.insert(.leakWebRTCUDP) }
-        let cachedDev = needHostDevice ? validCache(cachedHostDevice, key: key, ttl: hostDeviceTTL, now: now) : nil
+        let cachedDev = targets.contains(.fpHostDevice) ? validCache(cachedHostDevice, key: key, for: .fpHostDevice, now: now) : nil
         if cachedDev != nil { cachedSet.insert(.fpHostDevice) }
-        let cachedBR = needBrowser ? validCache(cachedBrowserRender, key: key, ttl: browserRenderTTL, now: now) : nil
+        let cachedBR = targets.contains(.fpBrowserRender) ? validCache(cachedBrowserRender, key: key, for: .fpBrowserRender, now: now) : nil
         if cachedBR != nil { cachedSet.insert(.fpBrowserRender) }
+        let maySampleBrowser = targets.contains(.fpBrowserRender) && (cachedBR == nil || collectRoutes)
+        let hostIdentity = settings.auditPolicy.activeBlockingConfigurableChecks.intersection([.fpTimezone, .fpLocaleLang])
+        let selected = maySampleBrowser ? targets.union(hostIdentity) : targets
 
         enum TaskSlot: Sendable {
             case consistency(EgressConsistencyObservation)
@@ -425,72 +377,37 @@ public actor GateAuditRunner {
         var cliOut: HostCLIEnvObservation? = nil
         var deadlineExpired = false
 
+        var jobs: [@Sendable () async -> TaskSlot] = []
+        var jobsAfterExit: [@Sendable () async -> TaskSlot] = []
+        var jobsForChangedExit: [@Sendable () async -> TaskSlot] = []
+        func enqueue(cached: Bool, usesExit: Bool = false, _ job: @escaping @Sendable () async -> TaskSlot) {
+            if cached { jobsForChangedExit.append(job) }
+            else if usesExit && collectRoutes { jobsAfterExit.append(job) }
+            else { jobs.append(job) }
+        }
+        if targets.contains(.leakIPv6) { jobs.append { .ipv6(await probes.ipv6()) } }
+        if targets.contains(.leakNICDNS) { jobs.append { .nicDNS(await probes.nicDNS()) } }
+        if selected.contains(.fpTimezone) { jobs.append { .hostTimezone(await probes.hostTimezone()) } }
+        if selected.contains(.fpLocaleLang) { jobs.append { .hostLocale(await probes.hostLocale()) } }
+        if targets.contains(.gateCLIEnv) { jobs.append { .cliEnv(await probes.cliEnv(settings, installations, environment)) } }
+        if let transport {
+            if collectRoutes { jobs.append { .consistency(await probes.consistency(transport)) } }
+            if targets.contains(.egressEcosystem) { enqueue(cached: ecoOut != nil, usesExit: true) { .ecosystem(await probes.ecosystem(transport)) } }
+            if !collectRoutes, needIntelligence, intelOut == nil, let exitIP {
+                jobs.append { .intelligence(await probes.intelligence(exitIP, transport, policy, apiKey, refreshIntelligenceSource)) }
+            }
+            if targets.contains(.leakDNS) { enqueue(cached: dnsOut != nil, usesExit: true) { .dnsLeak(await probes.dnsLeak(transport)) } }
+            if targets.contains(.leakWebRTCUDP) { enqueue(cached: stunOut != nil, usesExit: true) { .stun(await probes.stun(transport, forceSTUN)) } }
+        }
+        if targets.contains(.fpHostDevice) { enqueue(cached: devOut != nil) { .hostDevice(await probes.hostDevice()) } }
+        if targets.contains(.fpBrowserRender) { enqueue(cached: browserOut != nil) { .browserRender(await probes.browserRender()) } }
+
         await withTaskGroup(of: TaskSlot.self) { group in
-            // 1. Always-fresh local checks
-            if needIPv6 {
-                group.addTask { .ipv6(await probes.ipv6()) }
-            }
-            if needNICDNS {
-                group.addTask { .nicDNS(await probes.nicDNS()) }
-            }
-            if needTZ {
-                group.addTask { .hostTimezone(await probes.hostTimezone()) }
-            }
-            if needLocale {
-                group.addTask { .hostLocale(await probes.hostLocale()) }
-            }
-            if needCLI {
-                group.addTask { .cliEnv(await probes.cliEnv(settings, installations, environment)) }
-            }
-
-            // 2. Network & heavy probes
-            if let transport {
-                group.addTask { .consistency(await probes.consistency(transport)) }
-                if needEcosystem && ecoOut == nil {
-                    group.addTask { .ecosystem(await probes.ecosystem(transport)) }
-                }
-                if needIntelligence && intelOut == nil, let targetIP = exitIP {
-                    group.addTask { .intelligence(await probes.intelligence(targetIP, transport, policy, apiKey, forceRefresh)) }
-                }
-                if needDNSLeak && dnsOut == nil {
-                    group.addTask { .dnsLeak(await probes.dnsLeak(transport)) }
-                }
-                if needSTUN && stunOut == nil {
-                    group.addTask { .stun(await probes.stun(transport, forceSTUN)) }
-                }
-            }
-            if needHostDevice && devOut == nil {
-                group.addTask { .hostDevice(await probes.hostDevice()) }
-            }
-            if needBrowser && browserOut == nil {
-                group.addTask { .browserRender(await probes.browserRender()) }
-            }
-
-            // Overall L2 budget timer (18s default)
-            let pendingCount = { () -> Int in
-                var count = 0
-                if needIPv6 { count += 1 }
-                if needNICDNS { count += 1 }
-                if needTZ { count += 1 }
-                if needLocale { count += 1 }
-                if needCLI { count += 1 }
-                if transport != nil {
-                    count += 1 // consistency
-                    if needEcosystem && ecoOut == nil { count += 1 }
-                    if needIntelligence && intelOut == nil && exitIP != nil { count += 1 }
-                    if needDNSLeak && dnsOut == nil { count += 1 }
-                    if needSTUN && stunOut == nil { count += 1 }
-                }
-                if needHostDevice && devOut == nil { count += 1 }
-                if needBrowser && browserOut == nil { count += 1 }
-                return count
-            }()
-
-            if pendingCount > 0 {
-                group.addTask {
-                    do { try await Task.sleep(nanoseconds: timeoutNs) } catch { return .deadlineExpired }
-                    return .deadlineExpired
-                }
+            var pendingCount = jobs.count
+            for job in jobs { group.addTask(operation: job) }
+            group.addTask {
+                do { try await Task.sleep(nanoseconds: timeoutNs) } catch { return .deadlineExpired }
+                return .deadlineExpired
             }
 
             var completed = 0
@@ -500,7 +417,28 @@ public actor GateAuditRunner {
                     deadlineExpired = true
                     group.cancelAll()
                     completed = pendingCount
-                case .consistency(let v): consistencyOut = v; completed += 1
+                case .consistency(let pair):
+                    consistencyOut = pair
+                    completed += 1
+                    let receivedAt = nowProvider()
+                    let sampledIP = pair.claude.value.flatMap { $0.isFresh(at: receivedAt) ? $0.ip : nil }
+                    for job in jobsAfterExit { group.addTask(operation: job) }
+                    pendingCount += jobsAfterExit.count
+                    if sampledIP != exitIP {
+                        cachedSet.removeAll()
+                        intelOut = nil
+                        if cachedEco != nil { ecoOut = nil }
+                        if cachedDNS != nil { dnsOut = nil }
+                        if cachedStunVal != nil { stunOut = nil }
+                        if cachedDev != nil { devOut = nil }
+                        if cachedBR != nil { browserOut = nil }
+                        for job in jobsForChangedExit { group.addTask(operation: job) }
+                        pendingCount += jobsForChangedExit.count
+                    }
+                    if needIntelligence, intelOut == nil, let sampledIP, let transport {
+                        pendingCount += 1
+                        group.addTask { .intelligence(await probes.intelligence(sampledIP, transport, policy, apiKey, refreshIntelligenceSource)) }
+                    }
                 case .ecosystem(let v): ecoOut = v; completed += 1
                 case .intelligence(let v): intelOut = v; completed += 1
                 case .dnsLeak(let v): dnsOut = v; completed += 1
@@ -517,101 +455,99 @@ public actor GateAuditRunner {
             group.cancelAll()
         }
 
-        // If primary exitIP was nil when task group started but consistency returned an IP,
-        // fetch intelligence ONLY if budget remains and neither deadline nor cancellation tripped.
-        if needIntelligence && intelOut == nil,
-           !deadlineExpired, !Task.isCancelled,
-           let transport,
-           let resolvedIP = consistencyOut?.claude.value?.ip ?? consistencyOut?.cloudflare.value?.ip {
-            let elapsed = startedMonotonic.duration(to: ContinuousClock.now)
-            let elapsedSeconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
-            let remainingSeconds = totalTimeoutSeconds - elapsedSeconds
-            if remainingSeconds >= 1.0 {
-                let remainingNs = UInt64(remainingSeconds * 1_000_000_000)
-                intelOut = await withTaskGroup(of: ProbeOutcome<IPIntelligenceData>?.self) { group in
-                    group.addTask {
-                        await probes.intelligence(resolvedIP, transport, policy, apiKey, forceRefresh)
-                    }
-                    group.addTask {
-                        do { try await Task.sleep(nanoseconds: remainingNs) } catch { return nil }
-                        return nil
-                    }
-                    let first = await group.next() ?? nil
-                    group.cancelAll()
-                    return first
-                }
-                if intelOut == nil {
-                    deadlineExpired = true
-                }
-            } else {
-                deadlineExpired = true
-            }
+        let completedAt = nowProvider()
+        let sampledClaude = consistencyOut?.claude.value.flatMap { $0.isFresh(at: completedAt) ? $0 : nil }
+        let finalIP = collectRoutes ? sampledClaude?.ip : exitIP
+        if collectRoutes, sampledClaude == nil {
+            intelOut = nil
+            cachedSet.subtract(intelIDs)
+        }
+        if collectRoutes, consistencyOut == nil {
+            ecoOut = nil
+            dnsOut = nil
+            stunOut = nil
+            cachedSet.subtract([.egressEcosystem, .leakDNS, .leakWebRTCUDP])
         }
 
         // Persist newly fetched values into TTL cache ONLY when not cancelled, within budget,
         // and no invalidation occurred across suspension points (actor reentrancy guard).
         if !Task.isCancelled && !deadlineExpired && entryEpoch == cacheEpoch {
-            let finalIP = exitIP ?? consistencyOut?.claude.value?.ip ?? consistencyOut?.cloudflare.value?.ip
             let finalKey = CacheKey(configFingerprint: snapshot.configFingerprint, transport: transport, exitIP: finalIP)
             lastCacheKey = finalKey
             let cacheTime = nowProvider()
 
-            if let v = ecoOut, cachedEco == nil, !v.endpoints.isEmpty, v.endpoints.allSatisfy(\.reachable), v.serviceError == nil {
+            if let v = ecoOut, !cachedSet.contains(.egressEcosystem), !v.endpoints.isEmpty, v.endpoints.allSatisfy({ $0.reachable == true }), v.serviceError == nil {
                 cachedEcosystem = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
             }
-            if let v = intelOut, cachedIntel == nil, case .success = v {
+            if let v = intelOut, !cachedSet.contains(.ipTrustScore), case .success = v {
+                cachedIntelligenceIncludesASN = policy.enableASNFallback
                 cachedIntelligence = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
             }
-            if let v = dnsOut, cachedDNS == nil, case .success = v {
+            if let v = dnsOut, !cachedSet.contains(.leakDNS), case .success = v {
                 cachedDNSLeak = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
             }
-            if let v = stunOut, (cachedStunVal == nil || forceSTUN), v.error == nil, v.mode != .skippedNoTransport {
+            if let v = stunOut, !cachedSet.contains(.leakWebRTCUDP), v.error == nil, v.mode != .skippedNoTransport {
                 cachedSTUN = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
             }
-            if let v = devOut, cachedDev == nil, v.inspectionError == nil, v.vmPresent != nil {
+            if let v = devOut, !cachedSet.contains(.fpHostDevice), v.inspectionError == nil, v.vmPresent != nil {
                 cachedHostDevice = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
             }
-            if let v = browserOut, cachedBR == nil, case .success = v {
+            if let v = browserOut, !cachedSet.contains(.fpBrowserRender), case .success = v {
                 cachedBrowserRender = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
             }
         }
 
         var timedOut: Set<CheckID> = []
         if deadlineExpired {
-            if transport != nil && consistencyOut == nil { timedOut.insert(.egressConsistency) }
-            if needEcosystem && transport != nil && ecoOut == nil { timedOut.insert(.egressEcosystem) }
+            if collectRoutes && transport != nil && consistencyOut == nil { timedOut.insert(.egressConsistency) }
+            if transport != nil && ecoOut == nil { timedOut.insert(.egressEcosystem) }
             if needIntelligence && transport != nil && intelOut == nil {
                 timedOut.formUnion([.ipTrustScore, .ipRiskFlags, .ipNetworkType])
             }
-            if needDNSLeak && transport != nil && dnsOut == nil { timedOut.insert(.leakDNS) }
-            if needSTUN && transport != nil && stunOut == nil { timedOut.insert(.leakWebRTCUDP) }
-            if needIPv6 && ipv6Out == nil { timedOut.insert(.leakIPv6) }
-            if needNICDNS && nicOut == nil { timedOut.insert(.leakNICDNS) }
-            if needTZ && tzOut == nil { timedOut.insert(.fpTimezone) }
-            if needLocale && localeOut == nil { timedOut.insert(.fpLocaleLang) }
-            if needHostDevice && devOut == nil { timedOut.insert(.fpHostDevice) }
-            if needBrowser && browserOut == nil { timedOut.insert(.fpBrowserRender) }
-            if needCLI && cliOut == nil { timedOut.insert(.gateCLIEnv) }
+            if transport != nil && dnsOut == nil { timedOut.insert(.leakDNS) }
+            if transport != nil && stunOut == nil { timedOut.insert(.leakWebRTCUDP) }
+            if ipv6Out == nil { timedOut.insert(.leakIPv6) }
+            if nicOut == nil { timedOut.insert(.leakNICDNS) }
+            if tzOut == nil { timedOut.insert(.fpTimezone) }
+            if localeOut == nil { timedOut.insert(.fpLocaleLang) }
+            if devOut == nil { timedOut.insert(.fpHostDevice) }
+            if browserOut == nil { timedOut.insert(.fpBrowserRender) }
+            if cliOut == nil { timedOut.insert(.gateCLIEnv) }
         }
 
-        snapshot.consistency = consistencyOut
-        snapshot.ecosystem = ecoOut
-        snapshot.intelligence = intelOut
-        snapshot.dnsLeak = dnsOut
-        snapshot.stun = stunOut
-        snapshot.ipv6 = ipv6Out
-        snapshot.nicDNS = nicOut
-        snapshot.hostTimezone = tzOut
-        snapshot.hostLocale = localeOut
-        snapshot.hostDevice = devOut
-        snapshot.browserRender = browserOut
-        snapshot.cliEnv = cliOut
-        snapshot.cachedChecks = cachedSet
-        snapshot.timedOutChecks = timedOut
-        // Preserve entry-time `snapshot.now` so up to 18s of L2 probe latency never falsely expires a fresh L1 exit.
-        snapshot.now = now
+        if collectRoutes {
+            snapshot.consistency = consistencyOut
+            if let sampledClaude { snapshot.exit = .known(sampledClaude) }
+        }
+        if targets.contains(.egressEcosystem) { snapshot.ecosystem = ecoOut }
+        if needsIntelData { snapshot.intelligence = intelOut }
+        if targets.contains(.leakDNS) { snapshot.dnsLeak = dnsOut }
+        if targets.contains(.leakWebRTCUDP) { snapshot.stun = stunOut }
+        if targets.contains(.leakIPv6) { snapshot.ipv6 = ipv6Out }
+        if targets.contains(.leakNICDNS) { snapshot.nicDNS = nicOut }
+        if selected.contains(.fpTimezone) { snapshot.hostTimezone = tzOut }
+        if selected.contains(.fpLocaleLang) { snapshot.hostLocale = localeOut }
+        if targets.contains(.fpHostDevice) { snapshot.hostDevice = devOut }
+        if targets.contains(.fpBrowserRender) { snapshot.browserRender = browserOut }
+        // Compare host and browser identity only when both are sampled in this audit.
+        snapshot.useBrowserForLocalChecks = maySampleBrowser && !cachedSet.contains(.fpBrowserRender) && browserOut?.value != nil
+        if targets.contains(.gateCLIEnv) { snapshot.cliEnv = cliOut }
+        let sampled = needsIntelData ? selected.union(intelIDs) : selected
+        snapshot.inspectedChecks.formUnion(sampled)
+        snapshot.cachedChecks = snapshot.cachedChecks.subtracting(sampled).union(cachedSet)
+        snapshot.timedOutChecks = snapshot.timedOutChecks.subtracting(sampled).union(timedOut.intersection(sampled))
+        snapshot.now = completedAt
 
         let report = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot, ignoreLockForRecovery: ignoreLockForRecovery)
-        return RunOutput(report: report, snapshot: snapshot)
+        if fullAudit {
+            snapshot.manualResults = Dictionary(uniqueKeysWithValues: report.configurableChecks.map { ($0.id, $0) })
+        }
+        let storedDates: [CheckID: Date?] = [
+            .egressEcosystem: cachedEcosystem?.storedAt, .ipTrustScore: cachedIntelligence?.storedAt,
+            .ipRiskFlags: cachedIntelligence?.storedAt, .ipNetworkType: cachedIntelligence?.storedAt,
+            .leakDNS: cachedDNSLeak?.storedAt, .leakWebRTCUDP: cachedSTUN?.storedAt,
+            .fpHostDevice: cachedHostDevice?.storedAt, .fpBrowserRender: cachedBrowserRender?.storedAt,
+        ]
+        return RunOutput(report: report, snapshot: snapshot, cachedSampleDates: storedDates.filter { cachedSet.contains($0.key) }.compactMapValues { $0 })
     }
 }

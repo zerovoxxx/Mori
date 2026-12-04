@@ -12,7 +12,7 @@ enum MoriPage: String, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .overview: return "保护概览"
-        case .environmentGate: return "环境门禁检测"
+        case .environmentGate: return "环境检测"
         case .settings: return "出口与规则"
         case .tests: return "保护测试"
         case .activity: return "事件记录"
@@ -31,11 +31,11 @@ enum MoriPage: String, CaseIterable, Sendable {
 
     var subtitle: String {
         switch self {
-        case .overview: return "统一启动门禁与持续守卫状态。"
-        case .environmentGate: return "6 大域 22 项统一检测与多网卡 DNS 审计。"
-        case .settings: return "目标地区、10 国受限防护与 IP 信誉源配置。"
-        case .tests: return "隔离演练 L1/L2 边界，或验证真实急停。"
-        case .activity: return "门禁判定、策略变更与急停恢复流水。"
+        case .overview: return "查看当前保护状态并安全启动 Claude"
+        case .environmentGate: return "检查代理、出口 IP、防泄露与本机环境（共 22 项）"
+        case .settings: return "设置目标地区、出口 IP 与保护对象"
+        case .tests: return "模拟异常触发流程，或测试真实急停锁定"
+        case .activity: return "查看保护状态变化、拦截与恢复记录"
         }
     }
 }
@@ -63,10 +63,10 @@ enum MoriEventCategory: String, Codable, CaseIterable, Sendable {
 
     var label: String {
         switch self {
-        case .audit: return "门禁审计"
-        case .gate: return "启动许可"
-        case .policy: return "策略配置"
-        case .process: return "进程监测"
+        case .audit: return "环境检测"
+        case .gate: return "启动与解锁"
+        case .policy: return "规则变更"
+        case .process: return "应用进程"
         }
     }
 }
@@ -152,7 +152,8 @@ struct ProtectionProbes {
             return (installations, processes, LaunchTarget.select(installations))
         }.value
     }
-    var exit: (NetworkTransport) async -> ExitHealth = { await ExitInspector.inspect(transport: $0) }
+    var exit: ((NetworkTransport) async -> ExitHealth)?
+    var runtimeConsistency: ((NetworkTransport) async -> EgressConsistencyObservation)?
     var stop: ([ProcessIdentity], StopAuthorization) async -> StopReport = { await ProcessStopper.stop($0, authorization: $1) }
     var auditProbes: GateAuditRunner.Probes? = nil
 }
@@ -177,7 +178,7 @@ final class MoriModel: ObservableObject {
     @Published private(set) var auditReport: AuditReport
     @Published private(set) var auditRunning = false
     @Published private(set) var validating = false
-    @Published private(set) var auditStage = "冷启动将自动完成本机零耗时项与基础出口检查，进入本页或启动时运行完整 22 项探测。"
+    @Published private(set) var lastFullAuditAt: Date?
     @Published private(set) var auditStale = false
     @Published private(set) var exitHistory: [ExitHistoryEntry] = []
     @Published private(set) var exitHistoryError: String?
@@ -215,7 +216,12 @@ final class MoriModel: ObservableObject {
     private var auditGeneration = 0
     private var processGeneration = 0
     private var recovering = false
-    private var hasTriggeredFullAudit = false
+    private var nextPatrol: [CheckID: Instant] = [:]
+    private var patrolTask: Task<Void, Never>?
+    private var cacheInvalidation: Task<Void, Never>?
+    private var consecutiveEcosystemFailures = 0
+    private var lastSampledIP: String?
+    private var previousIPForSample: String?
     private var localTask: Task<Void, Never>?
     private var networkTask: Task<Void, Never>?
     private var processLoop: Task<Void, Never>?
@@ -323,13 +329,15 @@ final class MoriModel: ObservableObject {
         record("应用已打开。监控处于观察模式，启用保护后才会执行急停。", category: .policy, level: .info)
         guard startMonitoring else { return }
         do {
-            gate = try SessionGate(store: store, writer: writer, confirm: { [weak self] permit, pid in
+            gate = try SessionGate(store: store, writer: writer, terminalOverride: { [weak self] permit, pid in
+                self?.terminalEnvironmentViolation(permit, pid: pid)
+            }, confirm: { [weak self] permit, pid in
                 self?.confirmCLI(permit, pid: pid) == true
             }) { [weak self] pid in
                 await self?.authorizeCLI(pid: pid)
             }
         } catch {
-            notice = "终端门禁不可用：\(error.localizedDescription)"
+            notice = "无法检查终端启动许可（\(error.localizedDescription)）"
         }
         localTask = Task { [weak self] in
             while !Task.isCancelled && self != nil {
@@ -349,7 +357,7 @@ final class MoriModel: ObservableObject {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
         }
-        // Cold-start Plan A: run ONLY zero-latency local L2 checks automatically (zero external heavy probes).
+        // Observe the active local rules on first opening the app.
         auditTask = Task { [weak self] in
             await self?.runColdStartLocalAudit()
         }
@@ -361,6 +369,7 @@ final class MoriModel: ObservableObject {
     }
 
     deinit {
+        patrolTask?.cancel()
         localTask?.cancel()
         processLoop?.cancel()
         networkTask?.cancel()
@@ -388,20 +397,10 @@ final class MoriModel: ObservableObject {
         return settings.configFingerprint(secretDigest: digest)
     }
 
-    var configFingerprintShort: String {
-        String(currentConfigFingerprint.prefix(8))
-    }
-
-    var configFingerprint12: String {
-        String(currentConfigFingerprint.prefix(12))
-    }
-
     func navigateToGate(checkID: CheckID? = nil) {
-        activePage = .environmentGate
         focusedCheckID = checkID
-        if checkID != nil {
-            focusRequestToken &+= 1
-        }
+        activePage = .environmentGate
+        focusRequestToken &+= 1
     }
 
     func navigateToOverview() {
@@ -424,8 +423,8 @@ final class MoriModel: ObservableObject {
     func saveCustomAPIKey(_ apiKey: String, for url: String) -> Bool {
         do {
             try secretStore.saveKey(apiKey, for: url)
-            invalidateAuditCache(reason: "自定义信誉源凭据已更新，请重新检测。")
-            record("已更新自定义 HTTPS 信誉源 API Key。", category: .policy, level: .info)
+            invalidateAuditCache()
+            record("已更新自定义 IP 信誉服务的密钥。", category: .policy, level: .info)
             return true
         } catch {
             notice = error.localizedDescription
@@ -436,8 +435,8 @@ final class MoriModel: ObservableObject {
     func clearCustomAPIKey() {
         do {
             try secretStore.clear()
-            invalidateAuditCache(reason: "已清除自定义信誉源 API Key。")
-            record("已清除自定义 HTTPS 信誉源 API Key。", category: .policy, level: .warn)
+            invalidateAuditCache()
+            record("已清除自定义 IP 信誉服务的密钥。", category: .policy, level: .warn)
         } catch {
             notice = error.localizedDescription
         }
@@ -452,11 +451,38 @@ final class MoriModel: ObservableObject {
         recent(processChecked, seconds: 8) ? processHealth : .unknown("进程检查结果已过期，等待重新检测。")
     }
 
-    var decision: Decision {
-        let observed = recent(exitChecked, seconds: 25) ? exit : .unknown("等待新的出口检测结果。")
+    var decision: Decision { connectionDecision() }
+
+    private func connectionDecision(acceptCurrentIP: Bool = false) -> Decision {
+        let exitIsRecent = recent(exitChecked, seconds: 25)
+        let observed = exitIsRecent ? exit : .unknown("等待新的出口检测结果。")
         return MoriPolicy.evaluate(settings: state.settings, local: networkStatus, exit: observed,
-                                   processes: processStatus, previousIP: state.lastIP,
-                                   now: currentObservation?.timestamp ?? Date())
+                                   processes: processStatus, previousIP: acceptCurrentIP ? nil : state.lastIP,
+                                   consistency: exitIsRecent ? lastAuditSnapshot.consistency : nil,
+                                   now: Date())
+    }
+
+    var detectionTimeText: String {
+        if auditRunning || checking || validating { return "正在检测环境…" }
+        if let lastFullAuditAt {
+            let time = Self.detectionTimeFormat.string(from: lastFullAuditAt)
+            return "上次检测 \(time)" + (auditStale ? " · 建议重新检测" : "")
+        }
+        guard localChecked != nil else { return "等待检测" }
+        let time = Self.detectionTimeFormat.string(from: auditReport.completedAt)
+        return "基础检查 \(time)"
+    }
+
+    private static let detectionTimeFormat: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "HH:mm:ss"
+        return format
+    }()
+
+    var protectionStatusDescription: String {
+        if state.lockedReason != nil { return "已触发保护锁定" }
+        return state.enabled ? "后台持续监测中" : "仅监测，不自动急停"
     }
 
     var displayedHistory: [ExitHistoryEntry] {
@@ -472,27 +498,22 @@ final class MoriModel: ObservableObject {
         return nil
     }
 
-    var desktopPathDisplay: String {
-        if let desktop { return desktop.path }
-        let custom = state.settings.desktopApplicationPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !custom.isEmpty { return "\(custom)（未核实）" }
-        return desktopAvailable == false ? "未发现安装入口" : "正在发现…"
+    var desktopInstallationText: String {
+        guard let desktopAvailable else { return "正在查找…" }
+        return desktopAvailable ? "已找到" : "未找到"
     }
 
-    var cliPathDisplay: String {
-        if let cli { return cli.executable.path }
-        if let first = latestInstallations?.cliCommands.first { return first.path }
-        let custom = state.settings.cliExecutablePath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !custom.isEmpty { return "\(custom)（未核实）" }
-        return cliAvailable == false ? "未发现安装入口" : "正在发现…"
+    var cliInstallationText: String {
+        guard let cliAvailable else { return "正在查找…" }
+        return cliAvailable ? "已找到" : "未找到"
     }
 
     var hasConfirmedL2Block: Bool {
-        guard state.lockedReason == nil else { return false }
-        if auditReport.isCompleteL2 {
-            return decision.mayLaunch && !auditReport.l2Decision.mayLaunch
-        }
-        return decision.mayLaunch && auditReport.blockingFailures.contains { $0.status == .fail && $0.tier == .l2 }
+        state.lockedReason == nil && decision.mayLaunch && !launchBlockers.isEmpty
+    }
+
+    private var launchBlockers: [AuditCheckResult] {
+        auditReport.confirmedBlockingFailures
     }
 
     var l2BlockReason: String? {
@@ -501,8 +522,7 @@ final class MoriModel: ObservableObject {
             if case .wait(let reason) = auditReport.l2Decision { return reason }
             if case .trip(let reason) = auditReport.l2Decision { return reason }
         }
-        if let blocker = auditReport.blockingFailures.first(where: { $0.status == .fail && $0.tier == .l2 })
-            ?? auditReport.blockingFailures.first(where: { $0.status == .fail }) {
+        if let blocker = launchBlockers.first {
             return "\(blocker.id.title)：\(blocker.summary)"
         }
         return nil
@@ -515,7 +535,7 @@ final class MoriModel: ObservableObject {
         if auditReport.isCompleteL2 {
             return auditReport.l2Decision.mayLaunch
         }
-        return !auditReport.blockingFailures.contains { $0.status == .fail }
+        return launchBlockers.isEmpty
     }
 
     var statusBarPosture: MoriStatusBarPosture {
@@ -559,19 +579,27 @@ final class MoriModel: ObservableObject {
     /// On-demand L2 audit trigger when the user opens the macOS menu bar popover.
     /// Preserves cold-start zero-external-probe boundary and reuses bound caches.
     func openMenuBarPopover() {
-        guard !auditReport.isCompleteL2 else { return }
         enterEnvironmentGateTab()
     }
 
     private func makeAuditBaseSnapshot(ignoreLockForRecovery: Bool = false) -> AuditObservationSnapshot {
         var snapshot = lastAuditSnapshot
-        snapshot.now = currentObservation?.timestamp ?? Date()
+        snapshot.blockingOnly = true
+        snapshot.now = Date()
         snapshot.configFingerprint = currentConfigFingerprint
         snapshot.local = networkStatus
         snapshot.transport = transport
         snapshot.lastConfirmedTransport = lastConfirmedTransport
-        snapshot.exit = recent(exitChecked, seconds: 25) ? exit : .unknown("等待新的出口检测结果。")
-        snapshot.previousIP = state.lastIP
+        if recent(exitChecked, seconds: 25) {
+            snapshot.exit = exit
+        } else {
+            snapshot.exit = .unknown("等待新的出口检测结果。")
+            snapshot.consistency = nil
+        }
+        snapshot.confirmCurrentIPAsBaselineForRecovery = ignoreLockForRecovery
+        snapshot.consecutiveEcosystemFailures = consecutiveEcosystemFailures
+        snapshot.previousIP = state.settings.auditPolicy.configurableAction(for: .egressIPChurn) == .warn
+            ? previousIPForSample ?? state.lastIP : state.lastIP
         snapshot.distinctIPCount48h = distinctIPCount48h
         snapshot.historyCount = exitHistory.count
         snapshot.processes = processStatus
@@ -601,7 +629,7 @@ final class MoriModel: ObservableObject {
     private func writeFailed(_ error: Error) {
         savingError = "无法保存保护状态：\(error.localizedDescription)"
         if state.lockedReason == nil {
-            state.lockedReason = "保护状态无法保存，启动门禁保持关闭。"
+            state.lockedReason = "保护状态无法保存，Claude 暂时无法启动。"
             revision += 1
             scheduleStop()
         }
@@ -645,18 +673,22 @@ final class MoriModel: ObservableObject {
         }
     }
 
-    private func invalidateAuditCache(reason: String) {
+    private func invalidateAuditCache(exitChanged: Bool = false) {
         auditRevision += 1
         auditStale = true
-        auditStage = reason
-        lastAuditSnapshot.consistency = nil
-        lastAuditSnapshot.ecosystem = nil
-        lastAuditSnapshot.intelligence = nil
-        lastAuditSnapshot.dnsLeak = nil
-        lastAuditSnapshot.stun = nil
-        lastAuditSnapshot.cachedChecks = []
-        lastAuditSnapshot.isCompleteL2 = false
-        Task { await auditRunner.invalidateCache() }
+        var fresh = AuditObservationSnapshot()
+        if exitChanged {
+            fresh.mergeLocalObservations(from: lastAuditSnapshot)
+            fresh.manualResults = lastAuditSnapshot.manualResults.filter { $0.key.frequencyTier == .f3 }
+            nextPatrol = nextPatrol.filter { $0.key.frequencyTier == .f3 }
+        } else {
+            nextPatrol.removeAll()
+            lastSampledIP = nil
+        }
+        lastAuditSnapshot = fresh
+        consecutiveEcosystemFailures = 0
+        cacheInvalidation = Task { await auditRunner.invalidateCache() }
+        schedulePatrol()
         syncLiveAuditReport()
     }
 
@@ -673,8 +705,8 @@ final class MoriModel: ObservableObject {
         exit = .unknown("系统刚刚唤醒，重新检测出口。")
         processHealth = .unknown("系统刚刚唤醒，重新检查受保护进程。")
         cancelAudit()
-        invalidateAuditCache(reason: "系统唤醒：旧门禁缓存已作废，等待重新检查。")
-        record("系统唤醒：旧检测结果已失效，等待重新检查。", category: .audit, level: .warn)
+        invalidateAuditCache()
+        record("系统已唤醒，正在重新检测环境。", category: .audit, level: .warn)
     }
 
     func refreshLocal() async { _ = await sampleLocal() }
@@ -707,7 +739,7 @@ final class MoriModel: ObservableObject {
             exitChecked = nil
             exit = .unknown("网络路径已变化，等待新的出口检测。")
             nextExit = nil
-            invalidateAuditCache(reason: "网络路径已变化，请重新执行全量门禁检测。")
+            invalidateAuditCache()
         }
         let previous = local
         local = connection.health
@@ -786,23 +818,57 @@ final class MoriModel: ObservableObject {
         let start = clock.now
         checking = true
         let work = Sample(start: start, limit: .seconds(18)) { [weak self, probes] in
-            let result = await probes.exit(path)
+            let inspector = EgressConsistencyInspector(transport: path)
+            let consistency: EgressConsistencyObservation?
+            if let probe = probes.runtimeConsistency {
+                consistency = await probe(path)
+            } else if probes.exit == nil {
+                consistency = await inspector.inspectConsistency(includeDomesticReference: false)
+            } else {
+                consistency = nil
+            }
+            let result: ExitHealth
+            if let observation = consistency?.claude.value ?? consistency?.cloudflare.value {
+                result = .known(observation)
+            } else if let probe = probes.exit {
+                result = await probe(path)
+            } else {
+                result = await inspector.inspectFallbackExit()
+            }
             guard let self else { return false }
             defer { self.exitWork = nil; self.checking = false }
             let received = self.clock.now
             guard self.revision == version, self.pathRevision == pathVersion,
                   await self.sampleLocal(after: received), self.revision == version,
                   self.pathRevision == pathVersion, self.transport == path else { return false }
-            let priorExitIP = self.currentObservation?.ip
+            let domesticIP = self.lastAuditSnapshot.consistency?.domesticIP
+            let hadReputationExit = self.patrolPrerequisitesReady(for: .ipTrustScore)
             self.exit = result
             self.exitChecked = received
-            self.nextExit = received.advanced(by: .seconds(10))
-            if case .trip(let reason) = self.decision { self.trip(reason) }
-            if case .known(let observation) = result {
-                if let priorExitIP, priorExitIP != observation.ip {
-                    self.invalidateAuditCache(reason: "出口 IP 已变化，原门禁缓存已作废。")
-                }
-                if self.state.lastIP != observation.ip {
+            self.nextExit = start.advanced(by: .seconds(10))
+            // A fallback source still establishes fixed country, restriction and pin violations.
+            // Only comparable Claude samples establish or change the churn baseline.
+            let claudeExit = consistency?.claude.value.flatMap { $0.isFresh(at: Date()) ? $0 : nil }
+            let sampledIP = consistency == nil ? self.currentObservation?.ip : claudeExit?.ip
+            if self.lastSampledIP != sampledIP {
+                self.lastSampledIP = sampledIP
+                self.invalidateAuditCache(exitChanged: true)
+            } else if !hadReputationExit, sampledIP != nil {
+                self.schedulePatrol()
+            }
+            if let consistency {
+                self.lastAuditSnapshot.consistency = EgressConsistencyObservation(
+                    cloudflare: consistency.cloudflare, claude: consistency.claude,
+                    domesticIP: consistency.domesticIP ?? domesticIP, primarySource: consistency.primarySource
+                )
+                self.lastAuditSnapshot.inspectedChecks.formUnion([.egressCountry, .egressRestricted, .egressIPPin, .egressConsistency, .egressIPChurn])
+                self.lastAuditSnapshot.timedOutChecks.remove(.egressConsistency)
+            }
+            if case .trip(let reason) = self.connectionDecision(acceptCurrentIP: self.recovering) { self.trip(reason) }
+            if let observation = claudeExit {
+                self.previousIPForSample = self.state.lastIP
+                if self.state.lockedReason == nil, self.state.lastIP != observation.ip,
+                   self.state.lastIP == nil || self.state.settings.auditPolicy.configurableAction(for: .egressIPChurn) == .warn {
                     if self.state.lastIP != nil {
                         self.record("出口 IP 发生变化，当前地区 \(observation.country)。", category: .audit, level: .warn)
                     }
@@ -810,10 +876,9 @@ final class MoriModel: ObservableObject {
                     self.saveObservation()
                 }
                 self.recordExitHistory(ip: observation.ip, country: observation.country, city: "")
-                let passed = self.decision.mayLaunch
-                let entry = "出口检测完成：\(observation.country) · \(passed ? "规则通过" : "规则未通过")。"
+                let entry = "已检测到出口地区 \(observation.country)。"
                 if !self.events.prefix(5).contains(where: { $0.text == entry }) {
-                    self.record(entry, category: .audit, level: passed ? .pass : .fail)
+                    self.record(entry, category: .audit, level: .info)
                 }
             }
             if case .unknown(let reason) = result { self.record(reason, category: .audit, level: .warn) }
@@ -829,30 +894,61 @@ final class MoriModel: ObservableObject {
     func runColdStartLocalAudit() async {
         let gen = auditGeneration
         let rev = auditRevision
-        let output = await auditRunner.runColdStartLocalWithSnapshot(
-            settings: state.settings,
-            baseSnapshot: makeAuditBaseSnapshot(),
-            installations: latestInstallations
-        )
-        guard auditGeneration == gen, !Task.isCancelled else { return }
-        if auditRevision == rev {
-            lastAuditSnapshot = output.snapshot
-            auditReport = output.report
-        } else {
-            // Preserve any network invalidations that happened while local probes ran, while keeping fresh local readings.
-            lastAuditSnapshot.ipv6 = output.snapshot.ipv6
-            lastAuditSnapshot.nicDNS = output.snapshot.nicDNS
-            lastAuditSnapshot.hostTimezone = output.snapshot.hostTimezone
-            lastAuditSnapshot.hostLocale = output.snapshot.hostLocale
-            lastAuditSnapshot.cliEnv = output.snapshot.cliEnv
-            syncLiveAuditReport()
+        let startExitCheck = exitChecked
+        let targets = state.settings.auditPolicy.activeBlockingConfigurableChecks.filter { $0.frequencyTier == .f3 }
+        await cacheInvalidation?.value
+        let output = await auditRunner.runTargetedChecks(targets, settings: state.settings,
+                                                        baseSnapshot: makeAuditBaseSnapshot(), installations: latestInstallations)
+        guard auditGeneration == gen, auditRevision == rev, !Task.isCancelled else { return }
+        _ = publishAudit(output, targets: targets, startExitCheck: startExitCheck, sampleStarted: clock.now)
+    }
+
+    /// One timer serves the 60-second local inspections and the individual heavy-probe TTLs.
+    /// Exit sampling already supplies both dynamic F4 rules without a second network request.
+    private func schedulePatrol() {
+        patrolTask?.cancel()
+        patrolTask = nil
+        guard state.enabled, state.lockedReason == nil, !validating, !auditRunning else { return }
+        let targets = state.settings.auditPolicy.activeBlockingConfigurableChecks.filter {
+            ($0.frequencyTier == .f3 || $0.probeTTL != nil) && patrolPrerequisitesReady(for: $0)
         }
-        auditStage = "已完成冷启动本机门禁与基础出口检查；进入「环境门禁检测」或点击「立即全检」可运行全量 22 项探测。"
+        let now = clock.now
+        guard let next = targets.map({ nextPatrol[$0] ?? now }).min() else { return }
+        patrolTask = Task { [weak self] in
+            do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+            await self?.runPatrol(targets)
+        }
+    }
+
+    private func patrolPrerequisitesReady(for id: CheckID) -> Bool {
+        switch id {
+        case .ipTrustScore, .ipRiskFlags, .ipNetworkType:
+            return transport != nil && recent(exitChecked, seconds: 25) && lastSampledIP != nil
+        case .egressEcosystem, .leakDNS, .leakWebRTCUDP:
+            return transport != nil
+        default:
+            return true
+        }
+    }
+
+    private func runPatrol(_ targets: Set<CheckID>) async {
+        let now = clock.now
+        let due = targets.filter { (nextPatrol[$0] ?? now) <= now && patrolPrerequisitesReady(for: $0) }
+        guard !due.isEmpty else { schedulePatrol(); return }
+        let rev = auditRevision
+        let version = revision
+        let startExitCheck = exitChecked
+        await cacheInvalidation?.value
+        guard !Task.isCancelled else { return }
+        let output = await auditRunner.runTargetedChecks(due, settings: state.settings, baseSnapshot: makeAuditBaseSnapshot(),
+                                                        apiKey: currentAPIKey, installations: latestInstallations)
+        guard !Task.isCancelled, rev == auditRevision, version == revision, state.enabled, state.lockedReason == nil else { return }
+        _ = publishAudit(output, targets: due, startExitCheck: startExitCheck, sampleStarted: now)
+        schedulePatrol()
     }
 
     func enterEnvironmentGateTab() {
-        guard !hasTriggeredFullAudit, !auditRunning, !validating else { return }
-        hasTriggeredFullAudit = true
+        guard !auditRunning, !validating else { return }
         startFullAudit(forceRefresh: false)
     }
 
@@ -861,8 +957,8 @@ final class MoriModel: ObservableObject {
         cancelAudit()
         auditGeneration += 1
         let gen = auditGeneration
+        patrolTask?.cancel()
         auditRunning = true
-        auditStage = forceSTUN ? "正在强制实测 UDP STUN 并刷新门禁结果…" : "正在并发执行全量 22 项环境门禁探测…"
         auditTask = Task { [weak self] in
             guard let self else { return }
             _ = await self.sampleLocal()
@@ -876,6 +972,9 @@ final class MoriModel: ObservableObject {
             let startAuditRevision = self.auditRevision
             let startFingerprint = self.currentConfigFingerprint
             let startExitIP = self.currentObservation?.ip
+            let startExitCheck = self.exitChecked
+            await self.cacheInvalidation?.value
+            let started = self.clock.now
             let output = await self.auditRunner.runFullL2WithSnapshot(
                 settings: self.state.settings,
                 baseSnapshot: self.makeAuditBaseSnapshot(),
@@ -886,37 +985,105 @@ final class MoriModel: ObservableObject {
             )
             guard self.auditGeneration == gen, !Task.isCancelled else { return }
             self.auditRunning = false
+            defer { self.schedulePatrol() }
             guard self.revision == startRevision,
                   self.pathRevision == startPathRevision,
                   self.auditRevision == startAuditRevision,
                   self.currentConfigFingerprint == startFingerprint,
                   self.currentObservation?.ip == startExitIP else {
                 self.auditStale = true
-                self.auditStage = "检测期间规则、出口或凭据已变化，请重新全检。"
                 self.syncLiveAuditReport()
                 return
             }
-            self.auditStale = false
-            self.lastAuditSnapshot = output.snapshot
-            self.auditReport = output.report
+            guard let report = self.publishAudit(output, targets: Set(CheckID.allCases), startExitCheck: startExitCheck, sampleStarted: started) else { return }
+            self.lastFullAuditAt = Date()
             self.auditRevision += 1
-            if let ip = output.report.exitIP, let country = output.report.exitCountry {
-                let city = output.report.check(.ipNetworkType)?.metadata["city"] ?? ""
+            if let ip = report.exitIP, let country = report.exitCountry {
+                let city = report.check(.ipNetworkType)?.metadata["city"] ?? ""
                 self.recordExitHistory(ip: ip, country: country, city: city)
             }
-            self.auditStage = "全量 22 项检测完成 · \(self.transport?.summary ?? "未确认网络路径")"
-            let level: MoriEventLevel = output.report.blockingFailures.isEmpty ? (output.report.attentionCount > 0 ? .warn : .pass) : .fail
+            let level: MoriEventLevel = report.blockingFailures.isEmpty ? (report.attentionCount > 0 ? .warn : .pass) : .fail
             self.record(
-                "L2 统一门禁全检完成：硬门禁 \(output.report.hardPassCount)/\(output.report.hardTotalCount) 通过，通过 \(output.report.passCount) · 告警 \(output.report.warnCount) · 失败 \(output.report.failCount)。",
+                "环境检测完成，阻断项 \(report.blockingPassCount)/\(report.blockingTotalCount) 通过，共 \(report.attentionCount) 项需关注。",
                 category: .audit,
                 level: level
             )
         }
     }
 
+    private func publishAudit(_ output: GateAuditRunner.RunOutput, targets: Set<CheckID>, startExitCheck: Instant?, sampleStarted: Instant,
+                              ignoreLockForRecovery: Bool = false) -> AuditReport? {
+        let now = clock.now
+        let live = makeAuditBaseSnapshot(ignoreLockForRecovery: ignoreLockForRecovery)
+        let routeFailure = targets.contains(.egressCountry) ? output.report.checks.first {
+            ($0.id.frequencyTier == .f2 || $0.id == .egressConsistency || $0.id == .egressIPChurn) && $0.isBlocking && $0.status == .fail
+        } : nil
+        if targets.contains(.egressCountry), exitChecked != startExitCheck,
+           output.snapshot.consistency?.claude.value?.ip != live.consistency?.claude.value?.ip {
+            // Keep the newer exit and its own evidence. No TTL or debounce can be earned by a different exit.
+            lastAuditSnapshot.mergeLocalObservations(from: output.snapshot)
+            lastAuditSnapshot.useBrowserForLocalChecks = false
+            auditStale = true
+            syncLiveAuditReport()
+            let localFailure = output.report.checks.first {
+                ($0.id.frequencyTier == .f3 || $0.id == .fpHostDevice || $0.id == .fpBrowserRender) &&
+                    $0.isBlocking && $0.status == .fail && !output.snapshot.cachedChecks.contains($0.id)
+            }
+            if let failure = routeFailure ?? localFailure {
+                trip(failure.id.isHard ? failure.summary : "\(failure.id.title)：\(failure.summary)")
+            }
+            return nil
+        }
+        let ecosystemRecheck = nextPatrol[.egressEcosystem]
+        for id in targets where (id.frequencyTier == .f3 || id.probeTTL != nil) && patrolPrerequisitesReady(for: id) {
+            if let sampledAt = output.cachedSampleDates[id], let ttl = id.probeTTL {
+                let remaining = max(0, sampledAt.addingTimeInterval(ttl).timeIntervalSinceNow)
+                nextPatrol[id] = now.advanced(by: .seconds(remaining))
+            } else {
+                nextPatrol[id] = now.advanced(by: .seconds(id.probeTTL ?? 60))
+            }
+        }
+        if state.enabled, state.settings.auditPolicy.configurableAction(for: .egressEcosystem) == .block,
+           targets.contains(.egressEcosystem), !output.snapshot.cachedChecks.contains(.egressEcosystem) {
+            if output.report.check(.egressEcosystem)?.status == .fail {
+                if consecutiveEcosystemFailures == 0 {
+                    consecutiveEcosystemFailures = 1
+                    nextPatrol[.egressEcosystem] = now.advanced(by: .seconds(5))
+                } else if let ecosystemRecheck, sampleStarted < ecosystemRecheck {
+                    nextPatrol[.egressEcosystem] = ecosystemRecheck
+                } else {
+                    consecutiveEcosystemFailures = 2
+                }
+            } else {
+                consecutiveEcosystemFailures = 0
+            }
+        }
+
+        var snapshot = output.snapshot
+        snapshot.consecutiveEcosystemFailures = consecutiveEcosystemFailures
+        // Keep the latest F1/F2 observations during a long probe. A separately sampled
+        // pair in a manual audit can itself establish a confirmed fixed-rule violation.
+        if exitChecked != startExitCheck && routeFailure == nil {
+            snapshot.consistency = live.consistency
+            snapshot.exit = live.exit
+            snapshot.timedOutChecks.remove(.egressConsistency)
+        }
+        snapshot.now = Date()
+        snapshot.local = live.local
+        snapshot.processes = live.processes
+        snapshot.statePermit = live.statePermit
+        snapshot.previousIP = live.previousIP
+        snapshot.confirmCurrentIPAsBaselineForRecovery = ignoreLockForRecovery
+        let report = AuditEvaluator.evaluate(settings: state.settings, snapshot: snapshot, ignoreLockForRecovery: ignoreLockForRecovery)
+        snapshot.confirmCurrentIPAsBaselineForRecovery = false
+        lastAuditSnapshot = snapshot
+        auditReport = report
+        auditStale = false
+        if case .trip(let reason) = report.l1Decision { trip(reason) }
+        return report
+    }
+
     func runForcedSTUNProbe() {
-        guard !validating else { return }
-        hasTriggeredFullAudit = true
         startFullAudit(forceRefresh: false, forceSTUN: true)
     }
 
@@ -927,27 +1094,36 @@ final class MoriModel: ObservableObject {
         browserProbe.cancel()
         if auditRunning {
             auditRunning = false
-            auditStage = "环境门禁检测已取消"
+            schedulePatrol()
         }
     }
 
-    /// Inline strategy switching on the 14 Configurable checks (Hard checks cannot be changed).
     func updateCheckAction(_ action: ConfigurableAction, for id: CheckID) {
-        guard !id.isHard else { return }
+        var policy = state.settings.auditPolicy
+        guard action != policy.configurableAction(for: id), policy.setAction(action, for: id) else { return }
+        applyAuditPolicy(policy, message: "已将「\(id.title)」设为\(action.label)。")
+    }
+
+    func resetAuditPolicyToDefault() {
+        var policy = state.settings.auditPolicy
+        guard !policy.isDefaultPolicy else { return }
+        policy.resetActionsToDefault()
+        applyAuditPolicy(policy, message: "已恢复默认阻断与告警策略。")
+    }
+
+    private func applyAuditPolicy(_ policy: AuditPolicyConfig, message: String) {
         var candidate = state
-        guard candidate.settings.auditPolicy.setAction(action, for: id) else { return }
-        if writer != nil && !needsRepair {
-            guard commit(candidate) else { return }
-        } else {
-            state = candidate
-        }
+        candidate.settings.auditPolicy = policy
+        guard commit(candidate) else { return }
         revision += 1
         auditRevision += 1
-        Task { await auditRunner.invalidateCache() }
-        // Re-evaluate directly from the retained full observation snapshot via AuditEvaluator
-        // so status transitions (e.g. fp.locale_lang / gate.cli_env warn <-> fail) stay exact.
+        cancelAudit()
+        nextPatrol.removeAll()
+        consecutiveEcosystemFailures = 0
         syncLiveAuditReport()
-        record("门禁策略更新：\(id.title) → \(action.label)", category: .policy, level: .info)
+        if case .trip(let reason) = decision { trip(reason) }
+        schedulePatrol()
+        record(message, category: .policy, level: .info)
     }
 
     private func recordExitHistory(ip: String, country: String, city: String) {
@@ -994,6 +1170,7 @@ final class MoriModel: ObservableObject {
         guard state.enabled else { return }
         revision += 1
         guard state.lockedReason == nil else { scheduleStop(); return }
+        patrolTask?.cancel()
         state.lockedReason = reason
         scheduleStop()
         saveObservation()
@@ -1038,6 +1215,8 @@ final class MoriModel: ObservableObject {
         guard commit(candidate) else { return }
         revision += 1
         scheduleStop()
+        nextPatrol.removeAll()
+        schedulePatrol()
         record("用户启用保护。", category: .policy, level: .pass)
         recheck()
     }
@@ -1046,6 +1225,8 @@ final class MoriModel: ObservableObject {
         revision += 1
         revokeStop()
         state.enabled = false
+        consecutiveEcosystemFailures = 0
+        schedulePatrol()
         if commit(state) { record("用户暂停保护，已有锁定保持。", category: .policy, level: .warn) }
         syncLiveAuditReport()
     }
@@ -1071,7 +1252,7 @@ final class MoriModel: ObservableObject {
         nextExit = nil
         processHealth = .unknown("设置已更新，等待进程复核。")
         exit = .unknown("设置已更新，等待出口复核。")
-        invalidateAuditCache(reason: "规则设置已更新，旧门禁缓存已作废。")
+        invalidateAuditCache()
         notice = "设置已保存。"
         record(notice, category: .policy, level: .info)
         recheck()
@@ -1083,40 +1264,64 @@ final class MoriModel: ObservableObject {
     }
 
     private func freshCheck(ignoreLockForRecovery: Bool = false) async -> Decision {
-        guard writer != nil, savingError == nil, !validating else { return .wait("门禁不可用或正在复核，请稍后重试。") }
+        guard writer != nil, savingError == nil, !validating else { return .wait("暂时无法完成保护检查，请稍后重试。") }
         validating = true
-        defer { validating = false }
+        defer { validating = false; schedulePatrol() }
+        patrolTask?.cancel()
         // Cancel any background UI audit so single-instance browserProbe cannot race with launch gate L2 probes.
         cancelAudit()
         let version = revision
         let start = clock.now
         guard await sampleLocal(after: start), revision == version else { return .wait("网络路径或保护状态已变化。") }
         let path = pathRevision
-        async let inventory = sampleProcesses(after: start)
         async let observation = sampleExit(after: clock.now)
-        let results = await (inventory, observation)
-        var inventoryFresh = results.0
-        if inventoryFresh, results.1, version == revision, !recent(processChecked, seconds: 8) {
+        var inventoryFresh = await sampleProcesses(after: start)
+        let active = state.settings.auditPolicy.activeBlockingConfigurableChecks
+        // Local rules can confirm a violation independently while the required exits are sampled.
+        let localTargets = active.filter { $0.frequencyTier == .f3 }
+        var localSnapshot: AuditObservationSnapshot?
+        if inventoryFresh, version == revision, !localTargets.isEmpty {
+            let localOutput = await auditRunner.runTargetedChecks(localTargets, settings: state.settings,
+                                                                 baseSnapshot: makeAuditBaseSnapshot(), installations: latestInstallations)
+            guard version == revision, path == pathRevision else { return .wait("网络路径或保护状态已变化。") }
+            localSnapshot = localOutput.snapshot
+            if let failure = localOutput.report.checks.first(where: { localTargets.contains($0.id) && $0.isBlocking && $0.status == .fail }) {
+                lastAuditSnapshot.mergeLocalObservations(from: localOutput.snapshot)
+                lastAuditSnapshot.useBrowserForLocalChecks = false
+                let reason = "\(failure.id.title)：\(failure.summary)"
+                if state.lockedReason == nil { trip(reason) }
+                syncLiveAuditReport()
+                return .trip(reason)
+            }
+        }
+        let exitFresh = await observation
+        if inventoryFresh, exitFresh, version == revision, !recent(processChecked, seconds: 8) {
             inventoryFresh = await sampleProcesses(after: clock.now)
         }
         if let write = pendingSave, !(await write.value()) { return .wait("保护状态尚未成功保存。") }
-        guard inventoryFresh, results.1, version == revision, path == pathRevision, savingError == nil else {
+        guard inventoryFresh, exitFresh, version == revision, path == pathRevision, savingError == nil else {
             return .wait("本次检查未完成或保护状态已变化，请重试。")
         }
-        let l1 = decision
+        let l1 = connectionDecision(acceptCurrentIP: ignoreLockForRecovery)
         guard l1.mayLaunch else { return l1 }
 
-        // Run unified L2 gate audit (bound to current fingerprint/transport/exitIP, <= 18s budget).
-        hasTriggeredFullAudit = true
+        // Bind admission to the same policy, path and exit throughout the selected checks.
         let startAuditRevision = auditRevision
         let startFingerprint = currentConfigFingerprint
         let startExitIP = currentObservation?.ip
-        let output = await auditRunner.runFullL2WithSnapshot(
+        let startExitCheck = exitChecked
+        var base = makeAuditBaseSnapshot(ignoreLockForRecovery: ignoreLockForRecovery)
+        if let localSnapshot { base.mergeLocalObservations(from: localSnapshot) }
+        var targets = active.subtracting(localTargets)
+        if lastAuditSnapshot.consistency == nil { targets.insert(.egressCountry) }
+        await cacheInvalidation?.value
+        let started = clock.now
+        let output = await auditRunner.runTargetedChecks(targets,
             settings: state.settings,
-            baseSnapshot: makeAuditBaseSnapshot(ignoreLockForRecovery: ignoreLockForRecovery),
+            baseSnapshot: base,
             apiKey: currentAPIKey,
             installations: latestInstallations,
-            forceRefresh: false,
+            forceRefresh: ignoreLockForRecovery,
             forceSTUN: false,
             ignoreLockForRecovery: ignoreLockForRecovery
         )
@@ -1128,15 +1333,13 @@ final class MoriModel: ObservableObject {
               savingError == nil else {
             return .wait("本次检查未完成或保护状态、出口或凭据已变化，请重试。")
         }
-        lastAuditSnapshot = output.snapshot
-        auditReport = output.report
-        auditStale = false
-        return output.report.l2Decision
+        return publishAudit(output, targets: targets.union(localTargets), startExitCheck: startExitCheck, sampleStarted: started,
+                            ignoreLockForRecovery: ignoreLockForRecovery)?.l2Decision ?? .wait("检测期间出口已变化，请重新检查。")
     }
 
     private func mayLaunch(_ result: Decision) -> Bool {
         writer != nil && state.enabled && state.lockedReason == nil && savingError == nil && pendingSave == nil
-            && result.mayLaunch && decision.mayLaunch
+            && result.mayLaunch && decision.mayLaunch && auditReport.l2Decision.mayLaunch
     }
 
     func authorizeCLI(pid: Int32) async -> SessionPermit? {
@@ -1144,6 +1347,8 @@ final class MoriModel: ObservableObject {
               let stamp = ProcessInspector.startTime(pid: pid) else { return nil }
         let version = revision
         let result = await freshCheck()
+        // A concurrent exit sample can revoke this check while its durable lock is still being written.
+        if let write = pendingSave, !(await write.value()) { return nil }
         guard version == revision, mayLaunch(result), state.settings.protectCLI, let cli,
               let transport, ProcessInspector.startTime(pid: pid) == stamp else { return nil }
         return SessionPermit(
@@ -1158,16 +1363,7 @@ final class MoriModel: ObservableObject {
     }
 
     func confirmCLI(_ permit: SessionPermit, pid: Int32) -> Bool {
-        guard revision == permit.revision,
-              pathRevision == permit.pathRevision,
-              permit.configFingerprint == currentConfigFingerprint,
-              permit.auditRevision == auditRevision,
-              state.settings.protectCLI,
-              mayLaunch(auditReport.l2Decision),
-              cli == permit.target,
-              transport == permit.transport,
-              permit.fresh,
-              let stamp = ProcessInspector.startTime(pid: pid) else { return false }
+        guard validCLIContext(permit), let stamp = ProcessInspector.startTime(pid: pid) else { return false }
         associated[pid] = stamp
         var target = ProcessIdentity(pid: pid, uid: getuid(), started: String(stamp),
                                      executable: permit.target.executable.path, kernelStart: stamp)
@@ -1175,6 +1371,26 @@ final class MoriModel: ObservableObject {
         cachedTargets.removeAll { $0.pid == pid }
         cachedTargets.append(target)
         return true
+    }
+
+    private func validCLIContext(_ permit: SessionPermit) -> Bool {
+        guard revision == permit.revision, pathRevision == permit.pathRevision, auditRevision == permit.auditRevision,
+              state.enabled, state.lockedReason == nil, state.settings.protectCLI,
+              cli == permit.target, transport == permit.transport, permit.fresh else { return false }
+        guard permit.configFingerprint == currentConfigFingerprint else {
+            trip("启动许可与当前保护规则的指纹不一致，请重新检查并解锁。")
+            return false
+        }
+        return mayLaunch(auditReport.l2Decision)
+    }
+
+    func terminalEnvironmentViolation(_ permit: SessionPermit, pid: Int32) {
+        guard validCLIContext(permit), permit.cliEnvAction == .block, ProcessInspector.startTime(pid: pid) != nil else { return }
+        var observation = lastAuditSnapshot.cliEnv ?? HostCLIEnvObservation()
+        observation.terminalOverrideDetected = true
+        lastAuditSnapshot.cliEnv = observation
+        syncLiveAuditReport()
+        if case .trip(let reason) = auditReport.l1Decision { trip(reason) }
     }
 
     func recover() {
@@ -1189,15 +1405,21 @@ final class MoriModel: ObservableObject {
                 let detail: String
                 switch result {
                 case .wait(let r), .trip(let r): detail = r
-                default: detail = "请确认本轮网络、出口、进程与门禁检查均已通过。"
+                default: detail = "请确认网络、出口和应用进程已通过检测。"
                 }
                 notice = "尚不能解除锁定：\(detail)"
                 syncLiveAuditReport()
                 return
             }
+            guard let confirmed = lastAuditSnapshot.consistency?.claude.value, confirmed.isFresh(at: Date()) else {
+                notice = "尚不能解除锁定：等待新的 Claude 出口检测。"
+                return
+            }
+            candidate.lastIP = confirmed.ip
             guard commit(candidate) else { return }
             revision += 1
             revokeStop()
+            schedulePatrol()
             notice = "检查通过，已解除锁定。"
             record(notice, category: .gate, level: .pass)
             syncLiveAuditReport()
@@ -1229,7 +1451,7 @@ final class MoriModel: ObservableObject {
                 case .wait(let r), .trip(let r): reason = r
                 default: reason = "请检查保护状态和安装位置。"
                 }
-                notice = "Desktop 门禁未通过：\(reason)"
+                notice = "Claude Desktop 启动已拦截（\(reason)）"
                 record("启动拦截（Claude Desktop）：\(reason)", category: .gate, level: .fail)
                 return
             }
@@ -1250,9 +1472,9 @@ final class MoriModel: ObservableObject {
                 let reason: String
                 switch result {
                 case .wait(let r), .trip(let r): reason = r
-                default: reason = "请检查保护状态及可核实的 CLI 安装位置。"
+                default: reason = "请检查保护状态和 Claude Code 的安装位置。"
                 }
-                notice = "CLI 门禁未通过：\(reason)"
+                notice = "Claude Code 启动已拦截（\(reason)）"
                 record("启动拦截（Claude Code）：\(reason)", category: .gate, level: .fail)
                 return
             }
@@ -1264,7 +1486,7 @@ final class MoriModel: ObservableObject {
                 if let launcher { try? FileManager.default.removeItem(at: launcher) }
                 launcher = script
                 _ = try await NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
-                record("已打开受管终端，执行前将向守护实例再次申请许可。", category: .gate, level: .pass)
+                record("已打开终端，启动 Claude Code 前将再次检查保护状态。", category: .gate, level: .pass)
             } catch { notice = "无法启动终端：\(error.localizedDescription)" }
         }
     }
@@ -1283,9 +1505,11 @@ final class MoriModel: ObservableObject {
         case "网络超时":
             l1Result = MoriPolicy.evaluate(settings: settings, local: healthy, exit: .unknown("模拟网络超时"))
             l2Result = l1Result
-        case "地区漂移":
+        case "多站点出口不一致":
+            let expected = ExitObservation(ip: safeIP, country: settings.country)
+            let other = ExitObservation(ip: safeIP, country: settings.country == "JP" ? "US" : "JP")
             l1Result = MoriPolicy.evaluate(settings: settings, local: healthy,
-                exit: .known(ExitObservation(ip: safeIP, country: settings.country == "JP" ? "US" : "JP")))
+                exit: healthyExit, consistency: EgressConsistencyObservation(cloudflare: .success(expected), claude: .success(other)))
             l2Result = l1Result
         case "IP 不匹配":
             settings.pinEnabled = true
@@ -1293,11 +1517,11 @@ final class MoriModel: ObservableObject {
             l1Result = MoriPolicy.evaluate(settings: settings, local: healthy,
                 exit: .known(ExitObservation(ip: "1.1.1.1", country: settings.country)))
             l2Result = l1Result
-        case "10国受限(CN)", "受限地区 (CN/HK)":
+        case "出口位于受限地区":
             l1Result = MoriPolicy.evaluate(settings: settings, local: healthy,
                 exit: .known(ExitObservation(ip: "223.5.5.5", country: "CN")))
             l2Result = l1Result
-        case "L2 可配项阻断":
+        case "本机规则阻断":
             settings.auditPolicy.setAction(.block, for: .leakNICDNS)
             var snap = AuditObservationSnapshot()
             snap.local = healthy
@@ -1322,34 +1546,34 @@ final class MoriModel: ObservableObject {
         sandbox.observe(l1Result)
         let l1Summary: String = {
             switch l1Result {
-            case .allow: return "允许（Decision.allow · L1 硬规则健康）"
-            case .warn(let reason): return "提醒（Decision.warn · \(reason)）"
-            case .wait(let reason): return "等待确认（Decision.wait · \(reason)）"
-            case .trip(let reason): return "L1 硬门禁触发（Decision.trip · \(reason)）"
+            case .allow: return "阻断项通过"
+            case .warn(let reason): return "提醒（\(reason)）"
+            case .wait(let reason): return "等待确认（\(reason)）"
+            case .trip(let reason): return "触发急停（\(reason)）"
             }
         }()
         let l2Summary: String = {
             switch l2Result {
-            case .allow, .warn: return "允许放行受管启动"
-            case .wait(let reason): return "L2 启动门禁阻断（Decision.wait · \(reason)）"
+            case .allow, .warn: return "允许启动"
+            case .wait(let reason): return "拦截启动和解锁（\(reason)）"
             case .trip(let reason): return "急停并阻断启动与解锁（\(reason)）"
             }
         }()
         var lines = [
             "模拟场景：\(scenario)（目标地区 \(settings.country)）",
-            "L1 实时守卫：\(l1Summary)",
-            "运行中进程：\(sandbox.lockedReason == nil ? "保留运行中的 Claude 进程，绝不触发 L1 急停" : "立即终止受保护进程（演练不执行）")",
-            "L2 启动门禁：\(l2Summary)",
-            "锁定状态：\(sandbox.lockedReason == nil ? "未触发急停锁定" : "进入持久化锁定 → 需修复后手动检查并解锁")",
+            "急停判定：\(l1Summary)",
+            "运行中进程：\(sandbox.lockedReason == nil ? "继续运行" : "模拟停止 Claude")",
+            "启动判定：\(l2Summary)",
+            "锁定状态：\(sandbox.lockedReason == nil ? "未锁定" : "已锁定，修复后需手动检查并解锁")",
         ]
         if sandbox.lockedReason != nil {
             sandbox.observe(.allow)
-            lines.append("网络恢复自动检查：\(sandbox.lockedReason != nil ? "仍保持锁定（fail-closed）" : "已解锁")")
+            lines.append("网络恢复：\(sandbox.lockedReason != nil ? "仍保持锁定" : "已解锁")")
             let recovered = sandbox.recover(.allow)
             lines.append("手动恢复 + 复检通过：\(recovered ? "已解锁" : "失败")")
         }
-        lines.append("隔离声明：本演练使用独立沙盒状态，未改变真实设置、锁定状态与运行进程。")
+        lines.append("模拟完成，实际保护状态和应用进程未受影响。")
         simulationOutput = lines
-        record("执行安全模拟演练「\(scenario)」完成（隔离沙盒，未改动真实状态）。", category: .audit, level: .info)
+        record("已完成「\(scenario)」演练。", category: .audit, level: .info)
     }
 }

@@ -45,6 +45,30 @@ final class MoriModelLifecycleTests: XCTestCase {
     }
 
     @MainActor
+    func testResetPolicySurvivesRelaunchAndKeepsProviderSettings() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = StateStore(directory: directory)
+        var state = ProtectionState()
+        state.settings.auditPolicy.providerKind = .customHTTPS
+        state.settings.auditPolicy.customReputationURL = "https://reputation.example/check"
+        state.settings.auditPolicy.setAction(.warn, for: .fpLocaleLang)
+        state.settings.auditPolicy.setAction(.block, for: .fpBrowserRender)
+        try store.save(state)
+        var model: MoriModel? = MoriModel(store: store, startMonitoring: false)
+        XCTAssertFalse(try XCTUnwrap(model).state.settings.auditPolicy.isDefaultPolicy)
+        model?.resetAuditPolicyToDefault()
+        model = nil
+
+        let reopened = MoriModel(store: store, startMonitoring: false)
+        let policy = reopened.state.settings.auditPolicy
+        XCTAssertTrue(policy.isDefaultPolicy)
+        XCTAssertEqual(policy.providerKind, .customHTTPS)
+        XCTAssertEqual(policy.customReputationURL, state.settings.auditPolicy.customReputationURL)
+        XCTAssertEqual(reopened.auditReport.blockingTotalCount, 12)
+    }
+
+    @MainActor
     func testJournalFinishesBeforeModelTeardownReleasesItsDirectory() throws {
         for _ in 0..<25 {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

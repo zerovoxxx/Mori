@@ -4,22 +4,25 @@ import MoriCore
 enum MoriGateFilter: String, CaseIterable, Sendable {
     case all
     case attention
-    case hard
-    case configurable
+    case blocking
+    case warning
+}
+
+struct MoriGateRowAnchor: Hashable {
+    let checkID: CheckID
 }
 
 struct EnvironmentGateView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: MoriModel
-    var onSelectScrollTarget: ((CheckID) -> Void)? = nil
+    var onSelectScrollTarget: ((MoriGateRowAnchor) -> Void)? = nil
 
     @State private var filter: MoriGateFilter = .all
     @State private var expandedCheckID: CheckID?
-    @State private var lastHandledFocusToken = -1
 
     init(model: MoriModel,
-         initialExpandedCheckID: CheckID? = .leakNICDNS,
-         onSelectScrollTarget: ((CheckID) -> Void)? = nil) {
+         initialExpandedCheckID: CheckID? = nil,
+         onSelectScrollTarget: ((MoriGateRowAnchor) -> Void)? = nil) {
         self.model = model
         self.onSelectScrollTarget = onSelectScrollTarget
         _expandedCheckID = State(initialValue: model.focusedCheckID ?? initialExpandedCheckID)
@@ -32,8 +35,8 @@ struct EnvironmentGateView: View {
             switch filter {
             case .all: return true
             case .attention: return item.status != .pass && item.status != .skip
-            case .hard: return item.enforcement.isHard
-            case .configurable: return !item.enforcement.isHard
+            case .blocking: return item.isBlockingStrategy
+            case .warning: return !item.isBlockingStrategy
             }
         }
     }
@@ -64,7 +67,7 @@ struct EnvironmentGateView: View {
             }
 
             if visibleDomains.isEmpty {
-                Text("当前筛选条件下暂无需要处理的异常项。")
+                Text("当前筛选下没有检测项")
                     .font(.system(size: 13))
                     .foregroundStyle(palette.ink3)
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -82,54 +85,48 @@ struct EnvironmentGateView: View {
         }
         .onAppear {
             if let focused = model.focusedCheckID {
-                lastHandledFocusToken = model.focusRequestToken
                 focusCheck(focused)
             }
         }
-        .onChange(of: model.focusRequestToken) { token in
-            guard token != lastHandledFocusToken else { return }
-            lastHandledFocusToken = token
+        .onChange(of: model.focusRequestToken) { _ in
             if let target = model.focusedCheckID {
                 focusCheck(target)
+            } else {
+                filter = .all
+                expandedCheckID = nil
             }
-        }
-        .onChange(of: model.focusedCheckID) { target in
-            guard model.focusRequestToken == lastHandledFocusToken, let target else { return }
-            focusCheck(target)
         }
     }
 
     private func focusCheck(_ id: CheckID) {
         filter = .all
-        withAnimation(.easeOut(duration: 0.16)) {
-            expandedCheckID = id
-        }
-        onSelectScrollTarget?(id)
+        expandedCheckID = id
+        onSelectScrollTarget?(MoriGateRowAnchor(checkID: id))
     }
 
     // MARK: - Top Summary Bar (3-Hop Egress + 48pt Trust Ring & 5 Risk Chips)
 
     private func summaryBar(palette: MoriPalette) -> some View {
-        let claudeIP = report.claudeExit?.ip ?? report.exitIP
-        let claudeCountry = report.claudeExit?.country ?? report.exitCountry
+        let claudeIP = report.claudeExit?.ip
+        let claudeCountry = report.claudeExit?.country
         let claudeIPColor: Color = {
             if case .trip = report.l1Decision { return palette.fail }
             return palette.brand
         }()
-        let claudeGeo = report.exitGeoSummary ?? claudeCountry.map { "地区 \($0)" } ?? "等待出口检测"
+        let claudeGeo = claudeCountry.map { "地区 \($0)" } ?? "等待检测"
 
         let trustRingData: (progress: Double?, text: String, tone: MoriTone, titlePrefix: String) = {
             if let trust = report.trustScore {
                 let tone: MoriTone = trust >= 80 ? .pass : (trust >= 25 ? .warn : .fail)
-                return (trust / 100.0, String(format: "%.0f", trust), tone, "信任评分")
+                return (trust / 100.0, String(format: "%.0f", trust), tone, "IP 信任分")
             }
             if let risk = report.riskScore {
                 let threshold = model.state.settings.auditPolicy.customReputationThreshold
-                let tone: MoriTone = (threshold > 0 && risk >= threshold) ? .fail : (risk >= 30 ? .warn : .pass)
+                let tone: MoriTone = (risk >= threshold) ? .fail : (risk >= 30 ? .warn : .pass)
                 let text = risk.formatted(.number.precision(.fractionLength(0...1)))
-                return (risk / 100.0, text, tone, "风险评分")
+                return (risk / 100.0, text, tone, "IP 风险分")
             }
-            return (nil, "—", .neutral, "信任评分")
+            return (nil, "—", .neutral, "IP 信任分")
         }()
         let providerLabel = report.providerName ?? model.state.settings.auditPolicy.providerKind.label
         let netTone: MoriTone = {
@@ -139,30 +136,26 @@ struct EnvironmentGateView: View {
             case nil: return .neutral
             }
         }()
-        let asnLine = report.asnCIDRSummary
-            .map { MoriTextMasker.maskText($0, hideIP: model.hideIP) }
-            ?? "ASN · 网络归属待全检"
-
-        return HStack(spacing: 0) {
+        return HStack(alignment: .top, spacing: 0) {
             // Left: 3-Hop Egress Comparison
             HStack(alignment: .top, spacing: 10) {
                 hopColumn(
-                    label: "国内参照",
-                    ip: report.domesticIP.map { MoriTextMasker.maskIP($0, hideIP: model.hideIP) } ?? "尚无结果",
+                    label: "国内出口",
+                    ip: report.domesticIP.map { MoriTextMasker.maskIP($0, hideIP: model.hideIP) } ?? "待检测",
                     ipColor: palette.ink,
-                    geo: report.domesticIP == nil ? "仅对照展示" : "国内直连参照",
+                    geo: "参考出口",
                     palette: palette
                 )
                 hopColumn(
                     label: "Cloudflare 出口",
-                    ip: report.cloudflareExit.map { MoriTextMasker.maskIP($0.ip, hideIP: model.hideIP) } ?? "尚无结果",
+                    ip: report.cloudflareExit.map { MoriTextMasker.maskIP($0.ip, hideIP: model.hideIP) } ?? "待检测",
                     ipColor: palette.ink,
-                    geo: report.cloudflareExit.map { "地区 \($0.country)" } ?? "等待多目标 trace",
+                    geo: report.cloudflareExit.map { "地区 \($0.country)" } ?? "等待检测",
                     palette: palette
                 )
                 hopColumn(
-                    label: "Claude AI 出口",
-                    ip: claudeIP.map { MoriTextMasker.maskIP($0, hideIP: model.hideIP) } ?? "尚无结果",
+                    label: "Claude 出口",
+                    ip: claudeIP.map { MoriTextMasker.maskIP($0, hideIP: model.hideIP) } ?? "待检测",
                     ipColor: claudeIP == nil ? palette.ink : claudeIPColor,
                     geo: claudeGeo,
                     palette: palette
@@ -170,7 +163,7 @@ struct EnvironmentGateView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(palette.cardBg)
 
             Rectangle()
@@ -195,12 +188,6 @@ struct EnvironmentGateView: View {
                             .lineLimit(1)
                         MoriPill(text: report.networkTypeLabel, tone: netTone, compact: true)
                     }
-
-                    Text(asnLine)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(palette.ink2)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
 
                     HStack(spacing: 4) {
                         ForEach(report.riskFlags) { flag in
@@ -228,9 +215,10 @@ struct EnvironmentGateView: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(palette.sheetBg)
         }
+        .fixedSize(horizontal: false, vertical: true)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(
             RoundedRectangle(cornerRadius: 12)
@@ -249,7 +237,7 @@ struct EnvironmentGateView: View {
                 .monospacedDigit()
                 .foregroundStyle(ipColor)
                 .lineLimit(1)
-                .minimumScaleFactor(0.82)
+                .minimumScaleFactor(0.76)
                 .truncationMode(.tail)
                 .textSelection(.enabled)
             Text(geo)
@@ -266,16 +254,16 @@ struct EnvironmentGateView: View {
     private func filterToolbar(palette: MoriPalette) -> some View {
         HStack(alignment: .center, spacing: 12) {
             HStack(spacing: 6) {
-                filterPill(.all, label: "全部 22 项", palette: palette)
+                filterPill(.all, label: "全部（\(report.checks.count)）", palette: palette)
                 filterPill(.attention, label: "需关注（\(report.attentionCount)）", palette: palette)
-                filterPill(.hard, label: "硬门禁（\(CheckID.hardChecks.count)）", palette: palette)
-                filterPill(.configurable, label: "可配置（\(CheckID.configurableChecks.count)）", palette: palette)
+                filterPill(.blocking, label: "阻断策略（\(report.blockingStrategyCount)）", palette: palette)
+                filterPill(.warning, label: "告警策略（\(report.warningStrategyCount)）", palette: palette)
             }
             Spacer(minLength: 8)
-            Text("按 6 大域固定顺序排列 · 点击任意行原地展开检视")
-                .font(.system(size: 12))
-                .foregroundStyle(palette.ink3)
-                .lineLimit(1)
+            if !model.state.settings.auditPolicy.isDefaultPolicy {
+                Button("恢复默认") { model.resetAuditPolicyToDefault() }
+                    .buttonStyle(MoriButtonStyle(variant: .secondary, compact: true))
+            }
         }
         .padding(.vertical, 2)
     }
@@ -300,25 +288,18 @@ struct EnvironmentGateView: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     // MARK: - 6 Domains & Things 3 In-Place Floating Paper Cards
 
     private func domainSection(domain: CheckDomain, items: [AuditCheckResult], palette: MoriPalette) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(domain.title)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(palette.ink)
-                Spacer(minLength: 8)
-                Text(domain.subtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(palette.ink3)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            .padding(.horizontal, 4)
-            .padding(.bottom, 8)
+            Text(domain.title)
+                .font(.system(size: 14, weight: .bold))
+                .foregroundStyle(palette.ink)
+                .padding(.horizontal, 4)
+                .padding(.bottom, 8)
 
             Rectangle()
                 .fill(palette.ink)
@@ -335,7 +316,7 @@ struct EnvironmentGateView: View {
                         showBottomDivider: !isExpanded && !nextExpanded && index < items.count - 1,
                         palette: palette
                     )
-                    .id(item.id)
+                    .id(MoriGateRowAnchor(checkID: item.id))
                 }
             }
         }
@@ -368,16 +349,17 @@ struct EnvironmentGateView: View {
                 }
                 .padding(.top, isExpanded ? 2 : 0)
 
-                // Title + Tier + Blocking Pill
+                // Title and current blocking status
                 HStack(spacing: 7) {
                     Text(item.id.title)
                         .font(.system(size: 14, weight: isExpanded ? .bold : .semibold))
-                        .foregroundStyle(item.status == .skip ? palette.ink3 : palette.ink)
+                        .foregroundStyle(palette.ink)
                         .lineLimit(isExpanded ? nil : 1)
                         .fixedSize(horizontal: false, vertical: isExpanded)
 
-                    tierTag(item.tier, palette: palette)
-
+                    if case .heavy = item.id.blockingToggleNotice {
+                        MoriPill(text: item.id.domain == .fingerprint ? "重检" : "外联", tone: .neutral, compact: true)
+                    }
                     if item.isBlocking && (report.isCompleteL2 || item.status == .fail) {
                         MoriPill(text: "正在阻断", tone: .fail, compact: true)
                     }
@@ -385,7 +367,7 @@ struct EnvironmentGateView: View {
                 .frame(minWidth: 230, maxWidth: .infinity, alignment: .leading)
 
                 // Summary (1-line ellipsis when collapsed; full multi-line wrap when expanded)
-                Text(MoriTextMasker.maskText(item.summary, hideIP: model.hideIP))
+                Text(MoriTextMasker.protectionMessage(item.summary, hideIP: model.hideIP))
                     .font(.system(size: 13, weight: item.status == .fail ? .medium : .regular))
                     .foregroundStyle(summaryColor)
                     .lineLimit(isExpanded ? nil : 1)
@@ -394,8 +376,10 @@ struct EnvironmentGateView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 // Right Policy Control
-                policyControl(for: item, palette: palette)
-                    .fixedSize(horizontal: true, vertical: false)
+                MoriCheckPolicyControl(item: item) { action in
+                    model.updateCheckAction(action, for: item.id)
+                }
+                .fixedSize(horizontal: true, vertical: false)
             }
             .padding(.horizontal, isExpanded ? 16 : 8)
             .padding(.top, isExpanded ? 14 : 11)
@@ -432,114 +416,14 @@ struct EnvironmentGateView: View {
         .padding(.bottom, isExpanded ? 14 : 0)
     }
 
-    private func tierTag(_ tier: CheckTier, palette: MoriPalette) -> some View {
-        let isL1 = tier == .l1
-        return Text(tier.rawValue)
-            .font(.system(size: 11.5, weight: .semibold))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1)
-            .foregroundStyle(isL1 ? palette.tierL1Ink : palette.ink2)
-            .background(isL1 ? palette.tierL1Bg : palette.sheetBg, in: RoundedRectangle(cornerRadius: 5))
-            .overlay(
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(isL1 ? palette.tierL1Border : palette.border, lineWidth: 1)
-            )
-    }
-
-    @ViewBuilder
-    private func policyControl(for item: AuditCheckResult, palette: MoriPalette) -> some View {
-        if item.enforcement.isHard {
-            HStack(spacing: 4) {
-                Image(systemName: "lock")
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text("硬门禁")
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            .foregroundStyle(palette.ink2)
-            .padding(.horizontal, 9)
-            .frame(height: 26)
-            .background(palette.sheetBg, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(palette.border, lineWidth: 1)
-            )
-            .help("硬门禁项不可关闭或降级")
-        } else {
-            let current = model.state.settings.auditPolicy.configurableAction(for: item.id)
-            HStack(spacing: 2) {
-                ForEach(ConfigurableAction.allCases, id: \.self) { action in
-                    let selected = current == action
-                    Button {
-                        model.updateCheckAction(action, for: item.id)
-                    } label: {
-                        Text(action.label)
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .foregroundStyle(segmentForeground(action: action, selected: selected, palette: palette))
-                            .background(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(segmentBackground(action: action, selected: selected, palette: palette))
-                                    .shadow(
-                                        color: (selected && action == .warn) ? Color.black.opacity(0.12) : .clear,
-                                        radius: 1.5, y: 1
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(2)
-            .background(palette.sheetBg, in: RoundedRectangle(cornerRadius: 8))
-            .overlay(
-                RoundedRectangle(cornerRadius: 8)
-                    .stroke(palette.border, lineWidth: 1)
-            )
-        }
-    }
-
-    private func segmentForeground(action: ConfigurableAction, selected: Bool, palette: MoriPalette) -> Color {
-        guard selected else { return palette.ink3 }
-        switch action {
-        case .block: return .white
-        case .warn: return palette.ink
-        case .skip: return palette.ink2
-        }
-    }
-
-    private func segmentBackground(action: ConfigurableAction, selected: Bool, palette: MoriPalette) -> Color {
-        guard selected else { return .clear }
-        switch action {
-        case .block: return palette.failSolid
-        case .warn: return palette.segWarnBg
-        case .skip: return palette.segSkipBg
-        }
-    }
-
     private func expandedDetail(for item: AuditCheckResult, palette: MoriPalette) -> some View {
-        let enforcementDesc: String = {
-            if item.enforcement.isHard { return "Hard 硬门禁（不可降级）" }
-            let action = model.state.settings.auditPolicy.configurableAction(for: item.id)
-            return "Configurable（当前：\(action.label)）"
-        }()
-
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 14) {
-                Text("规则 ID：\(item.id.rawValue)")
-                    .font(.system(size: 12, design: .monospaced))
-                Text("采样周期：\(item.id.cadence)")
-                    .font(.system(size: 12))
-                Text("处置级别：\(enforcementDesc)")
-                    .font(.system(size: 12))
-                if item.fromCache {
-                    MoriPill(text: "绑定缓存", tone: .neutral, compact: true)
-                }
-            }
-            .foregroundStyle(palette.ink3)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("复检频率 · \(item.id.frequencyTier.rawValue) · \(item.id.cadenceLabel)")
+                .font(.system(size: 12))
+                .foregroundStyle(palette.ink3)
+            Text(item.isBlockingStrategy ? "阻断条件 · \(item.id.blockingCondition)" : "告警 · 手动检测时提示。设为阻断后：\(item.id.blockingCondition)")
+                .font(.system(size: 12))
+                .foregroundStyle(palette.ink2)
 
             Text(item.id.explanation)
                 .font(.system(size: 13))
@@ -547,25 +431,21 @@ struct EnvironmentGateView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             // Special 1: Physical Multi-NIC DNS 5-Column Table
-            if item.id == .leakNICDNS, item.status != .skip, !item.nicDNSDetails.isEmpty {
+            if item.id == .leakNICDNS, !item.nicDNSDetails.isEmpty {
                 nicDNSTable(details: item.nicDNSDetails, palette: palette)
             }
 
             // Special 2: .systemHTTPS Inline Forced UDP STUN Action Strip
-            if item.id == .leakWebRTCUDP, item.status != .skip, case .systemHTTPS = model.transport {
+            if item.id == .leakWebRTCUDP, case .systemHTTPS = model.transport {
                 HStack(alignment: .center, spacing: 12) {
-                    (
-                        Text(".systemHTTPS 防盲发保护：")
-                            .font(.system(size: 13, weight: .semibold))
-                        + Text("系统 HTTPS 代理不接管 UDP，默认未直发 STUN 包。确认需要测试本地防火墙是否阻断 UDP 时再手动触发。")
-                            .font(.system(size: 13))
-                    )
-                    .foregroundStyle(palette.warn)
-                    .fixedSize(horizontal: false, vertical: true)
+                    Text("HTTPS 代理无法保护 UDP 流量，手动测试可能暴露真实 IP。")
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.warn)
+                        .fixedSize(horizontal: false, vertical: true)
 
                     Spacer(minLength: 8)
 
-                    Button("强制实测 UDP") {
+                    Button("手动测试 UDP") {
                         model.runForcedSTUNProbe()
                     }
                     .buttonStyle(MoriButtonStyle(variant: .warnOutline, compact: true))
@@ -615,26 +495,35 @@ struct EnvironmentGateView: View {
     }
 
     private func buildEvidenceLines(for item: AuditCheckResult) -> [String] {
-        var lines: [String] = []
-        if !item.detail.isEmpty {
-            lines.append(contentsOf: item.detail
-                .split(separator: "\n", omittingEmptySubsequences: true)
-                .map { String($0).trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty })
-        }
-        if item.nicDNSDetails.isEmpty && !item.metadata.isEmpty {
-            let sorted = item.metadata
-                .sorted(by: { $0.key < $1.key })
-                .filter { !$0.value.isEmpty }
-            for pair in sorted {
-                lines.append("\(pair.key)：\(pair.value)")
+        var lines = item.detail.split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        if item.nicDNSDetails.isEmpty {
+            lines += Self.evidenceFields.compactMap { key, label in
+                guard let value = item.metadata[key], !value.isEmpty else { return nil }
+                return "\(label)：\(value)"
             }
-        }
-        if lines.isEmpty {
-            lines.append(item.summary)
         }
         return lines
     }
+
+    private static let evidenceFields: [(String, String)] = [
+        ("exitIP", "出口 IP"), ("country", "出口地区"), ("city", "城市"), ("targetCountry", "目标地区"),
+        ("domesticIP", "国内出口 IP"), ("cloudflareIP", "Cloudflare 出口 IP"),
+        ("cloudflareCountry", "Cloudflare 出口地区"), ("claudeIP", "Claude 出口 IP"),
+        ("claudeCountry", "Claude 出口地区"), ("distinct48h", "近 48 小时的不同 IP 数"),
+        ("provider", "信誉服务"), ("score", "信任分"), ("riskScore", "风险分"), ("threshold", "风险阈值"),
+        ("vpn", "VPN"), ("proxy", "代理"), ("tor", "Tor"), ("crawler", "爬虫"), ("abuser", "滥用"),
+        ("blacklist", "黑名单记录数"), ("organization", "网络运营商"), ("isp", "网络服务商"),
+        ("activeServices", "活跃连接"), ("resolverCount", "DNS 服务器数量"),
+        ("resolverIPs", "DNS 服务器地址"), ("mappedIPs", "UDP 出口 IP"),
+        ("systemTimeZone", "系统时区"), ("browserTimeZone", "浏览器时区"), ("expectedTimeZone", "出口参考时区"),
+        ("appleLocale", "系统地区"), ("systemLanguages", "系统语言"),
+        ("desktopLanguages", "Claude Desktop 语言"), ("browserLanguages", "浏览器语言"),
+        ("chineseFonts", "检测到的中文字体"), ("resolution", "屏幕分辨率"),
+        ("gpu", "图形设备"), ("webglRenderer", "浏览器绘图设备"), ("cookies", "网站存储权限"),
+        ("targetCount", "受保护的进程数"), ("cliInstallCount", "Claude Code 安装数量"),
+    ]
 
     // MARK: - 5-Column Physical Multi-NIC DNS Table (Non-wrapping "连接状态" column)
 
@@ -642,7 +531,7 @@ struct EnvironmentGateView: View {
         VStack(spacing: 0) {
             // Header row
             HStack(alignment: .center, spacing: 10) {
-                Text("物理网卡（优先级）")
+                Text("网卡")
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text("连接状态")
                     .lineLimit(1)
@@ -650,9 +539,9 @@ struct EnvironmentGateView: View {
                     .frame(width: 74, alignment: .leading)
                 Text("静态 DNS")
                     .frame(width: 118, alignment: .leading)
-                Text("scutil scoped 实时 DNS")
+                Text("当前生效 DNS")
                     .frame(width: 138, alignment: .leading)
-                Text("单卡判定")
+                Text("结果")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .font(.system(size: 12, weight: .semibold))
@@ -667,10 +556,9 @@ struct EnvironmentGateView: View {
 
             ForEach(Array(details.enumerated()), id: \.element.id) { index, nic in
                 let isDisabled = nic.state == .disabled
-                let stateLabel = isDisabled ? "已停用 (*)" : nic.state.label
                 let modeLabel: String = {
-                    if isDisabled { return "已停用 (*)" }
-                    return nic.staticDNS.isEmpty ? "DHCP 自动获取" : "静态 DNS"
+                    if isDisabled { return "已停用" }
+                    return nic.staticDNS.isEmpty ? "自动获取" : "静态 DNS"
                 }()
                 let staticText = nic.staticDNS.isEmpty
                     ? "—"
@@ -695,7 +583,7 @@ struct EnvironmentGateView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Text(stateLabel)
+                    Text(nic.state.label)
                         .font(.system(size: 13))
                         .foregroundStyle(isDisabled ? palette.ink3 : palette.ink)
                         .lineLimit(1)
@@ -749,10 +637,10 @@ struct EnvironmentGateView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text("Claude 出口历史")
+                    Text("最近出口记录")
                         .font(.system(size: 14, weight: .bold))
                         .foregroundStyle(palette.ink)
-                    Text("最近 6 条 · 24h 去重 · 近 48h 出现 \(model.distinctIPCount48h) 个不同出口 IP")
+                    Text("近 48 小时共 \(model.distinctIPCount48h) 个不同 IP")
                         .font(.system(size: 12))
                         .monospacedDigit()
                         .foregroundStyle(palette.ink3)

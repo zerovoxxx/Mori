@@ -76,14 +76,14 @@ struct MoriApp: App {
         let alert = NSAlert()
         if model.state.enabled {
             alert.messageText = "暂停保护？"
-            alert.informativeText = "暂停后不再执行急停，现有 Claude 会继续运行。已有锁定不会被清除。"
+            alert.informativeText = "Mori 将继续监测网络，已打开的 Claude 可以继续运行。已有锁定会保留。"
             alert.addButton(withTitle: "取消")
             alert.addButton(withTitle: "暂停保护")
             guard alert.runModal() == .alertSecondButtonReturn else { return }
             model.pauseProtection()
         } else {
             alert.messageText = "启用保护与自动急停？"
-            alert.informativeText = "确认异常后会终止当前用户选中的 Claude 进程，包括从其他入口启动的进程。正在生成的回答或执行中的任务可能中断。网络超时只告警。"
+            alert.informativeText = "确认阻断项异常时，Mori 会关闭受保护的 Claude 并锁定。网络超时会暂缓启动和解锁，已打开的 Claude 可以继续运行。"
             alert.addButton(withTitle: "取消")
             alert.addButton(withTitle: "启用保护")
             guard alert.runModal() == .alertSecondButtonReturn else { return }
@@ -95,8 +95,8 @@ struct MoriApp: App {
         if model.state.enabled {
             NSApplication.shared.activate(ignoringOtherApps: true)
             let alert = NSAlert()
-            alert.messageText = "退出后将停止持续监控和急停保护"
-            alert.informativeText = "当前 Claude 可以继续运行。异常锁定会保存，下次打开后仍需要手动恢复。"
+            alert.messageText = "退出并停止保护？"
+            alert.informativeText = "已打开的 Claude 可以继续运行。下次打开 Mori 后，已有锁定仍需手动解除。"
             alert.addButton(withTitle: "取消")
             alert.addButton(withTitle: "退出并停止保护")
             guard alert.runModal() == .alertSecondButtonReturn else { return }

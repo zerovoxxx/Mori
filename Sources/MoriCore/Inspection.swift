@@ -265,7 +265,7 @@ public enum ProcessInspector {
                 unresolved += 1
             }
         }
-        let reason = unresolved == 0 ? nil : "有 \(unresolved) 个 Claude 候选进程暂时无法核实，启动门禁保持关闭；已核实目标仍可执行急停。"
+        let reason = unresolved == 0 ? nil : "有 \(unresolved) 个 Claude 进程待确认，新启动已拦截。"
         return ProcessInspection(targets: targets, failureReason: reason)
     }
 
@@ -282,7 +282,7 @@ public enum ProcessInspector {
         if !result.associated.isEmpty {
             let listed = Set(rows.processes.map(\.pid))
             if result.associated.keys.contains(where: { !listed.contains($0) }) {
-                result.failureReason = "有仍在运行的受管进程缺少枚举记录，等待复核。"
+                result.failureReason = "有正在运行的 Claude 进程待确认。"
             }
         }
         for target in result.targets {
@@ -294,7 +294,7 @@ public enum ProcessInspector {
     static func inspect(_ processes: [ProcessIdentity]?, settings: MoriSettings,
                         installations: ClaudeInstallations?, associated: [Int32: UInt64] = [:]) -> ProcessInspection {
         guard let processes else {
-            return ProcessInspection(targets: [], failureReason: "无法读取系统进程列表，启动门禁保持关闭。")
+            return ProcessInspection(targets: [], failureReason: "无法检查正在运行的进程，新启动已拦截。")
         }
         let matchingInstallations = installations?.includingRunningDesktopApplications(from: processes)
             ?? InstallationDiscovery.discover(settings: settings, processes: processes)
@@ -302,7 +302,7 @@ public enum ProcessInspector {
                               arguments: arguments, lifecycle: lifecycle, workingDirectory: workingDirectory,
                               associated: associated)
         if settings.protectCLI && matchingInstallations.incomplete {
-            result.failureReason = "安装目录未能完整检查，启动门禁保持关闭。"
+            result.failureReason = "尚未确认 Claude 的所有安装位置，新启动已拦截。"
         }
         return result
     }

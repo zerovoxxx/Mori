@@ -77,18 +77,18 @@ public enum HostEnvironmentInspector {
         }
         let orderResult = runCommand("/usr/sbin/networksetup", ["-listnetworkserviceorder"], 3)
         guard orderResult.status == 0 else {
-            return HostNICDNSObservation(inspectionError: "无法读取 macOS 网络服务顺序（networksetup 失败）。")
+            return HostNICDNSObservation(inspectionError: "无法读取网络连接顺序。")
         }
         let parsedServices = parsePhysicalServices(from: orderResult.output)
         guard !parsedServices.isEmpty else {
-            return HostNICDNSObservation(inspectionError: "未识别到任何物理网卡服务（en*）。")
+            return HostNICDNSObservation(inspectionError: "未找到可检查的物理网卡。")
         }
         guard !isCancelled() else {
             return HostNICDNSObservation(inspectionError: "物理网卡 DNS 检查已取消。")
         }
         let scutilResult = runCommand("/usr/sbin/scutil", ["--dns"], 3)
         guard scutilResult.status == 0 else {
-            return HostNICDNSObservation(inspectionError: "无法读取 macOS 实时 DNS 配置（scutil --dns 失败）。")
+            return HostNICDNSObservation(inspectionError: "无法读取当前生效的 DNS 设置。")
         }
         let scutilParsed = parseScutilDNS(scutilResult.output)
 
@@ -104,7 +104,7 @@ public enum HostEnvironmentInspector {
             } else {
                 let infoResult = runCommand("/usr/sbin/networksetup", ["-getinfo", svc.serviceName], 3)
                 guard infoResult.status == 0 else {
-                    return HostNICDNSObservation(inspectionError: "无法读取物理网络服务 \(svc.serviceName) 的连接状态（networksetup -getinfo 失败）。")
+                    return HostNICDNSObservation(inspectionError: "无法读取「\(svc.serviceName)」的连接状态。")
                 }
                 state = isServiceActive(fromGetInfo: infoResult.output) ? .active : .disconnected
             }
@@ -299,7 +299,7 @@ public enum HostEnvironmentInspector {
         }
         let orderResult = Command.run("/usr/sbin/networksetup", ["-listnetworkserviceorder"], timeout: 3, isCancelled: isCancelled)
         guard orderResult.status == 0 else {
-            return HostIPv6Observation(inspectionError: "无法读取 macOS 网络服务列表（networksetup 失败）。")
+            return HostIPv6Observation(inspectionError: "无法读取本机的网络连接列表。")
         }
         let physicalServices = parsePhysicalServices(from: orderResult.output)
 
@@ -311,7 +311,7 @@ public enum HostEnvironmentInspector {
             }
             let info = Command.run("/usr/sbin/networksetup", ["-getinfo", svc.serviceName], timeout: 3, isCancelled: isCancelled)
             guard info.status == 0 else {
-                return HostIPv6Observation(inspectionError: "无法读取物理网络服务 \(svc.serviceName) 的 IPv6 状态（networksetup 失败）。")
+                return HostIPv6Observation(inspectionError: "无法读取「\(svc.serviceName)」的 IPv6 状态。")
             }
             let isActive = isServiceActive(fromGetInfo: info.output)
             let ipv6Enabled = parseIPv6Enabled(fromGetInfo: info.output)
@@ -329,7 +329,7 @@ public enum HostEnvironmentInspector {
         }
         let ifconfigRes = Command.run("/sbin/ifconfig", ["-a"], timeout: 3, isCancelled: isCancelled)
         guard ifconfigRes.status == 0 else {
-            return HostIPv6Observation(inspectionError: "无法读取本机网卡 IPv6 地址（ifconfig -a 失败）。")
+            return HostIPv6Observation(inspectionError: "无法读取本机网卡的 IPv6 地址。")
         }
         let globalV6Ifaces = parseGlobalIPv6Interfaces(ifconfigRes.output)
         guard !isCancelled() else {
@@ -465,7 +465,7 @@ public enum HostEnvironmentInspector {
         runCommand: (_ executable: String, _ arguments: [String], _ timeout: TimeInterval) -> CommandResult
     ) -> HostDeviceObservation {
         guard !isCancelled() else {
-            return HostDeviceObservation(inspectionError: "宿主机设备体检已取消。")
+            return HostDeviceObservation(inspectionError: "本机设备检查已取消。")
         }
         let dirs = fontDirectories ?? [
             URL(fileURLWithPath: "/Library/Fonts", isDirectory: true),
@@ -495,7 +495,7 @@ public enum HostEnvironmentInspector {
             return HostDeviceObservation(
                 matchedChineseFonts: matchedFonts,
                 vmPresent: vmPresent,
-                inspectionError: "宿主机设备体检已取消。"
+                inspectionError: "本机设备检查已取消。"
             )
         }
         let gpuRes = runCommand("/usr/sbin/system_profiler", ["SPDisplaysDataType"], 5)
@@ -505,10 +505,10 @@ public enum HostEnvironmentInspector {
 
         var errors: [String] = []
         if vmPresent == nil {
-            errors.append("无法读取虚拟化标记（sysctl kern.hv_vmm_present 失败）")
+            errors.append("无法确认虚拟机状态")
         }
         if gpuReadFailed {
-            errors.append("无法读取显卡信息（system_profiler 失败或超时）")
+            errors.append("暂时无法读取图形设备信息")
         }
 
         return HostDeviceObservation(

@@ -72,7 +72,7 @@ public struct SessionPermit: Codable, Sendable {
 
     public init(target: LaunchTarget, transport: NetworkTransport, revision: Int, pathRevision: Int,
                 configFingerprint: String = "", auditRevision: Int = 0,
-                cliEnvAction: ConfigurableAction = .warn) {
+                cliEnvAction: ConfigurableAction = CheckID.gateCLIEnv.defaultAction) {
         self.revision = revision
         self.pathRevision = pathRevision
         self.target = target
@@ -94,6 +94,9 @@ public struct SessionPermit: Codable, Sendable {
 /// One private local stream per writer. Both ends check the peer's kernel UID and executable.
 /// A connection requests one decision and carries no caller-supplied command or process ID.
 public final class SessionGate: @unchecked Sendable {
+    public enum AdmissionError: Error { case terminalEnvironmentOverride }
+    private enum PeerReply: UInt8 { case ready = 1, terminalOverride = 2 }
+    public typealias TerminalOverride = @MainActor (SessionPermit, Int32) -> Void
     public typealias Authorize = @MainActor (Int32) async -> SessionPermit?
     public typealias Confirm = @MainActor (SessionPermit, Int32) -> Bool
     private let writer: StateWriter
@@ -140,7 +143,8 @@ public final class SessionGate: @unchecked Sendable {
         return pid
     }
 
-    public init(store: StateStore, writer: StateWriter, confirm: @escaping Confirm, authorize: @escaping Authorize) throws {
+    public init(store: StateStore, writer: StateWriter, terminalOverride: TerminalOverride? = nil,
+                confirm: @escaping Confirm, authorize: @escaping Authorize) throws {
         guard store.directory.standardizedFileURL.path == writer.directory.standardizedFileURL.path else { throw POSIXError(.EINVAL) }
         self.writer = writer
         path = try Self.socketPath(store)
@@ -157,14 +161,14 @@ public final class SessionGate: @unchecked Sendable {
             throw error
         }
         source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
-        source.setEventHandler { [weak self] in self?.acceptPeer(fd, confirm: confirm, authorize: authorize) }
+        source.setEventHandler { [weak self] in self?.acceptPeer(fd, terminalOverride: terminalOverride, confirm: confirm, authorize: authorize) }
         source.setCancelHandler { close(fd) }
         source.resume()
     }
 
     deinit { unlink(path); source.cancel() }
 
-    private func acceptPeer(_ listener: Int32, confirm: @escaping Confirm, authorize: @escaping Authorize) {
+    private func acceptPeer(_ listener: Int32, terminalOverride: TerminalOverride?, confirm: @escaping Confirm, authorize: @escaping Authorize) {
         let fd = accept(listener, nil, nil)
         guard fd >= 0 else { return }
         var on: Int32 = 1
@@ -182,13 +186,21 @@ public final class SessionGate: @unchecked Sendable {
             frame.append(10)
             guard frame.withUnsafeBytes({ send(fd, $0.baseAddress, $0.count, 0) }) == frame.count else { return }
             // The terminal has at most two seconds to prepare argv/env and validate its pinned files.
-            let ready = await Task.detached {
+            let reply = await Task.detached { () -> PeerReply? in
                 var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
                 var byte: UInt8 = 0
-                return poll(&event, 1, 2000) == 1 && recv(fd, &byte, 1, 0) == 1 && byte == 1
+                guard poll(&event, 1, 2000) == 1, recv(fd, &byte, 1, 0) == 1 else { return nil }
+                return PeerReply(rawValue: byte)
             }.value
-            guard ready, self != nil, Self.peer(fd) == pid, permit.fresh, confirm(permit, pid) else { return }
-            var ack: UInt8 = 1
+            guard let reply, self != nil, Self.peer(fd) == pid, permit.fresh else { return }
+            switch reply {
+            case .terminalOverride:
+                guard permit.cliEnvAction == .block else { return }
+                terminalOverride?(permit, pid)
+            case .ready:
+                guard confirm(permit, pid) else { return }
+            }
+            var ack = reply.rawValue
             _ = send(fd, &ack, 1, 0)
         }
     }
@@ -217,10 +229,18 @@ public final class SessionGate: @unchecked Sendable {
         }
         guard data.last == 10, data.count <= 16_384, let permit = try? JSONDecoder().decode(SessionPermit.self, from: data),
               permit.current else { throw POSIXError(.EACCES) }
-        return try prepare(permit) {
-            var byte: UInt8 = 1
-            guard permit.current, send(fd, &byte, 1, 0) == 1, recv(fd, &byte, 1, 0) == 1, byte == 1,
-                  ProcessInspector.startTime(pid: owner) == start, permit.current else { throw POSIXError(.ESTALE) }
+        do {
+            return try prepare(permit) {
+                var byte = PeerReply.ready.rawValue
+                guard permit.current, send(fd, &byte, 1, 0) == 1, recv(fd, &byte, 1, 0) == 1, byte == 1,
+                      ProcessInspector.startTime(pid: owner) == start, permit.current else { throw POSIXError(.ESTALE) }
+            }
+        } catch AdmissionError.terminalEnvironmentOverride {
+            var byte = PeerReply.terminalOverride.rawValue
+            // Keep the peer alive until the owner has authenticated and processed the refusal.
+            guard send(fd, &byte, 1, 0) == 1, recv(fd, &byte, 1, 0) == 1,
+                  byte == PeerReply.terminalOverride.rawValue else { throw POSIXError(.ESTALE) }
+            throw AdmissionError.terminalEnvironmentOverride
         }
     }
 }

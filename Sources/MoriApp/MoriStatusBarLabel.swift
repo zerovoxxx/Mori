@@ -317,7 +317,7 @@ struct MoriStatusBarLabel: View {
             }
             return "\(model.statusBarCountryCode) · \(count) 提醒"
         case .l2Blocked:
-            return displayMode == .withStatusText ? "门禁阻断" : nil
+            return displayMode == .withStatusText ? "启动已拦截" : nil
         case .observing:
             return displayMode == .withStatusText ? "观察中" : nil
         }
@@ -335,7 +335,7 @@ struct MoriStatusBarLabel: View {
             }
             return "Mori：\(model.statusBarCountryCode) · \(count) 提醒"
         case .l2Blocked:
-            return "Mori：门禁阻断"
+            return "Mori：启动已拦截"
         case .observing:
             return "Mori：观察中"
         }

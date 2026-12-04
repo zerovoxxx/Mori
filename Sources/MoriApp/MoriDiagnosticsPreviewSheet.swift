@@ -1,24 +1,29 @@
 import AppKit
 import SwiftUI
+import MoriCore
 
-/// Modal preview sheet for strictly redacted diagnostics JSON produced by `DiagnosticsExporter`.
 struct MoriDiagnosticsPreviewSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     private let jsonText: String
+    private let preview: DiagnosticsExporter.RedactedReport?
     private let loadError: String?
     @State private var feedbackMessage: String?
     @State private var feedbackIsError = false
 
     init(exportResult: Result<String, Error>) {
-        switch exportResult {
-        case .success(let text):
-            self.jsonText = text
-            self.loadError = nil
-        case .failure(let error):
-            self.jsonText = ""
-            self.loadError = error.localizedDescription
+        do {
+            let text = try exportResult.get()
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            preview = try decoder.decode(DiagnosticsExporter.RedactedReport.self, from: Data(text.utf8))
+            jsonText = text
+            loadError = nil
+        } catch {
+            preview = nil
+            jsonText = ""
+            loadError = error.localizedDescription
         }
     }
 
@@ -33,10 +38,10 @@ struct MoriDiagnosticsPreviewSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("脱敏诊断报告预览（DiagnosticsExporter）")
+                    Text("诊断报告预览")
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(palette.ink)
-                    Text("已自动擦除公网 IPv4/IPv6、CIDR、API Key 与环境变量值")
+                    Text("已自动隐藏公网 IP、密钥与敏感信息，可安全用于排查问题")
                         .font(.system(size: 12))
                         .foregroundStyle(palette.ink3)
                 }
@@ -54,21 +59,33 @@ struct MoriDiagnosticsPreviewSheet: View {
 
             VStack(alignment: .leading, spacing: 12) {
                 if let loadError {
-                    Text("生成脱敏诊断报告失败：\(loadError)")
+                    Text("无法生成诊断报告（\(loadError)）")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.fail)
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(palette.failBg, in: RoundedRectangle(cornerRadius: 10))
-                } else {
+                } else if let preview {
                     ScrollView(.vertical) {
-                        Text(jsonText)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(palette.simInk)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(14)
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Mori \(preview.appVersion) · 目标地区 \(preview.configSummary.targetCountry)")
+                                .fontWeight(.semibold)
+                            ForEach(preview.checks, id: \.id) { check in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(check.id.title) · \(check.status.label)")
+                                        .fontWeight(.semibold)
+                                    Text(check.summary
+                                        .replacingOccurrences(of: "[REDACTED_IPv6]", with: "已隐藏")
+                                        .replacingOccurrences(of: "[REDACTED_IP]", with: "已隐藏")
+                                        .replacingOccurrences(of: "[REDACTED_SECRET]", with: "已隐藏"))
+                                }
+                            }
+                        }
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.simInk)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
                     }
                     .environment(\.colorScheme, .dark)
                     .frame(minHeight: 320, maxHeight: 380)
@@ -94,7 +111,7 @@ struct MoriDiagnosticsPreviewSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                Button("复制 JSON") {
+                Button("复制报告") {
                     copyToPasteboard()
                 }
                 .buttonStyle(MoriButtonStyle(variant: .secondary))
@@ -120,9 +137,9 @@ struct MoriDiagnosticsPreviewSheet: View {
     private func copyToPasteboard() {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        pasteboard.setString(jsonText, forType: .string)
-        feedbackIsError = false
-        feedbackMessage = "已复制脱敏诊断 JSON"
+        let copied = pasteboard.setString(jsonText, forType: .string)
+        feedbackIsError = !copied
+        feedbackMessage = copied ? "已复制诊断报告" : "无法复制诊断报告"
     }
 
     private func saveToDisk() {

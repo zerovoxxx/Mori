@@ -38,13 +38,13 @@ public enum RestrictedRegions {
     public static func restrictionReason(ip: String?, countryCode: String? = nil) -> String? {
         if let code = countryCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
            let label = countries[code] {
-            return "出口地区为受限地区 \(label)（\(code)）。"
+            return "出口位于受限地区 \(label)（\(code)）。"
         }
         if let ip, OfflineCNIPv4.contains(ip) {
-            return "出口 IP 命中离线中国大陆 IPv4 网段（受限地区硬阻断）。"
+            return "出口 IP 属于已知的中国大陆 IPv4 地址。"
         }
         if let ip, isKnownChineseIPv6DNS(ip) {
-            return "出口 IP 命中中国大陆 IPv6 网段（受限地区硬阻断）。"
+            return "出口 IP 属于已知的中国大陆 IPv6 地址。"
         }
         return nil
     }

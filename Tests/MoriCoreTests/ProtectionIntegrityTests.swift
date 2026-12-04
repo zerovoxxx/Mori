@@ -145,7 +145,12 @@ final class ProtectionIntegrityTests: XCTestCase {
         let expectedFingerprint = MoriSettings().configFingerprint()
         var allow = true
         var checks = 0
-        let gate = try SessionGate(store: store, writer: writer, confirm: { permit, pid in
+        let override = expectation(description: "validated peer reported terminal override")
+        let gate = try SessionGate(store: store, writer: writer, terminalOverride: { permit, pid in
+            XCTAssertEqual(permit.configFingerprint, expectedFingerprint)
+            XCTAssertEqual(pid, getpid())
+            override.fulfill()
+        }, confirm: { permit, pid in
             checks += 1
             return allow && pid == getpid() && permit.configFingerprint == expectedFingerprint
         }) { pid in
@@ -167,6 +172,15 @@ final class ProtectionIntegrityTests: XCTestCase {
         allow = false
         let denied = await ask()
         XCTAssertFalse(denied)
+        let rejected = await Task.detached {
+            do {
+                try SessionGate.withPermit(store: store) { _, _ in throw SessionGate.AdmissionError.terminalEnvironmentOverride }
+                return false
+            } catch SessionGate.AdmissionError.terminalEnvironmentOverride { return true }
+            catch { return false }
+        }.value
+        XCTAssertTrue(rejected)
+        await fulfillment(of: [override], timeout: 3)
         XCTAssertEqual(checks, 2)
         withExtendedLifetime(gate) {}
     }

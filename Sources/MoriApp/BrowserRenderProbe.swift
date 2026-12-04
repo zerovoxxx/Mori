@@ -95,18 +95,18 @@ final class BrowserRenderProbe: NSObject, WKScriptMessageHandler, WKNavigationDe
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if self.webView === webView, self.navigation === navigation {
-            phase = "等待渲染指纹结果"
+            phase = "等待浏览器绘图结果"
         }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard webView === self.webView, self.navigation === navigation else { return }
-        finish(.failure("无法建立 WebKit 渲染环境"))
+        finish(.failure("无法开始浏览器绘图测试"))
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard webView === self.webView, self.navigation === navigation else { return }
-        finish(.failure("WebKit 渲染环境加载失败"))
+        finish(.failure("无法加载浏览器测试页面"))
     }
 
     /// Lightweight, zero-WebRTC local diagnostic script: UA/Client Hints + 4x4 WebGL #115dc9 shader + 96x32 Canvas 2D FNV-1a + Audio.

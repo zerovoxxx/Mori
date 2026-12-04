@@ -28,7 +28,7 @@ public enum NetworkTransport: Equatable, Codable, Sendable {
 
     public var summary: String {
         switch self {
-        case .tunnel(let interfaces): return "系统隧道 · \(interfaces.joined(separator: ", "))"
+        case .tunnel: return "系统隧道"
         case .systemHTTPS(let endpoint): return "系统 HTTPS 代理 · \(endpoint.host):\(endpoint.port)"
         }
     }
@@ -90,7 +90,7 @@ public enum SystemProxyParser {
 
     public static func parse(_ values: [String: Any]) -> ProxyConfiguration {
         if enabled(values["ProxyAutoConfigEnable"]) || enabled(values["ProxyAutoDiscoveryEnable"]) {
-            return .unsupported("检测到 PAC / 自动代理，暂不能确认各目标路径；请使用系统静态 HTTPS 代理或全局隧道。")
+            return .unsupported("检测到自动代理，无法确认 Claude 的连接。请使用系统 HTTPS 代理或全局隧道。")
         }
         if let scoped = values["__SCOPED__"] as? [String: [String: Any]] {
             for configuration in scoped.values {
@@ -133,7 +133,7 @@ public enum SystemProxyParser {
                     || (pattern.hasPrefix(".") && ($0.hasSuffix(pattern) || $0 == String(pattern.dropFirst())))
                     || pattern.hasSuffix(".claude.ai") || pattern.hasSuffix(".anthropic.com")
                     || pattern.hasSuffix(".claude.com") || pattern.hasSuffix(".claudeusercontent.com") }) {
-                    return .unsupported("系统代理例外规则可能绕过 Claude 或出口探针，请调整例外规则。")
+                    return .unsupported("代理例外规则可能让 Claude 或出口检测绕过代理，请检查规则。")
                 }
             }
             for host in protectedHosts {

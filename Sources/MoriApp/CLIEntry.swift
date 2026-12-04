@@ -17,17 +17,13 @@ enum CLIEntry {
                 guard pinned == nil || pinned == permit.target else { throw POSIXError(.ESTALE) }
                 let original = ProcessInfo.processInfo.environment
                 // Synchronously validate gate.cli_env against current terminal env keys ONLY (never values).
-                if permit.cliEnvAction != .skip {
-                    let detectedKeys = HostEnvironmentInspector.detectAuthOverrideKeys(in: original)
-                    if !detectedKeys.isEmpty {
-                        let keyList = detectedKeys.joined(separator: ", ")
-                        if permit.cliEnvAction == .block {
-                            FileHandle.standardError.write(Data("启动被阻止：检测到认证/端点覆盖环境变量（\(keyList)），请先取消设置或在门禁设置中调整策略。\n".utf8))
-                            throw POSIXError(.EACCES)
-                        } else {
-                            FileHandle.standardError.write(Data("提示：当前终端检测到认证/端点覆盖环境变量（\(keyList)）。\n".utf8))
-                        }
+                let detectedKeys = HostEnvironmentInspector.detectAuthOverrideKeys(in: original)
+                if !detectedKeys.isEmpty {
+                    if permit.cliEnvAction == .block {
+                        FileHandle.standardError.write(Data("终端设置覆盖了 Claude 的默认登录或连接方式，启动已拦截。\n".utf8))
+                        throw SessionGate.AdmissionError.terminalEnvironmentOverride
                     }
+                    FileHandle.standardError.write(Data("提醒：终端设置覆盖了 Claude 的默认登录或连接方式。\n".utf8))
                 }
                 let environment = permit.transport.cliEnvironment(from: original)
                 let path = permit.target.executable.path
@@ -41,7 +37,7 @@ enum CLIEntry {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
         } catch {
-            FileHandle.standardError.write(Data("启动被阻止，请在主窗口确认门禁、安装和锁定状态。\(error.localizedDescription)\n".utf8))
+            FileHandle.standardError.write(Data("请在 Mori 主窗口检查保护状态和 Claude Code 安装位置后重试。\n".utf8))
             Darwin.exit(1)
         }
     }

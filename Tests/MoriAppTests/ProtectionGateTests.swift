@@ -25,9 +25,14 @@ private final class GateFixture {
     var connection = NetworkInspection(health: .healthy(interface: "utun4"), transport: .tunnel(["utun4"]))
     var inspection: ProcessInspection
     var observation: ExitHealth = .known(ExitObservation(ip: "8.8.8.8", country: "JP"))
+    var splitExit: EgressConsistencyObservation?
+    var runtimeExit: EgressConsistencyObservation?
     var exits = 0
     var reads = 0
     var intelligenceCalls = 0
+    var scoresByIP: [String: Double] = [:]
+    var heavyCalls: [CheckID: Int] = [:]
+    var ecosystemReachable: Bool? = true
     var cliAuthEnvKeys: [String] = []
     var nicDNSStatic: [String] = ["1.1.1.1"]
     var stops: [[ProcessIdentity]] = []
@@ -42,13 +47,22 @@ private final class GateFixture {
     init() { inspection = ProcessInspection(targets: [target]) }
     deinit { try? FileManager.default.removeItem(at: root) }
 
-    func model() -> MoriModel {
+    func model(useRuntimeConsistency: Bool = false) -> MoriModel {
         var probes = ProtectionProbes()
         probes.connection = { self.reads += 1; return self.connection }
         probes.exit = { _ in
             self.exits += 1
             if self.holdExit { await withCheckedContinuation { self.pendingExit = $0 } }
             return self.observation
+        }
+        if useRuntimeConsistency {
+            probes.runtimeConsistency = { _ in
+                if let runtimeExit = self.runtimeExit { return runtimeExit }
+                if case .known(let exit) = self.observation {
+                    return EgressConsistencyObservation(cloudflare: .success(exit), claude: .success(exit))
+                }
+                return EgressConsistencyObservation(cloudflare: .failure("请求超时"), claude: .failure("请求超时"))
+            }
         }
         probes.processes = { _, _ in
             if self.holdInventory { await withCheckedContinuation { self.pendingInventory = $0 } }
@@ -59,7 +73,8 @@ private final class GateFixture {
         probes.stop = { targets, _ in self.stops.append(targets); return StopReport() }
         probes.auditProbes = GateAuditRunner.Probes(
             consistency: { _ in
-                let current = await MainActor.run { self.observation }
+                let (current, splitExit) = await MainActor.run { (self.observation, self.splitExit) }
+                if let splitExit { return splitExit }
                 switch current {
                 case .known(let obs):
                     return EgressConsistencyObservation(cloudflare: .success(obs), claude: .success(obs))
@@ -68,9 +83,13 @@ private final class GateFixture {
                 }
             },
             ecosystem: { _ in
-                EcosystemObservation(
+                let reachable = await MainActor.run {
+                    self.heavyCalls[.egressEcosystem, default: 0] += 1
+                    return self.ecosystemReachable
+                }
+                return EcosystemObservation(
                     endpoints: [
-                        EcosystemEndpointProbe(host: "claude.ai", httpStatus: 200, milliseconds: 80, reachable: true),
+                        EcosystemEndpointProbe(host: "claude.ai", httpStatus: 200, milliseconds: 80, reachable: reachable),
                         EcosystemEndpointProbe(host: "api.anthropic.com", httpStatus: 401, milliseconds: 90, reachable: true),
                         EcosystemEndpointProbe(host: "www.anthropic.com", httpStatus: 200, milliseconds: 85, reachable: true),
                     ],
@@ -85,20 +104,23 @@ private final class GateFixture {
                         Task { @MainActor in self.pendingIntelligence = continuation }
                     }
                 }
+                let score = await MainActor.run { self.scoresByIP[ip] ?? 95 }
                 return .success(IPIntelligenceData(
                     providerName: "Net.Coffee", providerKind: .netCoffee, ip: ip,
                     country: "Japan", countryCode: "JP", city: "Tokyo",
                     asn: 15169, organization: "Example ISP", timezone: "Asia/Tokyo",
-                    trustScore: 95, isResidential: true, isDatacenter: false,
+                    trustScore: score, isResidential: true, isDatacenter: false,
                     isVPN: false, isProxy: false, isTor: false, isCrawler: false, isAbuser: false
                 ))
             },
             dnsLeak: { _ in
-                .success(DNSLeakObservation(resolvers: [
+                await MainActor.run { self.heavyCalls[.leakDNS, default: 0] += 1 }
+                return .success(DNSLeakObservation(resolvers: [
                     DNSLeakResolver(ip: "1.1.1.1", countryCode: "US", country: "United States")
                 ]))
             },
             stun: { _, _ in
+                await MainActor.run { self.heavyCalls[.leakWebRTCUDP, default: 0] += 1 }
                 let current = await MainActor.run { self.observation }
                 if case .known(let obs) = current {
                     return STUNObservation(mode: .autoTunnel, mappedIPs: [obs.ip], respondedServers: ["stun.cloudflare.com:3478"])
@@ -122,10 +144,12 @@ private final class GateFixture {
                 HostLocaleObservation(appleLocale: "ja_JP", systemLanguages: ["ja-JP"], desktopLanguages: ["ja-JP"])
             },
             hostDevice: {
-                HostDeviceObservation(matchedChineseFonts: [], vmPresent: false, gpuModel: "Apple M3", resolution: "2560x1600", virtualGPUDetected: false)
+                await MainActor.run { self.heavyCalls[.fpHostDevice, default: 0] += 1 }
+                return HostDeviceObservation(matchedChineseFonts: [], vmPresent: false, gpuModel: "Apple M3", resolution: "2560x1600", virtualGPUDetected: false)
             },
             browserRender: {
-                .success(BrowserRenderSnapshot(
+                await MainActor.run { self.heavyCalls[.fpBrowserRender, default: 0] += 1 }
+                return .success(BrowserRenderSnapshot(
                     timeZone: "Asia/Tokyo", offsetMinutes: 540, languages: ["ja-JP"],
                     platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)",
                     webglState: "passed", webglVendor: "Apple", webglRenderer: "Apple GPU", webglHash: "AABBCCDD",
@@ -143,8 +167,8 @@ private final class GateFixture {
     func releaseExit() { holdExit = false; pendingExit?.resume(); pendingExit = nil }
     func releaseInventory() { holdInventory = false; pendingInventory?.resume(); pendingInventory = nil }
     func releaseIntelligence() { holdIntelligence = false; pendingIntelligence?.resume(); pendingIntelligence = nil }
-    func enabled() async throws -> MoriModel {
-        let model = model()
+    func enabled(useRuntimeConsistency: Bool = false) async throws -> MoriModel {
+        let model = model(useRuntimeConsistency: useRuntimeConsistency)
         model.enableProtection()
         try await waitUntil { model.decision.mayLaunch && !model.checking }
         return model
@@ -152,6 +176,306 @@ private final class GateFixture {
 }
 
 final class ProtectionGateTests: XCTestCase {
+    @MainActor func testOnlyBlockingProbesRunAtLaunchAndOnExitChange() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let first = await model.authorizeCLI(pid: getpid())
+        XCTAssertNotNil(first)
+        XCTAssertEqual(f.intelligenceCalls, 0)
+        XCTAssertTrue(f.heavyCalls.isEmpty)
+        model.updateCheckAction(.block, for: .ipTrustScore)
+        try await waitUntil { f.intelligenceCalls == 1 && model.auditReport.check(.ipTrustScore)?.status == .pass }
+        let next = await model.authorizeCLI(pid: getpid())
+        XCTAssertNotNil(next)
+        XCTAssertEqual(f.intelligenceCalls, 1)
+        f.observation = .known(ExitObservation(ip: "1.1.1.1", country: "JP"))
+        await model.refreshExit()
+        try await waitUntil { f.intelligenceCalls == 2 && model.auditReport.check(.ipTrustScore)?.status == .pass }
+        XCTAssertTrue(f.heavyCalls.isEmpty)
+        model.resetAuditPolicyToDefault()
+        XCTAssertTrue(try f.store.load().settings.auditPolicy.isDefaultPolicy)
+        XCTAssertEqual(model.auditReport.blockingStrategyCount, 12)
+    }
+
+    @MainActor func testRuntimeEcosystemRequiresTwoIndependentFailedSamples() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        f.ecosystemReachable = false
+        model.updateCheckAction(.block, for: .egressEcosystem)
+        try await waitUntil { model.auditReport.check(.egressEcosystem)?.status == .fail }
+        XCTAssertNil(model.state.lockedReason)
+        XCTAssertFalse(model.auditReport.l2Decision.mayLaunch)
+        let permit = await model.authorizeCLI(pid: getpid())
+        XCTAssertNil(permit)
+        XCTAssertNil(model.state.lockedReason, "An admission probe cannot shorten the five-second recheck interval")
+        await model.refreshLocal()
+        XCTAssertTrue(f.stops.isEmpty)
+        try await waitUntil("five-second retry stops running Claude", timeout: 8) {
+            f.heavyCalls[.egressEcosystem] == 3 && !f.stops.isEmpty && (try? f.store.load().lockedReason) != nil
+        }
+        XCTAssertEqual(f.stops.first, [f.target])
+    }
+
+    @MainActor func testPartialClaudeTimeoutCannotChangeTheConfirmedChurnBaseline() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let baseline = try XCTUnwrap(model.state.lastIP)
+        let other = ExitObservation(ip: "1.1.1.1", country: "JP")
+        let original = ExitObservation(ip: baseline, country: "JP")
+        f.runtimeExit = EgressConsistencyObservation(cloudflare: .success(other), claude: .success(original))
+        model.updateCheckAction(.block, for: .egressIPChurn)
+        await model.refreshExit()
+        let timeout = EgressConsistencyObservation(cloudflare: .success(other), claude: .failure("请求超时"))
+        f.runtimeExit = timeout
+        f.splitExit = timeout
+        await model.refreshExit()
+        XCTAssertEqual(model.auditReport.check(.egressIPChurn)?.status, .unknown)
+        XCTAssertNil(model.state.lockedReason)
+        let permit = await model.authorizeCLI(pid: getpid())
+        XCTAssertNil(permit)
+        XCTAssertTrue(f.stops.isEmpty)
+        model.updateCheckAction(.warn, for: .egressIPChurn)
+        await model.refreshExit()
+        XCTAssertEqual(try f.store.load().lastIP, baseline)
+    }
+
+    @MainActor func testWakeRetriesBlockingReputationAsSoonAsSameExitReturns() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        model.updateCheckAction(.block, for: .ipTrustScore)
+        try await waitUntil { model.auditReport.check(.ipTrustScore)?.status == .pass }
+        let calls = f.intelligenceCalls
+        model.didWake()
+        await model.refreshLocal()
+        try await waitUntil { model.auditReport.check(.leakNICDNS)?.status == .pass }
+        XCTAssertEqual(f.intelligenceCalls, calls)
+        await model.refreshExit()
+        try await waitUntil("same exit is checked without waiting for the 10-minute TTL") {
+            f.intelligenceCalls == calls + 1 && model.auditReport.check(.ipTrustScore)?.status == .pass
+        }
+    }
+
+    @MainActor func testRecoveryOnlyAcceptsChangedIPAfterEveryBlockerClears() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let baseline = try XCTUnwrap(model.state.lastIP)
+        model.updateCheckAction(.block, for: .egressIPChurn)
+        let nextIP = "1.1.1.1"
+        f.observation = .known(ExitObservation(ip: nextIP, country: "JP"))
+        await model.refreshExit()
+        try await waitUntil { model.state.lockedReason != nil && !model.stopping && !f.stops.isEmpty }
+        XCTAssertEqual(model.state.lastIP, baseline)
+        f.nicDNSStatic = ["192.168.1.1"]
+        model.recover()
+        try await waitUntil { model.notice.hasPrefix("尚不能解除锁定") }
+        XCTAssertEqual(try f.store.load().lastIP, baseline)
+        f.nicDNSStatic = ["1.1.1.1"]
+        model.recover()
+        try await waitUntil { model.state.lockedReason == nil }
+        XCTAssertEqual(try f.store.load().lastIP, nextIP)
+        await model.refreshExit()
+        XCTAssertEqual(model.auditReport.check(.egressIPChurn)?.status, .pass)
+        XCTAssertNil(model.state.lockedReason)
+    }
+
+    @MainActor func testConfirmedLocalFaultAtAdmissionTripsEvenIfExitTimesOut() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let previous = await model.authorizeCLI(pid: getpid())
+        XCTAssertNotNil(previous)
+        f.nicDNSStatic = ["192.168.1.1"]
+        f.observation = .unknown("请求超时")
+        let permit = await model.authorizeCLI(pid: getpid())
+        XCTAssertNil(permit)
+        XCTAssertEqual(model.auditReport.check(.leakNICDNS)?.status, .fail)
+        try await waitUntil { f.stops.first == [f.target] && (try? f.store.load().lockedReason) != nil }
+    }
+
+    @MainActor func testManualWarningReportsIPChangeItJustObserved() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        f.observation = .known(ExitObservation(ip: "1.1.1.1", country: "JP"))
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+        XCTAssertEqual(model.auditReport.check(.egressIPChurn)?.status, .fail)
+        XCTAssertTrue(model.auditReport.l2Decision.mayLaunch)
+        XCTAssertNil(model.state.lockedReason)
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning }
+        XCTAssertEqual(model.auditReport.check(.egressIPChurn)?.status, .pass)
+    }
+
+    @MainActor func testUnexpectedFingerprintDriftOnCurrentPermitTripsProtection() async throws {
+        let f = GateFixture()
+        let endpoint = "https://reputation.example/check"
+        var state = ProtectionState()
+        state.settings.auditPolicy.customReputationURL = endpoint
+        try f.store.save(state)
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let offer = await model.authorizeCLI(pid: getpid())
+        let permit = try XCTUnwrap(offer)
+        try AuditSecretStore(directory: f.root).saveKey("fixture-secret", for: endpoint)
+        XCTAssertNotEqual(permit.configFingerprint, model.currentConfigFingerprint)
+        XCTAssertFalse(model.confirmCLI(permit, pid: getpid()))
+        try await waitUntil { f.stops.first == [f.target] && (try? f.store.load().lockedReason) != nil }
+        XCTAssertEqual(model.auditReport.check(.gateStatePermit)?.status, .fail)
+    }
+
+    @MainActor func testTerminalOverrideRequiresCurrentPermitAndTripsProtection() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let first = await model.authorizeCLI(pid: getpid())
+        let old = try XCTUnwrap(first)
+        model.updateCheckAction(.warn, for: .gateCLIEnv)
+        model.terminalEnvironmentViolation(old, pid: getpid())
+        XCTAssertNil(model.state.lockedReason)
+        model.resetAuditPolicyToDefault()
+        let second = await model.authorizeCLI(pid: getpid())
+        model.terminalEnvironmentViolation(try XCTUnwrap(second), pid: getpid())
+        try await waitUntil { !f.stops.isEmpty && (try? f.store.load().lockedReason) != nil }
+        XCTAssertEqual(model.auditReport.check(.gateCLIEnv)?.status, .fail)
+    }
+
+    @MainActor func testFullAuditConfirmsSplitExitAndStopsRunningClaude() async throws {
+        let fixture = GateFixture()
+        let model = try await fixture.enabled()
+        fixture.splitExit = EgressConsistencyObservation(
+            cloudflare: .success(ExitObservation(ip: "8.8.8.8", country: "JP")),
+            claude: .success(ExitObservation(ip: "8.8.4.4", country: "US"))
+        )
+        model.startFullAudit(forceRefresh: true)
+        try await waitUntil { !model.auditRunning && !model.stopping }
+        try await waitUntil("full audit writes the protection lock") {
+            (try? fixture.store.load().lockedReason) != nil
+        }
+        XCTAssertEqual(model.auditReport.check(.egressConsistency)?.status, .fail)
+        XCTAssertNotNil(model.state.lockedReason)
+        XCTAssertNotNil(try fixture.store.load().lockedReason)
+        XCTAssertEqual(fixture.stops.first, [fixture.target])
+    }
+
+    @MainActor func testRuntimeDualTargetFaultStopsAndPersistsLockWithHealthyPrimary() async throws {
+        let faults: [(ip: String, country: String, requireExactIP: Bool)] = [
+            ("223.5.5.5", "CN", false),
+            ("8.8.4.4", "US", false),
+            ("8.8.4.4", "JP", true),
+        ]
+        for fault in faults {
+            let fixture = GateFixture()
+            var settings = ProtectionState()
+            settings.settings.auditPolicy.setAction(fault.requireExactIP ? .block : .warn, for: .egressConsistency)
+            try fixture.store.save(settings)
+            let model = try await fixture.enabled(useRuntimeConsistency: true)
+            fixture.runtimeExit = EgressConsistencyObservation(
+                cloudflare: .success(ExitObservation(ip: fault.ip, country: fault.country)),
+                claude: .success(ExitObservation(ip: "8.8.8.8", country: "JP"))
+            )
+            await model.refreshExit()
+
+            XCTAssertEqual(model.currentObservation?.country, "JP")
+            let id: CheckID = fault.country == "CN" ? .egressRestricted : (fault.requireExactIP ? .egressConsistency : .egressCountry)
+            let failedCheck = try XCTUnwrap(model.auditReport.check(id))
+            let reason = id.isHard ? failedCheck.summary : "\(id.title)：\(failedCheck.summary)"
+            XCTAssertEqual(failedCheck.status, .fail)
+            XCTAssertEqual(model.decision, .trip(reason))
+            XCTAssertEqual(model.state.lockedReason, reason)
+            try await waitUntil("running Claude stopped and lock persisted") {
+                fixture.stops.first == [fixture.target]
+                    && (try? fixture.store.load().lockedReason) == reason
+            }
+        }
+    }
+
+    @MainActor func testRuntimePartialTimeoutKeepsClaudeRunningAndBlocksLaunchAndRecovery() async throws {
+        let fixture = GateFixture()
+        let model = try await fixture.enabled(useRuntimeConsistency: true)
+        let timeout = EgressConsistencyObservation(
+            cloudflare: .success(ExitObservation(ip: "8.8.8.8", country: "JP")),
+            claude: .failure("请求超时")
+        )
+        fixture.runtimeExit = timeout
+        fixture.splitExit = timeout
+        await model.refreshExit()
+
+        XCTAssertEqual(model.auditReport.check(.egressConsistency)?.status, .unknown)
+        XCTAssertTrue(model.decision.mayLaunch)
+        XCTAssertFalse(model.canLaunchManaged)
+        guard case .wait = model.auditReport.l2Decision else { return XCTFail("Startup must wait for both exits") }
+        let permit = await model.authorizeCLI(pid: getpid())
+        XCTAssertNil(permit)
+        XCTAssertNil(model.state.lockedReason)
+        XCTAssertTrue(fixture.stops.isEmpty)
+
+        model.realStopTest()
+        try await waitUntil { !model.stopping }
+        let lock = try XCTUnwrap(model.state.lockedReason)
+        model.recover()
+        try await waitUntil("recovery reports the timeout") { model.notice.hasPrefix("尚不能解除锁定") }
+        XCTAssertEqual(model.state.lockedReason, lock)
+        XCTAssertEqual(try fixture.store.load().lockedReason, lock)
+    }
+
+    @MainActor func testRuntimePollKeepsDomesticReferenceWhenPrimaryExitChanges() async throws {
+        let fixture = GateFixture()
+        let model = try await fixture.enabled(useRuntimeConsistency: true)
+        let initial = ExitObservation(ip: "8.8.8.8", country: "JP")
+        fixture.splitExit = EgressConsistencyObservation(cloudflare: .success(initial), claude: .success(initial),
+                                                        domesticIP: "114.114.114.114")
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+        XCTAssertEqual(model.auditReport.domesticIP, "114.114.114.114")
+
+        let changed = ExitObservation(ip: "8.8.4.4", country: "JP")
+        fixture.runtimeExit = EgressConsistencyObservation(cloudflare: .success(changed), claude: .success(changed))
+        await model.refreshExit()
+
+        XCTAssertEqual(model.auditReport.claudeExit, changed)
+        XCTAssertEqual(model.auditReport.domesticIP, "114.114.114.114")
+        XCTAssertEqual(model.auditReport.check(.egressConsistency)?.status, .unknown)
+        XCTAssertNil(model.state.lockedReason)
+    }
+
+    @MainActor func testNewerLiveExitCannotInheritAnotherRoutesReputationOrStop() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        model.updateCheckAction(.block, for: .ipTrustScore)
+        try await waitUntil { model.auditReport.check(.ipTrustScore)?.status == .pass }
+        let different = ExitObservation(ip: "1.1.1.1", country: "JP")
+        f.splitExit = EgressConsistencyObservation(cloudflare: .success(different), claude: .success(different))
+        f.scoresByIP[different.ip] = 10
+        f.holdIntelligence = true
+        model.startFullAudit()
+        try await waitUntil { f.pendingIntelligence != nil }
+        await model.refreshExit()
+        f.releaseIntelligence()
+        try await waitUntil { !model.auditRunning }
+        XCTAssertEqual(model.auditReport.claudeExit?.ip, "8.8.8.8")
+        XCTAssertNotEqual(model.auditReport.trustScore, 10)
+        XCTAssertNil(model.state.lockedReason)
+        XCTAssertTrue(f.stops.isEmpty)
+    }
+
+    @MainActor func testInFlightLaunchAuditCannotReplaceNewerPartialExitTimeout() async throws {
+        let fixture = GateFixture()
+        let model = try await fixture.enabled(useRuntimeConsistency: true)
+        model.updateCheckAction(.block, for: .ipTrustScore)
+        fixture.holdIntelligence = true
+        let authorization = Task { await model.authorizeCLI(pid: getpid()) }
+        try await waitUntil("launch audit reaches its intelligence query") { fixture.pendingIntelligence != nil }
+        fixture.runtimeExit = EgressConsistencyObservation(
+            cloudflare: .failure("请求超时"),
+            claude: .success(ExitObservation(ip: "8.8.8.8", country: "JP"))
+        )
+        await model.refreshExit()
+        fixture.releaseIntelligence()
+
+        let permit = await authorization.value
+        XCTAssertNil(permit)
+        XCTAssertEqual(model.auditReport.check(.egressConsistency)?.status, .unknown)
+        XCTAssertNil(model.state.lockedReason)
+        XCTAssertTrue(fixture.stops.isEmpty)
+    }
+
     @MainActor func testOpenAndRepairPreserveDamagedOriginalAndLock() throws {
         let f = GateFixture()
         try FileManager.default.createDirectory(at: f.root, withIntermediateDirectories: true)
@@ -283,6 +607,7 @@ final class ProtectionGateTests: XCTestCase {
     @MainActor func testExitIPAndPolicyChangeInvalidateUnifiedGateCacheAndPermit() async throws {
         let f = GateFixture()
         let model = try await f.enabled()
+        model.updateCheckAction(.block, for: .ipTrustScore)
         let firstOffer = await model.authorizeCLI(pid: getpid())
         let first = try XCTUnwrap(firstOffer)
         XCTAssertEqual(f.intelligenceCalls, 1)
@@ -300,7 +625,7 @@ final class ProtectionGateTests: XCTestCase {
         XCTAssertEqual(f.intelligenceCalls, 2)
 
         // Inline policy mutation changes configFingerprint and revokes previously issued permit.
-        model.updateCheckAction(.block, for: .leakNICDNS)
+        model.updateCheckAction(.warn, for: .leakNICDNS)
         XCTAssertFalse(model.confirmCLI(third, pid: getpid()))
         XCTAssertNotEqual(model.currentConfigFingerprint, third.configFingerprint)
     }
@@ -344,25 +669,21 @@ final class ProtectionGateTests: XCTestCase {
     @MainActor func testInlineActionSwitchImmediatelyReevaluatesStatusAndL2Decision() async throws {
         let f = GateFixture()
         f.cliAuthEnvKeys = ["ANTHROPIC_API_KEY"]
-        let model = try await f.enabled()
-
-        model.startFullAudit(forceRefresh: true)
-        try await waitUntil("full audit completes") { !model.auditRunning && model.auditReport.isCompleteL2 }
-        XCTAssertEqual(model.auditReport.check(.gateCLIEnv)?.status, .warn)
-        XCTAssertTrue(model.auditReport.l2Decision.mayLaunch)
-
-        // Switching gate.cli_env from .warn to .block must immediately flip status to .fail and block L2.
-        model.updateCheckAction(.block, for: .gateCLIEnv)
-        XCTAssertEqual(model.auditReport.check(.gateCLIEnv)?.status, .fail)
-        XCTAssertFalse(model.auditReport.l2Decision.mayLaunch)
-
-        // Switching back to .warn restores .warn and allows launch; switching to .skip skips cleanly.
+        let model = f.model()
         model.updateCheckAction(.warn, for: .gateCLIEnv)
-        XCTAssertEqual(model.auditReport.check(.gateCLIEnv)?.status, .warn)
+        model.enableProtection()
+        model.startFullAudit(forceRefresh: true)
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+        XCTAssertEqual(model.auditReport.check(.gateCLIEnv)?.status, .fail)
         XCTAssertTrue(model.auditReport.l2Decision.mayLaunch)
-
-        model.updateCheckAction(.skip, for: .gateCLIEnv)
-        XCTAssertEqual(model.auditReport.check(.gateCLIEnv)?.status, .skip)
+        model.updateCheckAction(.block, for: .gateCLIEnv)
+        try await waitUntil { model.state.lockedReason != nil && !f.stops.isEmpty }
+        XCTAssertFalse(model.auditReport.l2Decision.mayLaunch)
+        model.updateCheckAction(.warn, for: .gateCLIEnv)
+        XCTAssertNotNil(model.state.lockedReason)
+        model.recover()
+        try await waitUntil { model.state.lockedReason == nil }
+        XCTAssertEqual(model.auditReport.check(.gateCLIEnv)?.status, .fail)
     }
 
     @MainActor func testSaveCustomAPIKeyValidatesHTTPSAndReturnsResult() {
@@ -378,6 +699,7 @@ final class ProtectionGateTests: XCTestCase {
     @MainActor func testExitIPChangeDuringInFlightL2RejectsLaunchAndBlocksConcurrentUIAudit() async throws {
         let f = GateFixture()
         let model = try await f.enabled()
+        model.updateCheckAction(.block, for: .ipTrustScore)
         f.holdIntelligence = true
 
         let authTask = Task { await model.authorizeCLI(pid: getpid()) }
@@ -401,7 +723,7 @@ final class ProtectionGateTests: XCTestCase {
         XCTAssertFalse(model.validating)
     }
 
-    @MainActor func testAC02_LegacyEventsAndMinimalPresetDecodeCleanly() throws {
+    @MainActor func testLegacyEventsAndDefaultPolicyDecodeCleanly() throws {
         // Legacy events.json with only (id, time, text) must decode cleanly with safe defaults.
         let legacyID = UUID()
         let legacyEventsJSON = """
@@ -418,15 +740,13 @@ final class ProtectionGateTests: XCTestCase {
 
         // Legacy state.json with minimal preset actions must load cleanly without repair and keep Hard checks immutable.
         let f = GateFixture()
-        var legacyState = ProtectionState()
-        legacyState.settings.auditPolicy.apply(preset: .minimal)
+        let legacyState = ProtectionState()
         try f.store.save(legacyState)
 
         let model = f.model()
         XCTAssertNil(model.savingError)
-        XCTAssertEqual(model.state.settings.auditPolicy.matchedPreset, .minimal)
+        XCTAssertTrue(model.state.settings.auditPolicy.isDefaultPolicy)
         for hard in CheckID.hardChecks {
-            model.updateCheckAction(.skip, for: hard)
             model.updateCheckAction(.warn, for: hard)
             XCTAssertEqual(model.state.settings.auditPolicy.enforcement(for: hard), .hard)
         }
@@ -473,26 +793,13 @@ final class ProtectionGateTests: XCTestCase {
         XCTAssertFalse(model.hasConfirmedL2Block)
         XCTAssertEqual(model.auditReport.nonBlockingIssueCount, 0)
 
-        // 2. Failing leak.nic_dns before full L2 completes:
-        //    - In standard mode (action == .warn): NOT blocking, counted in nonBlockingIssueCount even though warnCount == 0.
-        //    - In block mode (action == .block): hasConfirmedL2Block == true and l2BlockReason cites "物理网卡 DNS", NOT "多目标出口一致性".
-        let fFail = GateFixture()
-        fFail.nicDNSStatic = ["223.5.5.5"]
-        let failModel = try await fFail.enabled()
-        await failModel.runColdStartLocalAudit()
-        XCTAssertFalse(failModel.auditReport.isCompleteL2)
-        XCTAssertEqual(failModel.auditReport.check(.leakNICDNS)?.status, .fail)
-        XCTAssertEqual(failModel.auditReport.warnCount, 0)
-        XCTAssertEqual(failModel.auditReport.nonBlockingIssueCount, 1)
-        XCTAssertTrue(failModel.auditReport.confirmedBlockingFailures.isEmpty)
-        XCTAssertFalse(failModel.hasConfirmedL2Block)
-
-        failModel.updateCheckAction(.block, for: .leakNICDNS)
-        XCTAssertEqual(failModel.auditReport.confirmedBlockingFailures.map(\.id), [.leakNICDNS])
-        XCTAssertEqual(failModel.auditReport.nonBlockingIssueCount, 0)
-        XCTAssertTrue(failModel.hasConfirmedL2Block)
-        let reason = try XCTUnwrap(failModel.l2BlockReason)
-        XCTAssertTrue(reason.contains("物理网卡 DNS"), "Expected actual L2 blocker reason, got: \(reason)")
-        XCTAssertFalse(reason.contains("多目标出口一致性"), "Must not misreport unprobed egress.consistency as blocker: \(reason)")
+        let failing = GateFixture()
+        failing.nicDNSStatic = ["192.168.1.1"]
+        let blocked = failing.model()
+        blocked.enableProtection()
+        try await waitUntil { blocked.state.lockedReason != nil && !failing.stops.isEmpty }
+        XCTAssertEqual(blocked.auditReport.check(.leakNICDNS)?.status, .fail)
+        XCTAssertTrue(try XCTUnwrap(blocked.state.lockedReason).contains(CheckID.leakNICDNS.title))
+        XCTAssertEqual(try failing.store.load().lockedReason, blocked.state.lockedReason)
     }
 }

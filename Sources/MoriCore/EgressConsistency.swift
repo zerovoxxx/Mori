@@ -68,7 +68,18 @@ public struct EgressConsistencyInspector: Sendable {
         )
     }
 
-    /// Concurrent Claude ecosystem reachability + Net.Coffee official service status indicator.
+    /// The remaining primary-exit source after a two-target inspection has returned no address.
+    public func inspectFallbackExit() async -> ExitHealth {
+        let result = await trace(urlString: "https://www.cloudflare.com/cdn-cgi/trace",
+                                 expectedHost: "www.cloudflare.com", timeout: 5)
+        switch result {
+        case .success(let observation): return .known(observation)
+        case .failure(let reason): return .unknown("暂时无法确认出口：\(reason)")
+        case .notChecked: return .unknown("暂时无法确认出口。")
+        }
+    }
+
+    /// Concurrent Claude ecosystem reachability and service status.
     public func inspectEcosystem() async -> EcosystemObservation {
         async let claudeWeb = probeEndpoint(host: "claude.ai", urlString: "https://claude.ai/cdn-cgi/trace")
         async let anthropicAPI = probeEndpoint(host: "api.anthropic.com", urlString: "https://api.anthropic.com/v1/models")
@@ -90,7 +101,7 @@ public struct EgressConsistencyInspector: Sendable {
                   response.url.host == expectedHost,
                   let text = String(data: response.data, encoding: .utf8),
                   let observation = ExitObservation.parse(text) else {
-                return .failure("接口未返回有效 trace 数据")
+                return .failure("未收到有效的出口 IP 和地区")
             }
             return .success(observation)
         } catch {
@@ -124,7 +135,7 @@ public struct EgressConsistencyInspector: Sendable {
 
     private func probeEndpoint(host: String, urlString: String) async -> EcosystemEndpointProbe {
         guard let url = URL(string: urlString) else {
-            return EcosystemEndpointProbe(host: host, milliseconds: -1, reachable: false, error: "地址无效")
+            return EcosystemEndpointProbe(host: host, milliseconds: -1, reachable: nil, error: "地址无效")
         }
         let start = DispatchTime.now().uptimeNanoseconds
         do {
@@ -132,9 +143,11 @@ public struct EgressConsistencyInspector: Sendable {
             let elapsed = Int((DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
             // Any valid TLS + HTTP response (including 401/403 on /v1/models) proves network reachability.
             return EcosystemEndpointProbe(host: host, httpStatus: response.status, milliseconds: elapsed, reachable: true)
+        } catch let error as URLError where [.cannotConnectToHost, .secureConnectionFailed].contains(error.code) {
+            return EcosystemEndpointProbe(host: host, milliseconds: -1, reachable: false, error: "无法建立安全连接")
         } catch {
-            return EcosystemEndpointProbe(host: host, milliseconds: -1, reachable: false,
-                                          error: Task.isCancelled ? "已取消" : "连接或 TLS 失败")
+            return EcosystemEndpointProbe(host: host, milliseconds: -1, reachable: nil,
+                                          error: Task.isCancelled ? "已取消" : "请求未完成，连通性待确认")
         }
     }
 

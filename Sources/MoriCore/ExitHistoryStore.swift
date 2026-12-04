@@ -59,7 +59,7 @@ public struct ExitHistoryStore: Sendable {
             }
         } catch {
             return LoadResult(entries: [], migratedFromLegacy: false,
-                              error: "历史文件无法读取，原件已保留。可使用“清除”重新开始记录。")
+                              error: "无法读取出口历史，原有记录已保留。可用「清除历史」重新开始记录。")
         }
     }
 

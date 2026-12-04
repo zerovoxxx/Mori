@@ -306,15 +306,15 @@ final class IPIntelligenceAndLeakTests: XCTestCase {
         ])
         XCTAssertEqual(AuditEvaluator.evaluate(settings: settings, snapshot: snapV6).check(.leakNICDNS)?.status, .fail)
 
-        // Case 3: Active NIC router private DNS (192.168.1.1) -> WARN default, FAIL in strict mode
+        // Case 3: Active NIC router private DNS (192.168.1.1) -> FAIL under both policies
         var snapRouter = snap1
         snapRouter.nicDNS = HostNICDNSObservation(services: [
             RawPhysicalNICDNS(serviceName: "Wi-Fi", hardwarePort: "Wi-Fi", device: "en0", priority: 1,
                               state: .active, staticDNS: [], scopedLiveDNS: ["192.168.1.1"])
         ])
-        XCTAssertEqual(AuditEvaluator.evaluate(settings: settings, snapshot: snapRouter).check(.leakNICDNS)?.status, .warn)
+        XCTAssertEqual(AuditEvaluator.evaluate(settings: settings, snapshot: snapRouter).check(.leakNICDNS)?.status, .fail)
         var strictSettings = settings
-        strictSettings.auditPolicy.strictNICDNS = true
+        strictSettings.auditPolicy.setAction(.warn, for: .leakNICDNS)
         XCTAssertEqual(AuditEvaluator.evaluate(settings: strictSettings, snapshot: snapRouter).check(.leakNICDNS)?.status, .fail)
 
         // Case 4: Active NIC clean (1.1.1.1), disconnected standby NIC on DHCP -> WARN; disabled NIC -> no alert
@@ -481,7 +481,7 @@ final class IPIntelligenceAndLeakTests: XCTestCase {
         snap.cliEnv = HostCLIEnvObservation(cliInstallationPaths: ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"],
                                             detectedAuthEnvKeys: keys)
         let cliCheck = AuditEvaluator.evaluate(settings: MoriSettings(), snapshot: snap).check(.gateCLIEnv)!
-        XCTAssertEqual(cliCheck.status, .warn)
+        XCTAssertEqual(cliCheck.status, .fail)
         let encoded = String(decoding: try JSONEncoder().encode(cliCheck), as: UTF8.self)
         XCTAssertTrue(encoded.contains("ANTHROPIC_API_KEY"))
         XCTAssertFalse(encoded.contains(secretValue))

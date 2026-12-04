@@ -11,11 +11,11 @@ final class MoriPolicyTests: XCTestCase {
         .known(ExitObservation(ip: ip, country: country, timestamp: now))
     }
 
-    func testMatchingCountryAllowsLaunchAndIPChangeOnlyWarns() {
+    func testMatchingCountryAllowsLaunchWithoutExecutingWarningChurnRule() {
         let settings = MoriSettings()
         XCTAssertEqual(MoriPolicy.evaluate(settings: settings, local: healthy, exit: exit(), now: now), .allow)
         let changed = MoriPolicy.evaluate(settings: settings, local: healthy, exit: exit(), previousIP: "1.1.1.1", now: now)
-        guard case .warn = changed else { return XCTFail("Same-country changes must only warn") }
+        XCTAssertEqual(changed, .allow)
         XCTAssertTrue(changed.mayLaunch)
     }
 

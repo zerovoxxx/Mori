@@ -118,8 +118,30 @@ final class StateMigrationTests: XCTestCase {
         XCTAssertEqual(restored.lockedReason, "Legacy persisted lock")
         XCTAssertEqual(restored.settings.auditPolicy.providerKind, .netCoffee)
         for id in CheckID.configurableChecks {
-            XCTAssertEqual(restored.settings.auditPolicy.configurableAction(for: id), .warn)
+            XCTAssertEqual(restored.settings.auditPolicy.configurableAction(for: id), id.defaultAction)
         }
+    }
+
+    func testTwoActionSchemaRejectsSkipAndExportsOnlyEffectivePolicy() throws {
+        var settings = MoriSettings()
+        for id in CheckID.configurableChecks {
+            let data = try JSONSerialization.data(withJSONObject: ["actions": [id.rawValue: "skip"]])
+            XCTAssertThrowsError(try JSONDecoder().decode(AuditPolicyConfig.self, from: data))
+        }
+        settings.auditPolicy.setAction(.block, for: .ipTrustScore)
+        settings.auditPolicy.setAction(.warn, for: .leakNICDNS)
+        XCTAssertFalse(settings.auditPolicy.isDefaultPolicy)
+        let policyData = try JSONEncoder().encode(settings.auditPolicy)
+        XCTAssertEqual(try JSONDecoder().decode(AuditPolicyConfig.self, from: policyData), settings.auditPolicy)
+        let summary = DiagnosticsExporter.makeConfigSummary(settings: settings)
+        XCTAssertEqual(summary.actions.count, 15)
+        for data in [policyData, try JSONEncoder().encode(summary)] {
+            let keys = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any]).keys
+            XCTAssertTrue(Set(keys).isDisjoint(with: ["preset", "strictNICDNS", "requireExactMultiTargetIP", "udpBlockedByPolicy", "policySchemaVersion"]))
+        }
+        settings.auditPolicy.resetActionsToDefault()
+        XCTAssertTrue(settings.auditPolicy.isDefaultPolicy)
+        XCTAssertEqual(settings.auditPolicy.activeBlockingConfigurableChecks, [.fpLocaleLang, .fpTimezone, .leakNICDNS, .leakIPv6, .gateCLIEnv])
     }
 
     func testLegacyStateWithRestrictedCountryTriggersRepairAndPreservesOriginalHardLink() throws {

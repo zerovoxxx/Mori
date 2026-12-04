@@ -127,7 +127,7 @@ struct MoriMenuBarPopoverView: View {
     private var headerTitle: String {
         if locked { return "保护已锁定" }
         if !model.state.enabled { return "观察模式" }
-        if model.hasConfirmedL2Block { return "L2 门禁已阻断" }
+        if model.hasConfirmedL2Block { return "启动已拦截" }
         switch model.decision {
         case .allow, .warn:
             return "保护运行中"
@@ -139,32 +139,30 @@ struct MoriMenuBarPopoverView: View {
     }
 
     private var headerSubtitle: String {
+        let passes = "阻断项 \(report.blockingPassCount)/\(report.blockingTotalCount) 通过"
         if let reason = model.state.lockedReason {
-            return MoriTextMasker.maskText(reason, hideIP: model.hideIP)
+            return MoriTextMasker.protectionMessage(reason, hideIP: model.hideIP)
         }
         if !model.state.enabled {
-            return "仅监测环境，未激活自动急停"
+            return "仅监测，不自动急停"
         }
         if model.hasConfirmedL2Block {
             let count = max(1, report.confirmedBlockingFailures.count)
-            return "\(count) 项阻断新启动 · 运行中进程保留"
+            return "\(passes) · \(count) 项阻断启动"
         }
         if case .wait(let reason) = model.decision {
             return MoriTextMasker.maskText(reason, hideIP: model.hideIP)
         }
         let tail = attentionItems.isEmpty ? " · 全部健康" : " · \(attentionItems.count) 项提醒"
-        return "硬门禁 \(report.hardPassCount)/\(report.hardTotalCount) 通过\(tail)"
+        return passes + tail
     }
 
     private var compactPathLabel: String {
         switch model.transport {
-        case .tunnel(let interfaces):
-            if let first = interfaces.first, !first.isEmpty {
-                return "TUN \(first)"
-            }
-            return "TUN"
-        case .systemHTTPS(let endpoint):
-            return "HTTPS :\(endpoint.port)"
+        case .tunnel:
+            return "隧道连接"
+        case .systemHTTPS:
+            return "HTTPS 代理"
         case nil:
             return "路径待确认"
         }
@@ -173,36 +171,39 @@ struct MoriMenuBarPopoverView: View {
     private var trustRingData: (progress: Double?, text: String, tone: MoriTone, titlePrefix: String) {
         if let trust = report.trustScore {
             let tone: MoriTone = trust >= 80 ? .pass : (trust >= 25 ? .warn : .fail)
-            return (trust / 100.0, String(format: "%.0f", trust), tone, "信任评分")
+            return (trust / 100.0, String(format: "%.0f", trust), tone, "IP 信任分")
         }
         if let risk = report.riskScore {
             let threshold = model.state.settings.auditPolicy.customReputationThreshold
-            let tone: MoriTone = (threshold > 0 && risk >= threshold) ? .fail : (risk >= 30 ? .warn : .pass)
+            let tone: MoriTone = (risk >= threshold) ? .fail : (risk >= 30 ? .warn : .pass)
             let text = risk.formatted(.number.precision(.fractionLength(0...1)))
-            return (risk / 100.0, text, tone, "风险评分")
+            return (risk / 100.0, text, tone, "IP 风险分")
         }
-        return (nil, "—", .neutral, "信任评分")
+        return (nil, "—", .neutral, "IP 信任分")
     }
 
     var body: some View {
         let palette = MoriPalette.resolved(for: colorScheme)
 
-        VStack(alignment: .leading, spacing: 0) {
-            layer1Header(palette: palette)
-            Rectangle().fill(palette.borderSoft).frame(height: 1)
+        MoriMaxHeightProposalLayout(maxHeight: 590) {
+            VStack(alignment: .leading, spacing: 0) {
+                layer1Header(palette: palette)
+                Rectangle().fill(palette.borderSoft).frame(height: 1)
 
-            layer2LaunchDeck(palette: palette)
-            Rectangle().fill(palette.borderSoft).frame(height: 1)
+                layer2LaunchDeck(palette: palette)
+                Rectangle().fill(palette.borderSoft).frame(height: 1)
 
-            layer3EgressStrip(palette: palette)
+                layer3EgressStrip(palette: palette)
 
-            layer4GateQuickPeek(palette: palette)
+                layer4GateQuickPeek(palette: palette)
 
-            Rectangle().fill(palette.borderSoft).frame(height: 1)
-            layer5Footer(palette: palette)
+                Rectangle().fill(palette.borderSoft).frame(height: 1)
+                layer5Footer(palette: palette)
+            }
         }
         .frame(width: 364)
-        .frame(maxHeight: 590)
+        // MenuBarExtra can propose the height of the compact shell before the list is shown.
+        .fixedSize(horizontal: false, vertical: true)
         .background(palette.cardBg)
         .tint(palette.brand)
         .onAppear {
@@ -297,8 +298,8 @@ struct MoriMenuBarPopoverView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!model.auditRunning && model.validating)
-                .help(model.auditRunning ? "取消全检" : "立即全检")
-                .accessibilityLabel(model.auditRunning ? "取消全检" : "立即全检")
+                .help(model.auditRunning ? "取消检测" : "立即检测")
+                .accessibilityLabel(model.auditRunning ? "取消检测" : "立即检测")
             }
         }
         .padding(.horizontal, 14)
@@ -403,7 +404,7 @@ struct MoriMenuBarPopoverView: View {
             }
         } else if !model.state.enabled {
             gateBanner(
-                text: "启用保护后方可执行受管启动。",
+                text: "请先启用保护，再启动 Claude。",
                 actionTitle: "立即启用",
                 tone: .warn,
                 disabled: false,
@@ -415,10 +416,10 @@ struct MoriMenuBarPopoverView: View {
         } else if model.hasConfirmedL2Block {
             let blocker = report.confirmedBlockingFailures.first(where: { $0.tier == .l2 })
                 ?? report.confirmedBlockingFailures.first
-            let blockerName = blocker?.id.title ?? "门禁未通过"
+            let blockerName = blocker?.id.title ?? "等待阻断项通过"
             gateBanner(
-                text: "阻断项：\(blockerName)（不急停运行中进程）",
-                actionTitle: "去主窗",
+                text: "阻断项：\(blockerName)",
+                actionTitle: "查看详情",
                 tone: .fail,
                 disabled: false,
                 palette: palette
@@ -429,7 +430,7 @@ struct MoriMenuBarPopoverView: View {
         } else if case .wait(let reason) = model.decision {
             gateBanner(
                 text: MoriTextMasker.maskText(reason, hideIP: model.hideIP),
-                actionTitle: "去主窗",
+                actionTitle: "查看详情",
                 tone: .warn,
                 disabled: false,
                 palette: palette
@@ -552,18 +553,18 @@ struct MoriMenuBarPopoverView: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
                 HStack(spacing: 6) {
-                    Text("环境门禁 22 项")
+                    Text("环境检测")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(palette.ink)
                         .lineLimit(1)
-                    MoriPill(text: "硬 \(report.hardPassCount)/\(report.hardTotalCount)", tone: hardPillTone, compact: true)
+                    MoriPill(text: "阻断 \(report.blockingPassCount)/\(report.blockingTotalCount)", tone: hardPillTone, compact: true)
                 }
 
                 Spacer(minLength: 4)
 
                 HStack(spacing: 2) {
                     gateTabButton(.attention, label: attentionLabel, palette: palette)
-                    gateTabButton(.domains, label: "6 域总览", palette: palette)
+                    gateTabButton(.domains, label: "分组总览", palette: palette)
                 }
                 .padding(2)
                 .background(palette.sheetBg, in: RoundedRectangle(cornerRadius: 7))
@@ -578,9 +579,8 @@ struct MoriMenuBarPopoverView: View {
                 selectedCheckID: peekCheckID,
                 compactMini: true,
                 onSelectCheck: { id in
-                    withAnimation(.easeOut(duration: 0.14)) {
-                        peekCheckID = (peekCheckID == id) ? nil : id
-                    }
+                    onOpenGate(id)
+                    dismiss()
                 }
             )
 
@@ -669,7 +669,6 @@ struct MoriMenuBarPopoverView: View {
                             .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(palette.ink)
                             .fixedSize(horizontal: false, vertical: true)
-                        tierBadge(item.tier, palette: palette)
                         MoriPill(text: item.status.label, tone: MoriTone(status: item.status), compact: true)
                     }
                 }
@@ -687,7 +686,7 @@ struct MoriMenuBarPopoverView: View {
                 }
                 .buttonStyle(.plain)
                 .help("收起")
-                .accessibilityLabel("收起检视")
+                .accessibilityLabel("收起详情")
             }
 
             Text(MoriTextMasker.maskText(item.summary, hideIP: model.hideIP))
@@ -696,7 +695,7 @@ struct MoriMenuBarPopoverView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             // Special 1: Compact all physical NICs DNS breakdown for leak.nic_dns
-            if item.id == .leakNICDNS, item.status != .skip, !item.nicDNSDetails.isEmpty {
+            if item.id == .leakNICDNS, !item.nicDNSDetails.isEmpty {
                 VStack(spacing: 4) {
                     ForEach(item.nicDNSDetails) { nic in
                         let dnsDisplay: String = {
@@ -711,9 +710,9 @@ struct MoriMenuBarPopoverView: View {
                                     .joined(separator: ", ")
                             }
                             if nic.state == .disabled {
-                                return "已停用 (*)"
+                                return "已停用"
                             }
-                            return "DHCP 自动获取"
+                            return "自动获取"
                         }()
 
                         HStack(alignment: .center, spacing: 6) {
@@ -748,9 +747,9 @@ struct MoriMenuBarPopoverView: View {
             }
 
             // Special 2: Inline Forced UDP STUN button under .systemHTTPS
-            if item.id == .leakWebRTCUDP, item.status != .skip, case .systemHTTPS = model.transport {
+            if item.id == .leakWebRTCUDP, case .systemHTTPS = model.transport {
                 HStack(alignment: .center, spacing: 8) {
-                    Text("HTTPS 代理默认防盲发 UDP")
+                    Text("手动测试可能暴露真实 IP")
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.warn)
                         .lineLimit(1)
@@ -758,7 +757,7 @@ struct MoriMenuBarPopoverView: View {
 
                     Spacer(minLength: 4)
 
-                    Button("强制实测 UDP") {
+                    Button("手动测试 UDP") {
                         model.runForcedSTUNProbe()
                     }
                     .font(.system(size: 11.5, weight: .semibold))
@@ -788,7 +787,9 @@ struct MoriMenuBarPopoverView: View {
                 .frame(height: 1)
 
             HStack(alignment: .center, spacing: 6) {
-                miniPolicyControl(for: item, palette: palette)
+                MoriCheckPolicyControl(item: item, compact: true) { action in
+                    model.updateCheckAction(action, for: item.id)
+                }
                 Spacer(minLength: 4)
                 Button {
                     onOpenGate(item.id)
@@ -815,100 +816,13 @@ struct MoriMenuBarPopoverView: View {
         )
     }
 
-    private func tierBadge(_ tier: CheckTier, palette: MoriPalette) -> some View {
-        let isL1 = tier == .l1
-        return Text(tier.rawValue)
-            .font(.system(size: 10.5, weight: .semibold))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1)
-            .foregroundStyle(isL1 ? palette.tierL1Ink : palette.ink2)
-            .background(isL1 ? palette.tierL1Bg : palette.sheetBg, in: RoundedRectangle(cornerRadius: 4))
-            .overlay(
-                RoundedRectangle(cornerRadius: 4)
-                    .stroke(isL1 ? palette.tierL1Border : palette.border, lineWidth: 1)
-            )
-    }
-
-    @ViewBuilder
-    private func miniPolicyControl(for item: AuditCheckResult, palette: MoriPalette) -> some View {
-        if item.enforcement.isHard {
-            HStack(spacing: 4) {
-                Image(systemName: "lock")
-                    .font(.system(size: 10, weight: .semibold))
-                Text("硬门禁不可关")
-                    .font(.system(size: 11, weight: .semibold))
-            }
-            .foregroundStyle(palette.ink2)
-            .padding(.horizontal, 7)
-            .frame(height: 22)
-            .background(palette.sheetBg, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(
-                RoundedRectangle(cornerRadius: 6)
-                    .stroke(palette.border, lineWidth: 1)
-            )
-        } else {
-            let current = model.state.settings.auditPolicy.configurableAction(for: item.id)
-            HStack(spacing: 2) {
-                ForEach(ConfigurableAction.allCases, id: \.self) { action in
-                    let selected = current == action
-                    Button {
-                        model.updateCheckAction(action, for: item.id)
-                    } label: {
-                        Text(action.label)
-                            .font(.system(size: 11, weight: .semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .foregroundStyle(miniSegmentForeground(action: action, selected: selected, palette: palette))
-                            .background(
-                                RoundedRectangle(cornerRadius: 5)
-                                    .fill(miniSegmentBackground(action: action, selected: selected, palette: palette))
-                                    .shadow(
-                                        color: (selected && action == .warn) ? Color.black.opacity(0.12) : .clear,
-                                        radius: 1.5, y: 1
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(1.5)
-            .background(palette.sheetBg, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .stroke(palette.border, lineWidth: 1)
-            )
-        }
-    }
-
-    private func miniSegmentForeground(action: ConfigurableAction, selected: Bool, palette: MoriPalette) -> Color {
-        guard selected else { return palette.ink3 }
-        switch action {
-        case .block: return .white
-        case .warn: return palette.ink
-        case .skip: return palette.ink2
-        }
-    }
-
-    private func miniSegmentBackground(action: ConfigurableAction, selected: Bool, palette: MoriPalette) -> Color {
-        guard selected else { return .clear }
-        switch action {
-        case .block: return palette.failSolid
-        case .warn: return palette.segWarnBg
-        case .skip: return palette.segSkipBg
-        }
-    }
-
     @ViewBuilder
     private func attentionList(peekItem: AuditCheckResult?, palette: MoriPalette) -> some View {
         if attentionItems.isEmpty {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark")
                     .font(.system(size: 11.5, weight: .bold))
-                Text("22 项环境门禁全部健康，未发现异常项。")
+                Text("22 项检测全部通过")
                     .font(.system(size: 12, weight: .medium))
             }
             .foregroundStyle(palette.pass)
@@ -988,7 +902,6 @@ struct MoriMenuBarPopoverView: View {
                     if dItems.contains(where: { $0.status == .fail }) { return .fail }
                     if dItems.contains(where: { $0.status == .unknown }) { return .unknown }
                     if dItems.contains(where: { $0.status == .warn }) { return .warn }
-                    if dItems.allSatisfy({ $0.status == .skip }) { return .skip }
                     return .pass
                 }()
                 let isExpanded = expandedDomain == domain
@@ -1084,7 +997,7 @@ struct MoriMenuBarPopoverView: View {
                     }
                     .buttonStyle(MoriButtonStyle(variant: .secondary, compact: true))
 
-                    Button("环境门禁检测") {
+                    Button("环境检测") {
                         onOpenGate(nil)
                         dismiss()
                     }
@@ -1109,8 +1022,8 @@ struct MoriMenuBarPopoverView: View {
             }
 
             HStack(alignment: .center, spacing: 6) {
-                Text("2s/10s · #\(model.configFingerprintShort)")
-                    .font(.system(size: 11.5, design: .monospaced))
+                Text(model.protectionStatusDescription)
+                    .font(.system(size: 11.5))
                     .foregroundStyle(palette.ink3)
                     .lineLimit(1)
 

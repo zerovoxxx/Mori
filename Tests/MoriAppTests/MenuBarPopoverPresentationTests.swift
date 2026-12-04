@@ -19,6 +19,18 @@ private final class PopoverTestFlag: @unchecked Sendable {
     func set(_ newValue: Bool) { lock.withLock { flag = newValue } }
 }
 
+private struct CompactMenuBarProposal: Layout {
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: height))
+    }
+}
+
 final class MenuBarPopoverPresentationTests: XCTestCase {
     @MainActor
     private func makeFixtureModel(
@@ -204,8 +216,8 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
     }
 
     @MainActor
-    private func renderPopover(
-        _ view: MoriMenuBarPopoverView,
+    private func renderPopover<V: View>(
+        _ view: V,
         scheme: ColorScheme
     ) async throws -> (text: String, image: CGImage, sizePt: CGSize) {
         _ = NSApplication.shared
@@ -258,6 +270,42 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let image = try XCTUnwrap(bitmap.cgImage, "Failed to snapshot MoriMenuBarPopoverView")
         return (try ocrImage(image), image, finalSize)
+    }
+
+    @MainActor
+    func testCompactMenuBarProposalShowsAttentionItemsInObservationMode() async throws {
+        let endpoint = try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: 7897))
+        let (model, _) = try makeFixtureModel(transport: .systemHTTPS(endpoint), trustScore: 74)
+        defer { model.cancelAudit() }
+        model.startFullAudit(forceRefresh: true)
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+        XCTAssertFalse(model.state.enabled)
+        XCTAssertEqual(model.auditReport.attentionCount, 3)
+
+        let rendered = try await renderPopover(
+            CompactMenuBarProposal(height: 358) {
+                MoriMenuBarPopoverView(model: model, autoTriggerAuditOnAppear: false)
+            },
+            scheme: .dark
+        )
+        for label in ["观察模式", "需关注 (3)", "IP 信任分", "本机网卡 DNS 检查", "UDP 防泄露", "退出并停止保护"] {
+            assertContains(rendered.text, label)
+        }
+        XCTAssertLessThanOrEqual(rendered.sizePt.height, 590)
+
+        model.notice = "暂时无法确认当前网络连接。请检查网络设置，再返回这里重新检测环境。"
+        let grouped = try await renderPopover(
+            CompactMenuBarProposal(height: 358) {
+                MoriMenuBarPopoverView(
+                    model: model, initialGateTab: .domains, initialExpandedDomain: .network, autoTriggerAuditOnAppear: false
+                )
+            },
+            scheme: .dark
+        )
+        for label in ["分组总览", "代理与网络连接", "代理与隧道连接", "退出并停止保护"] {
+            assertContains(grouped.text, label)
+        }
+        XCTAssertLessThanOrEqual(grouped.sizePt.height, 590)
     }
 
     @MainActor
@@ -325,16 +373,16 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["zh-Hans", "en-US"]
         request.customWords = [
-            "保护运行中", "保护已锁定", "L2 门禁已阻断", "观察模式",
-            "保护中", "提醒", "门禁阻断", "已锁定", "观察中",
-            "Claude Desktop", "Claude Code", "TUN utun4", "HTTPS :7897",
-            "环境门禁 22 项", "需关注", "6 域总览", "硬门禁不可关",
-            "物理网卡 DNS 安全", "WebRTC / UDP 防泄露", "强制实测 UDP",
-            "保护概览", "环境门禁检测", "暂停保护", "启用保护", "退出并停止保护",
-            "重新检查并解锁", "去主窗", "立即启用", "在主窗查看",
+            "保护运行中", "保护已锁定", "启动已拦截", "观察模式",
+            "保护中", "提醒", "启动已拦截", "已锁定", "观察中",
+            "Claude Desktop", "Claude Code", "隧道连接", "HTTPS 代理",
+            "环境检测", "需关注", "分组总览", "急停",
+            "本机网卡 DNS 检查", "UDP 防泄露", "手动测试 UDP",
+            "保护概览", "环境检测", "暂停保护", "启用保护", "退出并停止保护",
+            "重新检查并解锁", "查看详情", "立即启用", "在主窗查看",
             "Wi-Fi", "USB LAN", "Disabled Ethernet", "en0", "en7", "en6",
-            "网络路径与接管安全", "出口合规、一致性与生态可用性", "IP 信誉与网络画像",
-            "协议与旁路防泄露", "系统与浏览器环境指纹审计", "进程、门禁与 CLI 运行卫生"
+            "代理与网络连接", "出口地区与连通性", "IP 质量与风控",
+            "防泄露检测", "系统与环境指纹", "应用与终端环境"
         ]
         try VNImageRequestHandler(cgImage: image).perform([request])
         return (request.results ?? [])
@@ -477,6 +525,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             trustScore: 74
         )
         defer { warnModel.cancelAudit() }
+        for id in CheckID.configurableChecks where id.frequencyTier == .f3 { warnModel.updateCheckAction(.warn, for: id) }
         warnModel.enableProtection()
         try await waitUntil("warn model enabled") { warnModel.state.enabled && warnModel.decision.mayLaunch && !warnModel.checking }
         warnModel.startFullAudit(forceRefresh: true)
@@ -539,8 +588,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
 
         // Re-opening popover or running non-forced full audit reuses bound cache (zero extra intelligence/browser probes)
         model.openMenuBarPopover()
-        XCTAssertFalse(model.auditRunning)
-        model.startFullAudit(forceRefresh: false)
+        XCTAssertTrue(model.auditRunning)
         try await waitUntil("cached L2 completes") { !model.auditRunning && model.auditReport.isCompleteL2 }
         XCTAssertEqual(intelligenceCalls.value, 1, "Bound IP intelligence cache must be reused")
         XCTAssertEqual(browserCalls.value, 1, "Bound browser render cache must be reused")
@@ -566,6 +614,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             trustScore: 74
         )
         defer { warnModel.cancelAudit() }
+        for id in CheckID.configurableChecks where id.frequencyTier == .f3 { warnModel.updateCheckAction(.warn, for: id) }
         warnModel.enableProtection()
         try await waitUntil("warnModel ready") { warnModel.state.enabled && warnModel.decision.mayLaunch && !warnModel.checking }
         warnModel.startFullAudit(forceRefresh: true)
@@ -575,11 +624,13 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
 
         let (blockedModel, _) = try makeFixtureModel(transport: .tunnel(["utun4"]), nicDNSFailing: true)
         defer { blockedModel.cancelAudit() }
+        blockedModel.updateCheckAction(.warn, for: .leakNICDNS)
         blockedModel.enableProtection()
         try await waitUntil("blockedModel ready") { blockedModel.state.enabled && blockedModel.decision.mayLaunch && !blockedModel.checking }
         blockedModel.startFullAudit(forceRefresh: true)
         try await waitUntil("blockedModel L2") { !blockedModel.auditRunning && blockedModel.auditReport.isCompleteL2 }
         blockedModel.updateCheckAction(.block, for: .leakNICDNS)
+        try await waitUntil("blockedModel locked") { blockedModel.state.lockedReason != nil }
 
         let (lockedModel, _) = try makeFixtureModel(transport: .tunnel(["utun4"]))
         defer { lockedModel.cancelAudit() }
@@ -608,9 +659,9 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
                           "Warning status bar icon should display amber pip (\(scheme))")
 
             let compactBlocked = MoriStatusBarLabel(model: blockedModel, displayMode: .compact)
-            XCTAssertNil(compactBlocked.displayText)
+            XCTAssertEqual(compactBlocked.displayText, "已锁定")
             let (cbText, cbImg, _) = try renderStatusBarLabel(compactBlocked, scheme: scheme)
-            assertExcludes(cbText, "门禁阻断")
+            assertExcludes(cbText, "启动已拦截")
             XCTAssertTrue(hasColorPixel(in: cbImg, predicate: { r, g, b in r > 170 && r > g + 70 && r > b + 70 }),
                           "L2 blocked status bar icon should display crimson pip (\(scheme))")
 
@@ -640,7 +691,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             assertContains(lwText, "提醒")
 
             let (lbText, _, _) = try renderStatusBarLabel(MoriStatusBarLabel(model: blockedModel, displayMode: .withStatusText), scheme: scheme)
-            assertContains(lbText, "门禁阻断")
+            assertContains(lbText, "已锁定")
 
             let (llText, _, _) = try renderStatusBarLabel(MoriStatusBarLabel(model: lockedModel, displayMode: .withStatusText), scheme: scheme)
             assertContains(llText, "已锁定")
@@ -684,15 +735,19 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             }
             for needle in [
                 "保护运行中", "Claude Desktop", "Claude Code",
-                "8.8.4.4", "TUN utun4", "94",
-                "环境门禁 22 项", "硬 8/8", "需关注", "6 域总览",
-                "22 项环境门禁全部健康",
-                "保护概览", "环境门禁检测", "暂停保护", "2s/10s", tunModel.configFingerprintShort, "退出并停止保护"
+                "8.8.4.4", "隧道连接", "94",
+                "环境检测", "阻断 12/12", "需关注", "分组总览",
+                "22 项检测全部通过",
+                "保护概览", "环境检测", "暂停保护", "后台持续监测中", "退出并停止保护"
             ] {
                 assertContains(rendered.text, needle)
             }
-            assertExcludes(rendered.text, "阻断项")
+            assertContains(rendered.text, "阻断项 12/12 通过")
             assertExcludes(rendered.text, "重新检查并解锁")
+            for removed in ["L1", "L2", "硬门禁", "2s/10s", "受管启动", "防盲发", "跳过",
+                            String(tunModel.currentConfigFingerprint.prefix(8))] {
+                assertExcludes(rendered.text, removed)
+            }
         }
 
         // Scenario 2: HTTPS proxy warnings (8+ anomalies + expanded Quick Peek -> MUST stay <= 590pt with intact footer!)
@@ -706,6 +761,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             trustScore: 74
         )
         defer { httpsModel.cancelAudit() }
+        for id in CheckID.configurableChecks where id.frequencyTier == .f3 { httpsModel.updateCheckAction(.warn, for: id) }
         httpsModel.enableProtection()
         try await waitUntil("https ready") { httpsModel.state.enabled && httpsModel.decision.mayLaunch && !httpsModel.checking }
         httpsModel.startFullAudit(forceRefresh: true)
@@ -721,9 +777,9 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             XCTAssertLessThanOrEqual(rendered.sizePt.height, 590, "Multi-warning popover must cap height <= 590pt so footer is never clipped (\(scheme))")
             for needle in [
                 "保护运行中", "Claude Desktop", "Claude Code",
-                "8.8.8.8", "HTTPS :7897",
-                "环境门禁 22 项", "WebRTC", "强制实测 UDP", "在主窗查看",
-                "保护概览", "环境门禁检测", "暂停保护", "退出并停止保护"
+                "8.8.8.8", "HTTPS 代理",
+                "环境检测", "UDP 防泄露", "手动测试 UDP", "在主窗查看",
+                "保护概览", "环境检测", "暂停保护", "退出并停止保护"
             ] {
                 assertContains(rendered.text, needle)
             }
@@ -738,6 +794,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         // Scenario 3: Inline strategy switch (.warn -> .block on failing leak.nic_dns) immediately disables launch & shows L2 banner
         let (l2Model, _) = try makeFixtureModel(transport: .tunnel(["utun4"]), exitIP: "8.8.4.4", nicDNSFailing: true, trustScore: 91)
         defer { l2Model.cancelAudit() }
+        l2Model.updateCheckAction(.warn, for: .leakNICDNS)
         l2Model.enableProtection()
         try await waitUntil("l2Model ready") { l2Model.state.enabled && l2Model.decision.mayLaunch && !l2Model.checking }
         l2Model.startFullAudit(forceRefresh: true)
@@ -749,6 +806,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         XCTAssertTrue(l2Model.hasConfirmedL2Block)
         XCTAssertEqual(l2Model.state.settings.auditPolicy.configurableAction(for: .leakNICDNS), .block)
 
+        try await waitUntil { l2Model.state.lockedReason != nil }
         for scheme in [ColorScheme.light, .dark] {
             let rendered = try await renderPopover(
                 MoriMenuBarPopoverView(model: l2Model, initialPeekCheckID: .leakNICDNS, autoTriggerAuditOnAppear: false),
@@ -756,12 +814,13 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             )
             XCTAssertLessThanOrEqual(rendered.sizePt.height, 590)
             for needle in [
-                "L2 门禁已阻断", "阻断项", "物理网卡 DNS", "不急停运行中进程", "去主窗",
-                "Wi-Fi", "USB LAN", "Disabled Ethernet", "在主窗查看",
-                "保护概览", "环境门禁检测", "暂停保护", "退出并停止保护"
+                "保护已锁定", "阻断", "本机网卡 DNS", "重新检查并解锁",
+                "Wi-Fi", "USB LAN", "Disabled Ethernet", "在主窗查看", "阻断", "告警",
+                "保护概览", "环境检测", "暂停保护", "退出并停止保护"
             ] {
                 assertContains(rendered.text, needle)
             }
+            assertExcludes(rendered.text, "跳过")
         }
 
         // Hide IP synchronization: public exit IP & public NIC DNS must be masked cleanly
@@ -793,8 +852,8 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             XCTAssertLessThanOrEqual(rendered.sizePt.height, 590)
             for needle in [
                 "保护已锁定", "解锁前禁止启动", "重新检查并解锁",
-                "硬门禁不可关", "在主窗查看",
-                "保护概览", "环境门禁检测", "暂停保护", "退出并停止保护"
+                "急停", "在主窗查看",
+                "保护概览", "环境检测", "暂停保护", "退出并停止保护"
             ] {
                 assertContains(rendered.text, needle)
             }
@@ -827,8 +886,8 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             )
             XCTAssertLessThanOrEqual(rendered.sizePt.height, 590)
             for needle in [
-                "观察模式", "启用保护后方可执行受管启动", "立即启用",
-                "保护概览", "环境门禁检测", "启用保护", "退出并停止保护"
+                "观察模式", "请先启用保护，再启动 Claude", "立即启用",
+                "保护概览", "环境检测", "启用保护", "退出并停止保护"
             ] {
                 assertContains(rendered.text, needle)
             }
@@ -842,6 +901,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         // 1. Single anomaly (leak.nic_dns only) expanded in Quick Peek must NOT render a duplicate bottom row
         let (singleModel, _) = try makeFixtureModel(transport: .tunnel(["utun4"]), nicDNSFailing: true, trustScore: 92)
         defer { singleModel.cancelAudit() }
+        singleModel.updateCheckAction(.warn, for: .leakNICDNS)
         singleModel.enableProtection()
         try await waitUntil("singleModel enabled") { singleModel.state.enabled && singleModel.decision.mayLaunch && !singleModel.checking }
         singleModel.startFullAudit(forceRefresh: true)
@@ -852,7 +912,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             MoriMenuBarPopoverView(model: singleModel, initialPeekCheckID: .leakNICDNS, autoTriggerAuditOnAppear: false),
             scheme: .light
         )
-        let titleOccurrences = dedupRendered.text.components(separatedBy: "物理网卡 DNS 安全").count - 1
+        let titleOccurrences = dedupRendered.text.components(separatedBy: "本机网卡 DNS 检查").count - 1
         XCTAssertEqual(titleOccurrences, 1, "Single anomaly expanded in Quick Peek must not duplicate below:\n\(dedupRendered.text)")
         assertContains(dedupRendered.text, "Wi-Fi")
         assertContains(dedupRendered.text, "USB LAN")
@@ -865,6 +925,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             onForcedSTUN: { forcedSTUNTriggered.set(true) }
         )
         defer { httpsModel.cancelAudit() }
+        for id in CheckID.configurableChecks where id.frequencyTier == .f3 { httpsModel.updateCheckAction(.warn, for: id) }
         httpsModel.enableProtection()
         try await waitUntil("httpsModel enabled") { httpsModel.state.enabled && httpsModel.decision.mayLaunch && !httpsModel.checking }
         httpsModel.startFullAudit(forceRefresh: true)
@@ -875,25 +936,25 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             MoriMenuBarPopoverView(model: httpsModel, initialPeekCheckID: .leakWebRTCUDP, autoTriggerAuditOnAppear: false),
             scheme: .light
         )
-        assertContains(udpPeek.text, "强制实测 UDP")
+        assertContains(udpPeek.text, "手动测试 UDP")
 
         httpsModel.runForcedSTUNProbe()
         try await waitUntil("forced STUN completes") { !httpsModel.auditRunning && forcedSTUNTriggered.value }
         XCTAssertTrue(forcedSTUNTriggered.value)
 
-        // 3. Canonical 6-domain order & expandable domain children in "6 域总览"
+        // 3. Canonical 6-domain order & expandable domain children in "分组总览"
         let domainsRendered = try await renderPopover(
             MoriMenuBarPopoverView(model: singleModel, initialGateTab: .domains, autoTriggerAuditOnAppear: false),
             scheme: .light
         )
         let normalizedDomains = norm(domainsRendered.text)
         let canonicalDomains = [
-            "网络路径与接管安全",
-            "出口合规一致性与生态可用性",
-            "IP信誉与网络画像",
-            "协议与旁路防泄露",
-            "系统与浏览器环境指纹审计",
-            "进程门禁与CLI运行卫生"
+            "代理与网络连接",
+            "出口地区与连通性",
+            "IP质量与风控",
+            "防泄露检测",
+            "系统与环境指纹",
+            "应用与终端环境"
         ]
         var cursor = normalizedDomains.startIndex
         for marker in canonicalDomains {
@@ -916,9 +977,9 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             scheme: .dark
         )
         XCTAssertLessThanOrEqual(expandedDomainRendered.sizePt.height, 590)
-        assertContains(expandedDomainRendered.text, "IPv6 旁路防护")
-        assertContains(expandedDomainRendered.text, "物理网卡 DNS 安全")
-        assertContains(expandedDomainRendered.text, "真实 DNS 出口防泄露")
+        assertContains(expandedDomainRendered.text, "IPv6 防泄露")
+        assertContains(expandedDomainRendered.text, "本机网卡 DNS 检查")
+        assertContains(expandedDomainRendered.text, "DNS 出口防泄露")
 
         // 4. Cross-window routing contract from popover to main window
         XCTAssertEqual(singleModel.activePage, .overview)
@@ -954,17 +1015,18 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             height: 1550,
             scheme: .light
         )
-        assertContains(settingsOCR, "在 macOS 状态栏显示地区与态势文字")
+        assertContains(settingsOCR, "在菜单栏显示地区和状态")
     }
 
-    // MARK: - Review Regression Tests (Wait Posture, Wallpaper Appearance & Cache, Closed-Window Notice, All-Skip Domain Dot)
+    // MARK: - Review Regression Tests (Wait Posture, Wallpaper Appearance & Cache, Closed-Window Notice, Unknown Domain Dot)
 
     @MainActor
-    func testReviewRegressions_WaitPostureVibrantAppearanceCacheInlineNoticeAndAllSkipDomain() async throws {
+    func testReviewRegressions_WaitPostureVibrantAppearanceCacheInlineNoticeAndUnknownDomain() async throws {
         // 1. Finding #1: decision == .wait after wake/timeout must NEVER report .protected or pretend target country passed;
         //    and an existing confirmed L2 .fail blocker must remain .l2Blocked even during a transient .wait.
         let (model, _) = try makeFixtureModel(transport: .tunnel(["utun4"]), exitCountry: "JP", targetCountry: "JP", nicDNSFailing: true)
         defer { model.cancelAudit() }
+        model.updateCheckAction(.warn, for: .leakNICDNS)
         model.enableProtection()
         try await waitUntil("enabled") { model.state.enabled && model.decision.mayLaunch && !model.checking }
         model.startFullAudit(forceRefresh: true)
@@ -983,7 +1045,8 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
 
         // Existing confirmed L2 .fail blocker stays .l2Blocked even while decision is .wait
         model.updateCheckAction(.block, for: .leakNICDNS)
-        XCTAssertEqual(model.statusBarPosture, .l2Blocked, "Confirmed L2 .fail blocker must remain .l2Blocked during .wait")
+        try await waitUntil { model.state.lockedReason != nil }
+        XCTAssertEqual(model.statusBarPosture, .l1Locked)
 
         // 2. Finding #2 & #8: Icon image instances are cached across ticks, and drawing adapts to vibrant dark wallpaper
         let imgA = MoriStatusBarIconRenderer.iconImage(posture: .warning(3), fallbackIsDark: false)
@@ -1029,31 +1092,22 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         assertContains(noticeRendered.text, "尚不能解除锁定")
         assertExcludes(noticeRendered.text, "8.8.4.4")
 
-        // 4. Finding #4: All-skipped domain renders neutral gray dot (NOT pine-green) next to 0/3
-        let (skipModel, _) = try makeFixtureModel(transport: .tunnel(["utun4"]), cleanBackupNIC: true)
-        defer { skipModel.cancelAudit() }
-        skipModel.enableProtection()
-        try await waitUntil("skipModel ready") { skipModel.state.enabled && skipModel.decision.mayLaunch && !skipModel.checking }
-        skipModel.startFullAudit(forceRefresh: true)
-        try await waitUntil("skipModel L2") { !skipModel.auditRunning && skipModel.auditReport.isCompleteL2 }
-        skipModel.updateCheckAction(.skip, for: .ipTrustScore)
-        skipModel.updateCheckAction(.skip, for: .ipRiskFlags)
-        skipModel.updateCheckAction(.skip, for: .ipNetworkType)
-
-        let skipRendered = try await renderPopover(
-            MoriMenuBarPopoverView(model: skipModel, initialGateTab: .domains, autoTriggerAuditOnAppear: false),
+        // A domain with pending checks must render as unknown rather than passed.
+        let (pendingModel, _) = try makeFixtureModel(transport: .tunnel(["utun4"]), cleanBackupNIC: true)
+        let pendingRendered = try await renderPopover(
+            MoriMenuBarPopoverView(model: pendingModel, initialGateTab: .domains, autoTriggerAuditOnAppear: false),
             scheme: .light
         )
-        assertContains(skipRendered.text, "IP 信誉与网络画像")
-        assertContains(skipRendered.text, "0/3")
-        // Domain 3 row sits roughly around y = 315..345pt; its leading dot (x = 18..36pt) must NOT be pine-green!
+        assertContains(pendingRendered.text, "IP 质量与风控")
+        assertContains(pendingRendered.text, "0/3")
+        XCTAssertTrue(pendingModel.auditReport.checks(in: .ipIntelligence).allSatisfy { $0.status == .unknown })
         XCTAssertFalse(
             hasColorPixelInRegion(
-                image: skipRendered.image,
+                image: pendingRendered.image,
                 rect: CGRect(x: 34, y: 620, width: 32, height: 60),
                 predicate: { r, g, b in g > r + 40 && g > 120 }
             ),
-            "All-skipped domain (0/3) must render gray .skip dot, never pine-green .pass"
+            "A pending domain must not render a green pass dot"
         )
     }
 

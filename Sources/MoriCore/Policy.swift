@@ -286,6 +286,10 @@ public struct ExitObservation: Codable, Equatable, Sendable {
         self.timestamp = timestamp
     }
 
+    public func isFresh(at now: Date) -> Bool {
+        (-5...25).contains(now.timeIntervalSince(timestamp))
+    }
+
     public static func parse(_ text: String, now: Date = Date()) -> ExitObservation? {
         var fields: [String: String] = [:]
         for line in text.split(separator: "\n") {
@@ -324,13 +328,16 @@ public enum Decision: Codable, Equatable, Sendable {
 public enum MoriPolicy {
     public static func evaluate(settings: MoriSettings, local: LocalHealth,
                                 exit: ExitHealth, processes: ProcessHealth? = nil, previousIP: String? = nil,
+                                consistency: EgressConsistencyObservation? = nil,
                                 now: Date = Date()) -> Decision {
         var snapshot = AuditObservationSnapshot()
         snapshot.now = now
+        snapshot.blockingOnly = true
         snapshot.local = local
         snapshot.exit = exit
         snapshot.processes = processes ?? .healthy(count: 0)
         snapshot.previousIP = previousIP
+        snapshot.consistency = consistency
         return AuditEvaluator.evaluate(settings: settings, snapshot: snapshot).l1Decision
     }
 }

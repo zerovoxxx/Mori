@@ -49,7 +49,6 @@ struct MoriPalette {
     let inputInvalidBg: Color
     let switchOffBg: Color
     let segWarnBg: Color
-    let segSkipBg: Color
     let nicDisabledBg: Color
 
     let border: Color
@@ -71,9 +70,6 @@ struct MoriPalette {
     let heroFailBottom: Color
     let heroDivider: Color
 
-    let tierL1Bg: Color
-    let tierL1Ink: Color
-    let tierL1Border: Color
 
     let pass: Color
     let passBg: Color
@@ -131,7 +127,6 @@ struct MoriPalette {
         inputInvalidBg: moriHex(0xFFF9F9),
         switchOffBg: moriHex(0xC8D3CF),
         segWarnBg: moriHex(0xFFFFFF),
-        segSkipBg: moriHex(0xD8E0DD),
         nicDisabledBg: moriHex(0xFAFCFB),
         border: moriHex(0xDCE4E1),
         borderSoft: moriHex(0xE9EFED),
@@ -149,9 +144,6 @@ struct MoriPalette {
         heroFailTop: moriHex(0xFFF4F4),
         heroFailBottom: moriHex(0xFDF9F9),
         heroDivider: moriRGBA(18, 32, 28, 0.08),
-        tierL1Bg: moriHex(0xE8F1EF),
-        tierL1Ink: moriHex(0x19594B),
-        tierL1Border: moriHex(0xC7DDD7),
         pass: moriHex(0x117556),
         passBg: moriHex(0xE7F6F0),
         passBorder: moriHex(0xBFE5D6),
@@ -202,7 +194,6 @@ struct MoriPalette {
         inputInvalidBg: moriRGBA(244, 104, 109, 0.10),
         switchOffBg: moriHex(0x3B4A45),
         segWarnBg: moriHex(0x2E3B37),
-        segSkipBg: moriHex(0x35433E),
         nicDisabledBg: moriHex(0x18201D),
         border: moriHex(0x2A3732),
         borderSoft: moriHex(0x212C28),
@@ -220,9 +211,6 @@ struct MoriPalette {
         heroFailTop: moriRGBA(96, 26, 30, 0.46),
         heroFailBottom: moriRGBA(36, 22, 24, 0.78),
         heroDivider: moriRGBA(234, 241, 238, 0.09),
-        tierL1Bg: moriRGBA(46, 199, 163, 0.14),
-        tierL1Ink: moriHex(0x66DBB9),
-        tierL1Border: moriRGBA(46, 199, 163, 0.28),
         pass: moriHex(0x38CA98),
         passBg: moriRGBA(56, 202, 152, 0.15),
         passBorder: moriRGBA(56, 202, 152, 0.30),
@@ -327,7 +315,7 @@ enum MoriTheme {
     /// Calibrated posture tone matching SPEC 1 / dir-1.html Round 2:
     /// - Locked, L1 trip, or confirmed L2 block -> `.fail`
     /// - Observation mode, L1 wait, or >= 3 non-blocking issues (warn / non-blocking fail / unknown) -> `.warn`
-    /// - 8/8 hard pass & 0 blocking with 0-2 minor non-blocking issues -> `.pass`
+    /// - No blocking failures with 0-2 minor non-blocking issues -> `.pass`
     static func postureTone(locked: Bool, enabled: Bool, l1Decision: Decision,
                             hasConfirmedL2Block: Bool, nonBlockingIssueCount: Int) -> MoriTone {
         if locked { return .fail }
@@ -355,6 +343,27 @@ enum MoriTextMasker {
         }
         return raw
     }
+
+    static func protectionMessage(_ text: String, hideIP: Bool) -> String {
+        let display = legacyProtectionPhrases.reduce(text) { message, phrase in
+            message.replacingOccurrences(of: phrase.0, with: phrase.1)
+        }
+        return maskText(display, hideIP: hideIP)
+    }
+
+    // Apply these phrases when showing existing journal entries and saved lock reasons.
+    private static let legacyProtectionPhrases = [
+        ("L2 统一门禁全检完成", "环境检测完成"),
+        ("L2 可配项阻断", "本机规则阻断"),
+        ("门禁策略更新", "检测策略更新"),
+        ("硬门禁", "阻断项"),
+        ("启动门禁保持关闭", "新启动已拦截"),
+        ("受限地区硬阻断", "受限地区阻断"),
+        ("配置指纹已漂移，会话许可已撤销", "保护规则已更新，需要重新检查启动许可"),
+        ("自定义 HTTPS 信誉源 API Key", "自定义 IP 信誉服务的密钥"),
+        ("已打开受管终端，执行前将向守护实例再次申请许可", "已打开终端，启动 Claude Code 前将再次检查保护状态"),
+        (" → 跳过", " → 已停用（旧规则）"),
+    ]
 
     static func maskText(_ text: String, hideIP: Bool) -> String {
         guard hideIP, !text.isEmpty else { return text }
@@ -495,18 +504,82 @@ struct MoriSwitchToggleStyle: ToggleStyle {
     }
 }
 
+struct MoriCheckPolicyControl: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var confirmingBlock = false
+    let item: AuditCheckResult
+    var compact = false
+    let onChange: (ConfigurableAction) -> Void
+
+    var body: some View {
+        let palette = MoriPalette.resolved(for: colorScheme)
+        let outline = RoundedRectangle(cornerRadius: compact ? 7 : 8)
+
+        switch item.enforcement {
+        case .hard:
+            Label("阻断", systemImage: "lock")
+                .font(.system(size: compact ? 11 : 12, weight: .semibold))
+                .foregroundStyle(palette.ink2)
+                .padding(.horizontal, compact ? 7 : 9)
+                .frame(height: compact ? 22 : 26)
+                .background(palette.sheetBg, in: outline)
+                .overlay(outline.stroke(palette.border, lineWidth: 1))
+                .help("核心阻断项，策略不可修改")
+        case .configurable(let current):
+            HStack(spacing: 2) {
+                ForEach(ConfigurableAction.allCases, id: \.self) { action in
+                    let selected = current == action
+                    let blocks = action == .block
+                    Button {
+                        if current != action {
+                            if action == .block && item.id.blockingToggleNotice != nil {
+                                confirmingBlock = true
+                            } else {
+                                onChange(action)
+                            }
+                        }
+                    } label: {
+                        Text(action.label)
+                            .font(.system(size: compact ? 11 : 12, weight: .semibold))
+                            .fixedSize()
+                            .padding(.horizontal, compact ? 6 : 8)
+                            .padding(.vertical, compact ? 2 : 3)
+                            .foregroundStyle(selected ? (blocks ? Color.white : palette.ink) : palette.ink3)
+                            .background(
+                                RoundedRectangle(cornerRadius: compact ? 5 : 6)
+                                    .fill(selected ? (blocks ? palette.failSolid : palette.segWarnBg) : .clear)
+                                    .shadow(color: selected && !blocks ? .black.opacity(0.12) : .clear,
+                                            radius: 1.5, y: 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(action.label)，\(item.id.title)")
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .padding(compact ? 1.5 : 2)
+            .background(palette.sheetBg, in: outline)
+            .overlay(outline.stroke(palette.border, lineWidth: 1))
+            .alert("将「\(item.id.title)」设为阻断？", isPresented: $confirmingBlock) {
+                Button("取消", role: .cancel) {}
+                Button("设为阻断") { onChange(.block) }
+            } message: {
+                Text(item.id.blockingToggleNotice?.message ?? "")
+            }
+        }
+    }
+}
+
 struct MoriPrefGroup<HeaderBadge: View, Content: View>: View {
     @Environment(\.colorScheme) private var colorScheme
     let title: String
-    let subtitle: String?
     let headerBadge: HeaderBadge
     let content: Content
 
-    init(_ title: String, subtitle: String? = nil,
+    init(_ title: String,
          @ViewBuilder headerBadge: () -> HeaderBadge = { EmptyView() },
          @ViewBuilder content: () -> Content) {
         self.title = title
-        self.subtitle = subtitle
         self.headerBadge = headerBadge()
         self.content = content()
     }
@@ -522,12 +595,6 @@ struct MoriPrefGroup<HeaderBadge: View, Content: View>: View {
                     headerBadge
                 }
                 Spacer(minLength: 12)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.ink3)
-                        .lineLimit(1)
-                }
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 13)
