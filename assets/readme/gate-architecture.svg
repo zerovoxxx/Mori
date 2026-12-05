@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="548" viewBox="0 0 1200 548"
+     role="img" aria-labelledby="title desc">
+  <title id="title">Mori 统一阻断机制与 F1–F4 四档检测频率</title>
+  <desc id="desc">展示 Mori 22 项检查如何按 F1–F4 频率分层，并收敛为阻断失败、超时待确认与告警三种处理结果。</desc>
+
+  <defs>
+    <marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#5B7068"/>
+    </marker>
+  </defs>
+
+  <g font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>
+    <rect x="1" y="1" width="1198" height="546" rx="24" fill="#141917" stroke="#2A3732" stroke-width="1.5"/>
+
+    <!-- Header -->
+    <text x="56" y="60" font-size="32" font-weight="700" fill="#EAF1EE">统一阻断机制 · F1–F4 四档检测频率</text>
+    <text x="56" y="94" font-size="18" fill="#A3B5AE">6 大检测域 · 22 项规则 · 仅保留「阻断 / 告警」两类策略（默认 12 阻断 / 10 告警）</text>
+
+    <!-- Left: F1-F4 Frequency Tiers -->
+    <g>
+      <rect x="56" y="126" width="710" height="84" rx="14" fill="#1B2320" stroke="#2A3732" stroke-width="1.2"/>
+      <rect x="64" y="138" width="5" height="60" rx="2.5" fill="#DE474D"/>
+      <rect x="82" y="141" width="44" height="28" rx="8" fill="#3A1F22"/>
+      <text x="104" y="161" text-anchor="middle" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="18" font-weight="700" fill="#F46C71">F1</text>
+      <text x="140" y="162" font-size="21" font-weight="650" fill="#EAF1EE">每 2 秒 · 本机实时</text>
+      <rect x="570" y="141" width="176" height="28" rx="14" fill="#3A1F22"/>
+      <text x="658.0" y="161" text-anchor="middle" font-size="16" font-weight="600" fill="#F46C71">固定阻断 · 4 项</text>
+      <text x="82" y="194" font-size="18" fill="#A3B5AE">代理与隧道连接 · 网络稳定性 · 进程识别 · 保护状态</text>
+    </g>
+    <g>
+      <rect x="56" y="224" width="710" height="84" rx="14" fill="#1B2320" stroke="#2A3732" stroke-width="1.2"/>
+      <rect x="64" y="236" width="5" height="60" rx="2.5" fill="#DE474D"/>
+      <rect x="82" y="239" width="44" height="28" rx="8" fill="#3A1F22"/>
+      <text x="104" y="259" text-anchor="middle" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="18" font-weight="700" fill="#F46C71">F2</text>
+      <text x="140" y="260" font-size="21" font-weight="650" fill="#EAF1EE">每 10 秒 · 出口采样</text>
+      <rect x="570" y="239" width="176" height="28" rx="14" fill="#3A1F22"/>
+      <text x="658.0" y="259" text-anchor="middle" font-size="16" font-weight="600" fill="#F46C71">固定阻断 · 3 项</text>
+      <text x="82" y="292" font-size="18" fill="#A3B5AE">目标地区匹配 · 10 国受限与离线 CN 网段 · 指定出口 IP</text>
+    </g>
+    <g>
+      <rect x="56" y="322" width="710" height="84" rx="14" fill="#1B2320" stroke="#2A3732" stroke-width="1.2"/>
+      <rect x="64" y="334" width="5" height="60" rx="2.5" fill="#22A57C"/>
+      <rect x="82" y="337" width="44" height="28" rx="8" fill="#17362C"/>
+      <text x="104" y="357" text-anchor="middle" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="18" font-weight="700" fill="#38CA98">F3</text>
+      <text x="140" y="358" font-size="21" font-weight="650" fill="#EAF1EE">每 60 秒 · 切网 / 唤醒复检</text>
+      <rect x="570" y="337" width="176" height="28" rx="14" fill="#17362C"/>
+      <text x="658.0" y="357" text-anchor="middle" font-size="16" font-weight="600" fill="#38CA98">默认阻断 · 5 项可切</text>
+      <text x="82" y="390" font-size="18" fill="#A3B5AE">IPv6 防泄露 · 多网卡 DNS · 系统时区 · 系统/应用语言 · CLI 环境</text>
+    </g>
+    <g>
+      <rect x="56" y="420" width="710" height="84" rx="14" fill="#1B2320" stroke="#2A3732" stroke-width="1.2"/>
+      <rect x="64" y="432" width="5" height="60" rx="2.5" fill="#E39A29"/>
+      <rect x="82" y="435" width="44" height="28" rx="8" fill="#362913"/>
+      <text x="104" y="455" text-anchor="middle" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="18" font-weight="700" fill="#F2AE42">F4</text>
+      <text x="140" y="456" font-size="21" font-weight="650" fill="#EAF1EE">按需 / 换 IP / TTL 重检</text>
+      <rect x="570" y="435" width="176" height="28" rx="14" fill="#362913"/>
+      <text x="658.0" y="455" text-anchor="middle" font-size="16" font-weight="600" fill="#F2AE42">默认告警 · 10 项可切</text>
+      <text x="82" y="488" font-size="18" fill="#A3B5AE">多站点 IP · IP 变动 · 服务连通 · IP 信誉 · 权威 DNS · UDP · 设备/渲染</text>
+    </g>
+
+    <!-- Center Flow Bus -->
+    <g id="flow-connectors" fill="none" stroke="#4D6059" stroke-width="2" stroke-linecap="round">
+      <path d="M 766 168 L 790 168 L 790 462 L 766 462"/>
+      <line x1="766" y1="266" x2="790" y2="266"/>
+      <line x1="766" y1="364" x2="790" y2="364"/>
+      <line x1="790" y1="184" x2="812" y2="184" marker-end="url(#arrowMuted)"/>
+      <line x1="790" y1="314" x2="812" y2="314" marker-end="url(#arrowMuted)"/>
+      <line x1="790" y1="445" x2="812" y2="445" marker-end="url(#arrowMuted)"/>
+    </g>
+
+    <!-- Right: Decision Outcomes -->
+    <g>
+      <rect x="816" y="126" width="328" height="116" rx="14" fill="#25191A" stroke="#662C30" stroke-width="1.3"/>
+      <circle cx="840" cy="157" r="5.5" fill="#F46C71"/>
+      <text x="856" y="164" font-size="20" font-weight="650" fill="#F46C71">阻断项确诊失败 (fail)</text>
+      <text x="840" y="198" font-size="18" fill="#EAF1EE">拦截受管启动与手动解锁</text>
+      <text x="840" y="226" font-size="18" fill="#B9C7C2">运行期立即停止 Claude 并锁定</text>
+    </g>
+    <g>
+      <rect x="816" y="256" width="328" height="116" rx="14" fill="#1E1B2B" stroke="#4C3B78" stroke-width="1.3"/>
+      <circle cx="840" cy="287" r="5.5" fill="#B299F8"/>
+      <text x="856" y="294" font-size="20" font-weight="650" fill="#B299F8">超时或待确认 (unknown)</text>
+      <text x="840" y="328" font-size="18" fill="#EAF1EE">暂缓新的受管启动与解锁</text>
+      <text x="840" y="356" font-size="18" fill="#B9C7C2">绝不误杀已运行的 Claude</text>
+    </g>
+    <g>
+      <rect x="816" y="386" width="328" height="118" rx="14" fill="#241E15" stroke="#60451B" stroke-width="1.3"/>
+      <circle cx="840" cy="417" r="5.5" fill="#F2AE42"/>
+      <text x="856" y="424" font-size="20" font-weight="650" fill="#F2AE42">设为告警项 (warn)</text>
+      <text x="840" y="458" font-size="18" fill="#EAF1EE">后台零执行、零外联开销</text>
+      <text x="840" y="486" font-size="18" fill="#B9C7C2">仅在手动检测时展示提醒</text>
+    </g>
+  </g>
+</svg>

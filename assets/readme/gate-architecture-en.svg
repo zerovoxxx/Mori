@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="548" viewBox="0 0 1200 548"
+     role="img" aria-labelledby="title desc">
+  <title id="title">Mori Unified Blocking Policy and F1–F4 Frequency Tiers</title>
+  <desc id="desc">Diagram of Mori's 22 checks organized into F1–F4 frequency tiers mapping to blocking failure, timeout hold, and warn-only outcomes.</desc>
+
+  <defs>
+    <marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#5B7068"/>
+    </marker>
+  </defs>
+
+  <g font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>
+    <rect x="1" y="1" width="1198" height="546" rx="24" fill="#141917" stroke="#2A3732" stroke-width="1.5"/>
+
+    <!-- Header -->
+    <text x="56" y="60" font-size="32" font-weight="700" fill="#EAF1EE">Unified Blocking Policy · F1–F4 Frequency Tiers</text>
+    <text x="56" y="94" font-size="18" fill="#A3B5AE">6 domains · 22 checks · Binary Block / Warn policy (default: 12 blocking, 10 warn-only)</text>
+
+    <!-- Left: F1-F4 Frequency Tiers -->
+    <g>
+      <rect x="56" y="126" width="710" height="84" rx="14" fill="#1B2320" stroke="#2A3732" stroke-width="1.2"/>
+      <rect x="64" y="138" width="5" height="60" rx="2.5" fill="#DE474D"/>
+      <rect x="82" y="141" width="44" height="28" rx="8" fill="#3A1F22"/>
+      <text x="104" y="161" text-anchor="middle" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="18" font-weight="700" fill="#F46C71">F1</text>
+      <text x="140" y="162" font-size="21" font-weight="650" fill="#EAF1EE">Every 2s · Local Real-Time</text>
+      <rect x="580" y="141" width="166" height="28" rx="14" fill="#3A1F22"/>
+      <text x="663.0" y="161" text-anchor="middle" font-size="16" font-weight="600" fill="#F46C71">Fixed Block · 4</text>
+      <text x="82" y="194" font-size="18" fill="#A3B5AE">Proxy/tunnel transport · Path stability · Process ID · State permit</text>
+    </g>
+    <g>
+      <rect x="56" y="224" width="710" height="84" rx="14" fill="#1B2320" stroke="#2A3732" stroke-width="1.2"/>
+      <rect x="64" y="236" width="5" height="60" rx="2.5" fill="#DE474D"/>
+      <rect x="82" y="239" width="44" height="28" rx="8" fill="#3A1F22"/>
+      <text x="104" y="259" text-anchor="middle" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="18" font-weight="700" fill="#F46C71">F2</text>
+      <text x="140" y="260" font-size="21" font-weight="650" fill="#EAF1EE">Every 10s · Exit Probe</text>
+      <rect x="580" y="239" width="166" height="28" rx="14" fill="#3A1F22"/>
+      <text x="663.0" y="259" text-anchor="middle" font-size="16" font-weight="600" fill="#F46C71">Fixed Block · 3</text>
+      <text x="82" y="292" font-size="18" fill="#A3B5AE">Target country · 10 restricted + offline CN CIDR · Pinned exit IP</text>
+    </g>
+    <g>
+      <rect x="56" y="322" width="710" height="84" rx="14" fill="#1B2320" stroke="#2A3732" stroke-width="1.2"/>
+      <rect x="64" y="334" width="5" height="60" rx="2.5" fill="#22A57C"/>
+      <rect x="82" y="337" width="44" height="28" rx="8" fill="#17362C"/>
+      <text x="104" y="357" text-anchor="middle" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="18" font-weight="700" fill="#38CA98">F3</text>
+      <text x="140" y="358" font-size="21" font-weight="650" fill="#EAF1EE">Every 60s · Network / Wake</text>
+      <rect x="580" y="337" width="166" height="28" rx="14" fill="#17362C"/>
+      <text x="663.0" y="357" text-anchor="middle" font-size="16" font-weight="600" fill="#38CA98">Default Block · 5</text>
+      <text x="82" y="390" font-size="18" fill="#A3B5AE">IPv6 leak · Multi-NIC DNS · Timezone · System/app locale · CLI env</text>
+    </g>
+    <g>
+      <rect x="56" y="420" width="710" height="84" rx="14" fill="#1B2320" stroke="#2A3732" stroke-width="1.2"/>
+      <rect x="64" y="432" width="5" height="60" rx="2.5" fill="#E39A29"/>
+      <rect x="82" y="435" width="44" height="28" rx="8" fill="#362913"/>
+      <text x="104" y="455" text-anchor="middle" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="18" font-weight="700" fill="#F2AE42">F4</text>
+      <text x="140" y="456" font-size="21" font-weight="650" fill="#EAF1EE">On-Demand / IP Change / TTL</text>
+      <rect x="580" y="435" width="166" height="28" rx="14" fill="#362913"/>
+      <text x="663.0" y="455" text-anchor="middle" font-size="16" font-weight="600" fill="#F2AE42">Default Warn · 10</text>
+      <text x="82" y="488" font-size="18" fill="#A3B5AE">Multi-target IP · Churn · Ecosystem · IP intel · DNS · UDP · Device</text>
+    </g>
+
+    <!-- Center Flow Bus -->
+    <g id="flow-connectors" fill="none" stroke="#4D6059" stroke-width="2" stroke-linecap="round">
+      <path d="M 766 168 L 790 168 L 790 462 L 766 462"/>
+      <line x1="766" y1="266" x2="790" y2="266"/>
+      <line x1="766" y1="364" x2="790" y2="364"/>
+      <line x1="790" y1="184" x2="812" y2="184" marker-end="url(#arrowMuted)"/>
+      <line x1="790" y1="314" x2="812" y2="314" marker-end="url(#arrowMuted)"/>
+      <line x1="790" y1="445" x2="812" y2="445" marker-end="url(#arrowMuted)"/>
+    </g>
+
+    <!-- Right: Decision Outcomes -->
+    <g>
+      <rect x="816" y="126" width="328" height="116" rx="14" fill="#25191A" stroke="#662C30" stroke-width="1.3"/>
+      <circle cx="840" cy="157" r="5.5" fill="#F46C71"/>
+      <text x="856" y="164" font-size="20" font-weight="650" fill="#F46C71">Blocking Check Failed</text>
+      <text x="840" y="198" font-size="18" fill="#EAF1EE">Blocks launch &amp; manual unlock</text>
+      <text x="840" y="226" font-size="18" fill="#B9C7C2">Stops Claude &amp; locks persistently</text>
+    </g>
+    <g>
+      <rect x="816" y="256" width="328" height="116" rx="14" fill="#1E1B2B" stroke="#4C3B78" stroke-width="1.3"/>
+      <circle cx="840" cy="287" r="5.5" fill="#B299F8"/>
+      <text x="856" y="294" font-size="20" font-weight="650" fill="#B299F8">Timeout / Unknown</text>
+      <text x="840" y="328" font-size="18" fill="#EAF1EE">Holds new launch &amp; recovery</text>
+      <text x="840" y="356" font-size="18" fill="#B9C7C2">Keeps running Claude alive</text>
+    </g>
+    <g>
+      <rect x="816" y="386" width="328" height="118" rx="14" fill="#241E15" stroke="#60451B" stroke-width="1.3"/>
+      <circle cx="840" cy="417" r="5.5" fill="#F2AE42"/>
+      <text x="856" y="424" font-size="20" font-weight="650" fill="#F2AE42">Warn-Only Rule</text>
+      <text x="840" y="458" font-size="18" fill="#EAF1EE">Zero background overhead</text>
+      <text x="840" y="486" font-size="18" fill="#B9C7C2">Shown during manual audits only</text>
+    </g>
+  </g>
+</svg>

@@ -1,184 +1,191 @@
-# Mori
+<p align="center">
+  <a href="README.md">简体中文</a> · <strong>English</strong>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#unified-environment-audit-22-checks">22 Checks</a> ·
+  <a href="#protection-lifecycle--fault-rules">Lifecycle</a> ·
+  <a href="#read-only-cli-diagnostics--testing">CLI &amp; Tests</a> ·
+  <a href="#acknowledgments">Acknowledgments</a>
+</p>
 
-[简体中文](README.md) · [English](README.en.md)
+<p align="center">
+  <img src="./assets/readme/hero-en.svg" width="100%" alt="Mori v1.0.0 — Client-independent macOS proxy guard for Claude showing the Apricot Watch emblem, 5-state menu bar postures, and 22-check unified gate matrix">
+</p>
 
-<img src="assets/icon.png" width="128" alt="Mori Apricot Watch icon">
+**Mori** is a native macOS Swift / SwiftUI desktop guard that verifies proxy routing, public exit regions, and leak exposure for **Claude Desktop** and **Claude Code**. It works with any proxy client without requiring root privileges or changing system network settings: blocking rules are verified before launch, monitored continuously while active, and enforced via process termination and persistent lockout on confirmed faults until manually recovered.
 
-A native macOS desktop app that checks the proxy environment used by Claude without depending on a particular proxy client. It provides launch checks, continuous monitoring, process termination on confirmed faults, persistent lockout, and manual recovery.
+> The current GUI is in Simplified Chinese; this README documents the exact v1.0.0 behavior and maps key interface labels.
 
-## Features
+## Why Mori
 
-- Native SwiftUI window and menu bar. The menu bar icon's center dot shows the current protection status.
-- Automatic detection of static system HTTPS proxies and actual tunnel routes.
-- Separate network and process-inspection status and event entries. Unavailable process inspection does not overwrite network results, but still blocks managed launching and recovery.
-- Exit-country validation (hard-blocking 10 restricted regions `CN/HK/MO/RU/KP/IR/SY/CU/BY/VE` plus an embedded offline APNIC mainland China IPv4 CIDR table) and optional manually pinned exit IP.
-- Protected launching and monitoring for Claude Desktop and Claude Code.
-- Confirmed faults terminate selected processes and lock protection until manual recovery.
-- Network timeouts leave existing Claude processes running while blocking new managed launches.
-- Unified 2×2 global environment gate and fingerprint audit engine (L1 real-time guard + L2 launch/recovery gate across 6 active domains and 22 checks: 8 non-overridable Hard checks + 14 Configurable `block / warn / skip` checks).
-- Five sidebar tabs (Overview, Environment Gate Audit, Exit & Rules, Protection Tests, Activity). The second tab, **Environment Gate Audit (环境门禁检测)**, displays all 22 checks with inline policy switching, per-NIC physical DNS leak auditing (`networksetup` static + `scutil --dns` scoped live), Cloudflare vs. Claude multi-target consistency, IP intelligence (Net.Coffee / custom HTTPS / local `IP2PROXY.BIN`), 4-server RFC 5389 UDP STUN, authoritative DNS leak probing, host & WebRTC-free lightweight WebKit render fingerprinting, exit history, redacted JSON export, and an "Open Site" link.
-- Overview shows a gate health summary and uses green for healthy results, red for confirmed faults, and orange for unavailable results, while retaining status-icon colors.
-- Six isolated fault simulations (including restricted regions and L2 configurable blocking), an explicitly confirmed real emergency-stop test, a read-only diagnostic CLI, and local event history.
+- **Client-independent detection**: Inspects macOS static HTTPS proxy settings and actual tunnel routes (`utun` / `tun` / `ppp` / `ipsec` / `wg`) directly—no proxy-client process inspection, config files, subscription URLs, or external-controller APIs required.
+- **Unified blocking policy & F1–F4 frequency tiers**: Consolidates 22 checks across 6 domains into binary **Block / Warn** policies (7 fixed blocking + 15 configurable; defaults to 12 blocking / 10 warn-only). Warn-only checks incur zero background overhead, while blocking rules govern both pre-launch admission and runtime enforcement.
+- **Kernel-verified process identity, no false kills on timeouts**: Resolves running Claude Desktop and Claude Code processes via `proc_pidpath` and `KERN_PROCARGS2` rather than mutable `argv[0]`, avoiding unrelated Node / Bun processes. Network timeouts or unreadable system states hold new launches and recovery while keeping running Claude sessions alive.
+- **Native, lightweight, zero third-party dependencies**: Pure Swift 5.9 + SwiftUI with a 5-state Apricot Watch menu bar indicator after closing the window. Installs no root daemon and never reads Claude passwords, cookies, or Keychain items.
 
-The current interface is in Simplified Chinese. This English README documents the same behavior.
+## Quick Start
 
-## Build and run
+Requires **macOS 13+**, **Swift 5.9+** toolchain, **Python 3**, and a network tool providing a system tunnel or static macOS HTTPS proxy (zero external package dependencies).
 
-Requires macOS 13 or later, Swift 5.9 or later, Python 3, and a network tool providing a system tunnel or a static macOS HTTPS proxy. There are no third-party package dependencies. From the project root:
+### 1. Build and launch
 
 ```sh
 bash scripts/build-app.sh
 open "dist/Mori.app"
 ```
 
-For development, use `swift run Mori`. The packaged app enables Hardened Runtime, is ad-hoc signed locally, and is not notarized. The packaging script defaults to Apple Silicon (arm64) only. Use `bash scripts/build-app.sh x86_64` for Intel or `bash scripts/build-app.sh universal` for a universal application.
+- Builds Apple Silicon (`arm64`) by default; pass `x86_64` for Intel or `universal` for a universal bundle.
+- For development runs, use `swift run Mori`. To generate DMG, PKG, and SHA-256 checksum artifacts in `dist/`, run `bash scripts/build-installer.sh arm64` (locally ad-hoc signed, not notarized).
 
-The app starts in **observation mode**: it checks the environment without terminating Claude. In **Exit & Rules (出口与规则)**, confirm the target country code and optional pinned IP, save your settings, then enable protection from **Overview (保护概览)**.
+### 2. First-run workflow
 
-**Check Now (立即检查)** on Overview refreshes the live L1 environment; **Full Audit (立即全检)** on Environment Gate Audit runs all 22 L2 gate probes. The six simulations on the test page do not change live protection state.
+1. **Starts in observation mode**: Mori monitors the environment without terminating any Claude process until you explicitly enable protection.
+2. **Confirm target region**: Open **Rules (检测规则)** to set your target country code and optional pinned exit IP (**Fill Current IP** populates the draft only—automatic checks never overwrite saved targets).
+3. **Enable protection & launch**: Return to **Overview (保护概览)**, enable protection, and launch Claude Desktop or Claude Code through Mori.
 
-Closing the window leaves the menu bar app running. Quitting stops monitoring and process enforcement. Reopening returns to observation mode while retaining any existing lockout. This version does not install a system daemon or enable launch at login.
+### 3. Managed Claude Code launch from Terminal
 
-## Naming and release protection
-
-The app, executable and release artifacts use **Mori**, with bundle ID `dev.local.mori`; the diagnostic command is `mori-diagnostics`. Existing inspection, matching, launch checks, polling intervals and emergency-stop policy retain their behavior.
-
-`scripts/build-app.sh` creates a separate source copy inside `.build/`, rewrites selected locally declared type names, and stores selected purpose-revealing string fragments in reversibly encoded form. Development sources stay readable. Property names, `CodingKeys`, enum raw values and multiline literal bodies remain intact; interpolation expressions and restored string values are preserved. The build strips debug/local symbols, maps build paths, preserves required runtime metadata, enables Hardened Runtime, signs the result, and checks the shipped identity and selected static markers. The mapping stays in `.build/release-metadata/` and is not shipped.
-
-Curl receives the same options through a bounded stdin pipe instead of exposing URLs, proxy endpoints and the User-Agent in its argument list. HTTP behavior and the on-wire User-Agent remain compatible. This is lightweight obfuscation, not an encrypted executable loader: memory, visible UI, readable logs, remaining metadata and source code can still reveal purpose. Ordinary `swift run` / `swift build` are development workflows; use the packaging script for protected releases.
-
-Quit the previous app before upgrading. On the first write, Mori moves the complete legacy `~/Library/Application Support/AgentAccountGuardian/` directory to `~/Library/Application Support/Mori/` if the new directory does not exist, preserving settings, locks, events, and legacy exit history (reading legacy `coffee-history.json` while saving new entries to `exit-history.json`). Read-only diagnostics can read legacy data without migrating it. Existing Mori state wins and is not overwritten; an incomplete destination with legacy state remaining blocks migration and writes. Existing generated launch scripts are retained; launching from Mori creates `Mori Session.command`.
-
-The managed CLI flag is now `--session-cli`; `--guarded-cli` remains accepted. `swift run AccountGuardian` and `swift run guardian-diagnostics` remain development-only compatibility products, outside the distributed app. Update paths that refer to the old app.
-
-## Installer packages
-
-Run the following command to build release DMG and PKG packages and SHA-256 checksums:
-
-    bash scripts/build-installer.sh arm64
-
-Artifacts are written to dist/ with the version and architecture in their filenames. The DMG provides drag-to-Applications installation; the PKG targets /Applications. The script also accepts x86_64 and universal. Local builds use ad-hoc app signing, an unsigned PKG, and no Apple notarization.
-
-## Protection rules
-
-| Condition | Existing Claude processes | Managed launch / manual unlock |
-| --- | --- | --- |
-| Local proxy and exit checks pass | Keep running | Allowed; an existing lock still requires manual recovery |
-| IP changes within the target country, without IP pinning | Warn and keep running | Allowed |
-| Exit country does not match | Terminate and lock | Blocked |
-| Exit hits 10 restricted countries or offline CN IPv4 table | Terminate and lock | Blocked |
-| IP pinning is enabled and the address does not match | Terminate and lock | Blocked |
-| System HTTPS proxy port explicitly refuses connections | Terminate and lock | Blocked |
-| No system HTTPS proxy and complete probe routes include a non-tunnel path | Terminate and lock | Blocked |
-| System proxy endpoint or proxy/tunnel mode changes during protection | Terminate and lock to avoid retaining the old proxy | Blocked |
-| L2 Hard check (multi-target consistency) or `block`-mode Configurable check fails/unknown | Keep running (never trips L1) | Blocked |
-| Network unavailable, exit lookup timeout, or unusable response | Keep running, show unknown, retry | Blocked |
-| Process, route, or configuration inspection is unavailable | Keep running, show unknown, retry | Blocked |
-
-IP pinning is an additional restriction; it does not override the target country. **Use Current Exit (使用当前出口)** fills the draft setting, which must then be saved. Automatic checks never change the configured country or pinned IP.
-
-Local checks run approximately every 2 seconds. Exit checks repeat approximately 10 seconds after the previous request finishes; requests have a timeout of approximately 10 seconds. Command execution and system scheduling add latency. Network and local monitoring run independently so a slow exit lookup does not block local checks.
-
-A lock remains until the user requests recovery and fresh checks pass. Changing settings, pausing protection, or reopening the app does not clear it.
-
-## Client-independent network detection
-
-- The network checks used by protection rely on macOS proxy settings and routes. They require no proxy-client process information, installation paths, configuration files, subscriptions or external controller.
-- Prefers a static macOS HTTPS proxy, checks its TCP endpoint, and explicitly routes the exit probe through that same proxy. Proxy rejection does not fall back to a direct request.
-- With no system proxy, verifies that routes to both `1.1.1.1` and `8.8.8.8` use existing `utun`, `tun`, `ppp`, `ipsec`, or `wg` interfaces. An unrelated virtual interface alone does not pass.
-- PAC/autodiscovery, SOCKS-only, HTTP-only, conflicting per-interface settings, and ambiguous bypass rules remain unknown. The native macOS proxy API confirms routing across 8 protected Claude and probe hosts. Unrelated domain/wildcard exceptions (such as `*zhihu.com`, `10.*`) and safe local/private exceptions do not block inspection. Protected-target bypasses, `0.0.0.0/0`, `::/0`, `198.18.0.0/15`, and public IP/CIDR exceptions remain conservatively blocked. Compatibility depends on network mode, not client branding.
-- Missing routes, interface transitions, and proxy timeouts wait for retry. Confirmed non-tunnel routes or connection refusal trigger a local fault.
-- Runs controlled multi-source exit trace lookups (`cloudflare.com` / `1.1.1.1` / `claude.ai` and fallback sources) over the selected transport. Path changes invalidate previous exit observations and L2 caches.
-- In system proxy mode, launch Claude Code through this app: the launcher sets proxy environment variables and clears stale proxy/bypass variables. Externally launched CLIs may ignore system settings. Desktop applications must themselves follow the system proxy; custom application proxies and routing rules need separate validation.
-
-HTTP probes use macOS's built-in `/usr/bin/curl` with a fresh connection for every request, bounded output, timeouts, and cancellation. They ignore user curl configuration files, send no cookies or account credentials, and never fall back to a direct connection after proxy rejection.
-
-## Protected applications and launching
-
-Process identity prefers the executable path returned by `proc_pidpath`, falling back to the kernel-provided executable path in `KERN_PROCARGS2` when necessary. Mutable `argv[0]` and `ps` display names never authorize termination. Matching is limited to dynamically discovered Claude Desktop applications and Claude Code installations for the current user. Unrelated Node/Bun processes are not candidates based on their names alone; npm launches must match the actual Claude Code script. Exited or zombie candidates do not block inspection.
-
-Unresolved Claude candidates are reported separately and block new managed launches/recovery without discarding verified targets. A confirmed network fault still terminates verified Claude targets; unresolved identities are never killed by name alone.
-
-Claude Desktop and Claude Code can be selected independently. Desktop discovery uses the product bundle ID, system application registration, and outer app metadata from running executables; directory and app name are not fixed. Monitoring and launching share the discovery result. CLI discovery checks the current PATH, common native/Homebrew/npm locations, and nvm/asdf/mise/fnm/Volta layouts, keeping multiple native versions observable. npm scripts are identified through the product package name and `bin.claude` declaration rather than a fixed `cli.js` filename; common Node options and scripts relative to the process working directory are supported.
-
-For shell aliases, unresolved shims or other layouts, enter a trusted `.app`, native CLI or declared npm package entry point in **Exit & Rules → Installation Location**; absolute paths and `~/` are accepted, while empty fields use automatic discovery. Product IDs, package names, and bounded installer layouts remain matching conventions, not signature authentication. Shell shims are not themselves termination targets. macOS access restrictions and unknown runtime options can still cause misses; use `mori-diagnostics --list-installations --list-processes` to verify coverage.
-
-Desktop launches use the system application API. Claude Code launches in Terminal and requests a live decision over a private local socket. The owner checks the proxy path, exit and process inventory and confirms the current settings and lock immediately before execution. Terminal uses the verified executable and script paths. Unresolved wrappers cannot receive a launch permit. Terminal determines the initial working directory. For a particular project, change directories in Terminal and run:
+In static system proxy mode, launch Claude Code through Mori so proxy environment variables are aligned and stale overrides are cleared. From any project directory, run:
 
 ```sh
 "/your/path/Mori.app/Contents/MacOS/Mori" --session-cli
 ```
 
-While protection is enabled and locked, matching processes launched elsewhere are also terminated after detection. Direct launches bypass the pre-launch gate and the original CLI remains available. Emergency termination sends TERM first, then KILL to remaining processes whose identity still matches. Work in progress may be interrupted.
+Closing the main window keeps Mori guarding from the menu bar. **Quitting Mori stops monitoring and enforcement**; reopening returns to observation mode while preserving any active lockout.
 
-## Testing
+## Unified Environment Audit (22 Checks)
 
-Use `swift run mori-diagnostics --list-processes` to inspect matched PIDs and local executable paths. It does not terminate processes or print session arguments.
+<p align="center">
+  <img src="./assets/readme/gate-architecture-en.svg" width="100%" alt="Mori unified blocking policy and F1–F4 frequency tiers diagram: 7 fixed blocking, 5 default blocking, and 10 default warn-only checks mapped to failure, unknown, and warn outcomes">
+</p>
+
+- **Dual-target exit & restricted-region defense**: Verifies both `Cloudflare` and `Claude` egress over the active transport, hard-blocking 10 restricted regions (`CN / HK / MO / RU / KP / IR / SY / CU / BY / VE`) plus an embedded offline APNIC mainland China IPv4 CIDR table.
+- **Per-NIC physical DNS leak auditing**: Combines static `networksetup` configuration, live scoped `scutil --dns` resolvers, and the offline CN CIDR table across every physical adapter (excluding bridges and Bluetooth). Active adapters using mainland CN DNS, private router DNS, public IPv6 DNS, or unverified automatic DNS fail cleanly.
+- **Pluggable IP intelligence with isolated secrets**: Defaults to Net.Coffee (`ip.net.coffee`), and can switch in **Rules (检测规则)** to a custom HTTPS endpoint, a local offline read-only `IP2PROXY.BIN` database (PX1–PX12, zero outbound I/O), or disabled.
+- **Lazy execution & anti-blind-send STUN**: Warn-only F4 rules never execute in the background or block launches. In static HTTPS proxy mode, Mori avoids blind direct UDP STUN packets by default and offers an explicit inline manual UDP test. Promoting heavy or dynamic-IP F4 rules to **Block** prompts for confirmation.
+
+<details>
+<summary>Expand full 22-check matrix (6 domains × F1–F4 frequency tiers)</summary>
+
+| Frequency Tier | Default Policy | Domain | Check ID | Check | Confirmed `fail` Condition (blocks launch & stops Claude when set to Block) |
+| --- | --- | --- | --- | --- | --- |
+| **F1 · Every 2s** | Fixed Block | Network & Proxy | `net.transport` | Proxy / tunnel connection | Proxy refuses connection, direct route, or invalid proxy setup |
+| **F1 · Every 2s** | Fixed Block | Network & Proxy | `net.path_stability` | Path stability | Proxy host/port changed or switched between proxy and tunnel |
+| **F1 · Every 2s** | Fixed Block | App & Gate State | `gate.process_integrity` | Process identification | Never blind-kills; `unknown` holds new launch and manual unlock |
+| **F1 · Real-time** | Fixed Block | App & Gate State | `gate.state_permit` | Protection state | State persistence failure or config fingerprint drift (lock/repair blocks launch) |
+| **F2 · Every 10s** | Fixed Block | Egress & Reachability | `egress.country` | Exit country match | Cloudflare or Claude egress country differs from target |
+| **F2 · Every 10s** | Fixed Block | Egress & Reachability | `egress.restricted` | Restricted region | Either exit hits 10 restricted regions or offline CN IPv4 CIDR table |
+| **F2 · Every 10s** | Fixed Block | Egress & Reachability | `egress.ip_pin` | Pinned exit IP | Pinned IP enabled and either observed exit IP mismatches |
+| **F3 · Every 60s** | Default Block | Leak Protection | `leak.ipv6` | IPv6 leak | Active physical NIC has IPv6 enabled or non-tunnel public IPv6 routing |
+| **F3 · Every 60s** | Default Block | Leak Protection | `leak.nic_dns` | Per-NIC DNS | Active NIC uses CN, private router, public IPv6, or unverified auto DNS |
+| **F3 · Every 60s** | Default Block | Locale & Device | `fp.timezone` | System & browser timezone | System or browser uses mainland China timezone, or they disagree |
+| **F3 · Every 60s** | Default Block | Locale & Device | `fp.locale_lang` | System & app locale | System or Claude prefers Simplified Chinese, or locale diverges from target |
+| **F3 · 60s / Pre-CLI** | Default Block | App & Gate State | `gate.cli_env` | Claude Code environment | Multiple CLI installations or any of 7 auth/proxy override env keys present |
+| **F4 · With Exit** | Default Warn | Egress & Reachability | `egress.consistency` | Multi-target IP consistency | Cloudflare and Claude report different public exit IPs |
+| **F4 · On IP Change** | Default Warn | Egress & Reachability | `egress.ip_churn` | Exit IP change | Observed exit IP diverges from confirmed baseline (refreshed on manual unlock) |
+| **F4 · TTL 3m** | Default Warn | Egress & Reachability | `egress.ecosystem` | Claude reachability | Core endpoints unreachable (1 failure blocks launch; 2 consecutive stop runtime) |
+| **F4 · TTL 10m** | Default Warn | IP Quality & Risk | `ip.trust_score` | IP trust score | Net.Coffee `< 25`, custom/local score hits threshold, or restricted region |
+| **F4 · TTL 10m** | Default Warn | IP Quality & Risk | `ip.risk_flags` | IP risk flags | Any VPN, proxy, Tor, crawler, abuser, or blocklist flag reported |
+| **F4 · TTL 10m** | Default Warn | IP Quality & Risk | `ip.network_type` | IP network type | Datacenter IP warns only; unreadable network type holds launch/unlock |
+| **F4 · TTL 10m** | Default Warn | Leak Protection | `leak.dns` | Authoritative DNS leak | Captured recursive resolver belongs to a restricted region |
+| **F4 · TTL 10m** | Default Warn | Leak Protection | `leak.webrtc_udp` | UDP leak (STUN) | 4-server RFC 5389 STUN exposes restricted IP or IP differing from Claude exit |
+| **F4 · TTL 30m** | Default Warn | Locale & Device | `fp.host_device` | Host device environment | VM flag, virtual GPU, or common Chinese office fonts detected |
+| **F4 · TTL 30m** | Default Warn | Locale & Device | `fp.browser_render` | Browser environment | WebRTC-free `WKWebView` detects software renderer, canvas fault, or UA mismatch |
+
+</details>
+
+## Protection Lifecycle & Fault Rules
+
+<p align="center">
+  <img src="./assets/readme/protection-lifecycle-en.svg" width="100%" alt="Mori four-stage protection lifecycle: observe and gate, active guard, graded timeout vs emergency stop, and persistent lock with manual recovery">
+</p>
+
+| Condition | Running Claude (Protection Active) | Managed Launch / Manual Unlock |
+| --- | --- | --- |
+| All blocking checks pass | Keep running | Allowed (active lock still requires manual unlock) |
+| Warn-only findings (e.g., datacenter IP, non-blocking F4 alerts) | Keep running and surface warning | Allowed |
+| Any blocking check confirms `fail` (e.g., restricted exit, country drift, proxy down, strict NIC DNS fault) | Terminate (`TERM → KILL`) and lock persistently | Blocked |
+| System proxy endpoint changes or proxy/tunnel mode switches while active | Terminate and lock persistently to avoid stale routes | Blocked |
+| Network timeout, exit lookup failure, or unreadable route/process state (`unknown`) | **Keep running**, display unknown, retry | Held / Blocked |
+
+The main window organizes everything into 5 sidebar views: **Overview (保护概览)**, **Environment Audit (环境检测)**, **Rules (检测规则)**, **Protection Tests (保护测试)** (6 isolated safe simulations + explicitly confirmed real emergency-stop test), and **Activity (事件记录)**.
+
+## Read-Only CLI Diagnostics & Testing
+
+`mori-diagnostics` is strictly read-only: it never launches or terminates Claude, never modifies proxies, DNS, or protection state, and sends zero network requests unless a network flag is passed.
+
+```sh
+# Run all 22 environment checks including per-NIC physical DNS details
+swift run mori-diagnostics --audit
+swift run mori-diagnostics --audit --json
+
+# Optional: include public exit IPs (API keys and tokens remain scrubbed)
+swift run mori-diagnostics --audit --show-ip
+swift run mori-diagnostics --network
+
+# Inspect discovered Claude installations and matched running PIDs
+swift run mori-diagnostics --list-installations
+swift run mori-diagnostics --list-processes
+```
+
+`--audit` exit codes: `0` = all blocking checks passed, `1` = blocking `fail`, `2` = blocking `unknown`. Lightweight WebKit render fingerprinting requires the GUI app.
+
+### Automated test suite & release checks
 
 ```sh
 swift test --disable-sandbox
 bash scripts/verify-discovery.sh
 bash scripts/verify-protection.sh
 bash scripts/verify-resources.sh 1000
-swift run mori-diagnostics --list-installations
-swift run mori-diagnostics --network
-swift run mori-diagnostics --audit
-swift run mori-diagnostics --audit --json
 python3 scripts/verify-release.py "dist/Mori.app"
 ```
 
-Tests cover the 2×2 unified gate rules, 10-country hard blocking and offline CN IPv4 CIDR table, multi-NIC physical DNS auditing, IP reputation providers and secret isolation, STUN/authoritative DNS leak checks, unknown network states, persistent locks, manual recovery, stale observations, process matching, identity revalidation, and real `NSWindow` + Vision OCR presentation tests. The automated termination test only terminates a disposable `/bin/sleep` child that the test itself created.
+Additional acceptance procedures are documented in [docs/testing.md](docs/testing.md) (in Chinese).
 
-`verify-protection.sh` compiles and compares obfuscated vs. unobfuscated Unicode, escape, interpolation, multiline string, and Codable fixtures before running the full Release test suite against the obfuscated copy. Release verification checks Mori metadata, selected static markers, Hardened Runtime signing, and excluded development files.
+## Limitations & Security Boundaries
 
-Diagnostics do not launch or terminate Claude and do not write protection state. With no network-diagnostic flags, they send no network requests. `--network` runs controlled multi-source exit trace lookups; `--audit` runs the full L1+L2 unified environment gate audit (all 22 checks + per-NIC physical DNS details; exit code `0` = allow, `1` = blocking `fail`, `2` = blocking `unknown`; combine with `--json` for unified redacted JSON output). Public IPs remain hidden unless `--show-ip` is supplied (API keys and bearer tokens are always scrubbed).
+- **Process-level emergency stop, not a firewall**: A detection window exists between a fault and process termination (~2s local, ~10s exit, plus scheduling and timeouts). Protection is inactive when Mori is quit, killed, or while macOS sleeps.
+- **Explicit availability trade-off**: Keeping running Claude processes alive during network timeouts (`unknown`) is deliberate and does not guarantee zero direct packets during transient faults. IP pinning and auditing do not replace full network or container isolation.
+- **Honest fail-closed semantics**: Empty authoritative DNS results, zero STUN responses, or missing reputation fields evaluate to `warn` or `unknown`—never `pass`.
+- **No system mutation or credential access**: Mori never modifies system proxy, DNS, IPv6, or timezone settings, does not implement multi-account switching or root daemons, and never reads Claude passwords, cookies, or Keychain items.
+- **Isolated state & redacted exports**: State and event logs live under `~/Library/Application Support/Mori/` (dir `0700`, files `0600`). Custom HTTPS endpoints require `https://`; optional API keys are stored separately in `audit-secrets.json` bound to the exact URL, sent solely via `/usr/bin/curl` stdin headers with redirects disabled, and all diagnostic exports automatically scrub public IPs, bearer tokens, and secrets.
 
-The **Protection Tests (保护测试)** page offers:
+<details>
+<summary>Expand: Network routing, process discovery, release build protection &amp; project structure</summary>
 
-1. **Safe simulation:** network timeout, country drift, pinned-IP mismatch, proxy exit, restricted region (CN/HK), and L2 configurable block. Uses the real L1/L2 policy and lock model with isolated state and no process termination. This does not replace testing actual network failures.
-2. **Real emergency-stop test:** after protection is enabled, explicit confirmation terminates the selected real Claude processes and locks protection. Save your work first. Return to Overview to check and unlock afterward.
+### Network routing & process discovery
 
-Additional acceptance steps and verification results are in [docs/testing.md](docs/testing.md) and [docs/verification.md](docs/verification.md), currently in Chinese.
+- **Proxy & tunnel verification**: Prefers a static macOS HTTPS proxy, verifies TCP reachability, and routes exit probes explicitly through that proxy (never falling back to direct). Without a system proxy, confirms routes to both `1.1.1.1` and `8.8.8.8` traverse live tunnel interfaces. Native macOS proxy APIs validate all 8 core Claude and probe hosts; unrelated domain/local private exceptions do not block inspection, while protected-target bypasses, `0.0.0.0/0`, `::/0`, `198.18.0.0/15`, and public CIDR exceptions remain conservatively blocked. PAC, SOCKS-only, HTTP-only, and conflicting per-interface setups remain `unknown`.
+- **Application discovery**: Discovers Claude Desktop via bundle ID, Launch Services, and running bundle metadata; discovers Claude Code across `PATH`, native versioned directories, Homebrew, npm (`package.json` `bin.claude`), and nvm / asdf / mise / fnm / Volta, with optional manual path overrides in **Rules (检测规则)**. Managed CLI sessions request a live launch permit over a private local socket; emergency termination re-verifies kernel executable paths before signaling.
 
-## Unified environment gate audit (22 checks)
+### Release build protection & migration
 
-Mori uses a unified **2×2 global gate architecture**:
+- `scripts/build-app.sh` compiles from an isolated copy in `.build/` with reversible obfuscation for selected internal types and purpose-revealing literals (keeping persisted keys, `CodingKeys`, and enum raw values intact), strips debug/local symbols, maps build paths, and signs with Hardened Runtime. HTTP probes pass `/usr/bin/curl` options through a bounded stdin pipe so command arguments do not expose URLs, proxies, or User-Agent strings. Mappings stay in `.build/release-metadata/` and are never shipped. This is lightweight static obfuscation, not an encrypted runtime packer.
+- On the first write, if `~/Library/Application Support/Mori/` does not exist yet while legacy `AgentAccountGuardian/` is present, Mori migrates settings, lockouts, events, and exit history (`coffee-history.json` is read compatibly while new records write to `exit-history.json`). Read-only diagnostics never migrate data.
 
-- **L1 Real-Time Guard (2s local / 10s exit):** 7 Hard checks enforcing live process termination and persistent lock on confirmed hazards (proxy/tunnel transport, path stability, target country, 10 restricted countries + offline CN IPv4, pinned IP, process integrity, state permit).
-- **L2 Launch & Recovery Gate (6 active domains, 22 checks):** 1 L2 Hard check (Cloudflare vs. Claude multi-target egress consistency) plus 14 Configurable checks (`block / warn / skip`, switchable via presets or inline) covering ecosystem reachability, IP churn, IP trust score / risk flags / residential vs. datacenter type, active physical NIC IPv6, **multi-NIC physical DNS leak auditing (`networksetup` static + `scutil --dns` scoped live)**, authoritative DNS leak probing, 4-server RFC 5389 UDP STUN, timezone/locale/host device & WebRTC-free lightweight WebKit render fingerprinting, and CLI multi-install & 7 auth override env key checks.
-- **Cold-start tiering & bound caching:** Cold start runs only L1 + zero-latency local checks without firing third-party probes. Entering the **Environment Gate Audit** tab or running a managed launch/recovery executes all 22 checks concurrently within an 18s budget. Caches are keyed by `(configFingerprint, transport, exitIP)` and invalidate immediately on policy, path, exit IP, or system wake changes. Skipped configurable checks perform zero probe invocations; Hard checks cannot be downgraded or skipped.
-- **Anti-blind-send STUN & multi-NIC DNS:** In static system HTTPS proxy mode, STUN does not blind-send direct UDP packets by default (it reports a warning and provides an inline manual force-probe button). Physical DNS auditing inspects every active and standby `en*` physical service (including multiple services on the same port), with an optional strict mode that elevates private router DNS and public IPv6 DNS to failures.
-- **CLI audit:** `swift run mori-diagnostics --audit` and `swift run mori-diagnostics --audit --json` provide read-only terminal access to all 22 checks and per-NIC DNS details (WebKit render fingerprinting requires the GUI app).
-
-## Project structure
+### Project structure
 
 ```text
-Sources/MoriCore/          Inspection, process matching, policy, persistence
-Sources/MoriApp/           SwiftUI interface, monitoring, protected launches
-Sources/MoriDiagnostics/   Read-only diagnostic CLI
-Tests/MoriCoreTests/       Policy and process termination tests
-scripts/                      App packaging and icon rendering
-packaging/                    macOS bundle metadata
-assets/                       README icon
-docs/                         Requirements, test procedures, verification notes
+Sources/MoriCore/          Network/exit/leak probes, process identity, unified gate policy & storage
+Sources/MoriApp/           SwiftUI window, 5-state menu bar, background loops & managed launches
+Sources/MoriDiagnostics/   Read-only diagnostic CLI (mori-diagnostics)
+Tests/MoriCoreTests/       Gate policy, migration, isolation & safe process termination tests
+Tests/MoriAppTests/        UI presentation, lifecycle & NSWindow verification tests
+scripts/                   Release packaging, obfuscation, verification & icon scripts
+packaging/                 macOS Info.plist and installer metadata
+assets/                    App icon and pure SVG README visual modules
+docs/                      Specs, testing procedures & design notes
 ```
 
-The source repository excludes `.build/`, `dist/`, personal protection settings, and runtime logs. Build the application locally using the commands above.
-
-## Data and limitations
-
-Settings and lock state are stored in `~/Library/Application Support/Mori/state.json`. Events are stored in `events.json` in the same directory, with up to 200 entries. The directory uses mode 0700 and files use 0600. Settings contain the expected IP and last observed IP; events do not record account credentials, subscription URLs, or complete process arguments. The app does not read Claude passwords, cookies, or Keychain items.
-
-This is process-level protection, not a firewall. Packets may be sent between a fault and process termination. Protection is unavailable when the app is not running, is forcibly stopped, or the system is asleep. Continuing to run during an unknown network state is an intentional availability trade-off, not a guarantee against direct connections.
-
-IP intelligence defaults to Net.Coffee (`ip.net.coffee`), and can be switched in **Exit & Rules** to a custom HTTPS endpoint, a local offline `IP2PROXY.BIN` database (read-only PX1–PX12 parsing with zero network I/O), or disabled. External reputation lookups send only the observed public exit IP—never Claude credentials or analytics events. Custom HTTPS endpoints require `https://`; optional API keys are stored separately in mode `0600` `audit-secrets.json` bound to the exact endpoint URL, sent exclusively via `/usr/bin/curl` stdin headers with automatic redirects disabled whenever custom headers are attached, and never written to `state.json`, `events.json`, or diagnostic exports.
-
-Following honest fail-closed semantics, empty authoritative DNS responses, zero STUN responses (unless the user explicitly declares UDP blocked by node policy), and missing risk-flag fields evaluate to `warn` or `unknown`—never `pass`. Lightweight `WKWebView` render fingerprinting runs locally in a non-persistent data store without remote navigation or WebRTC, measuring UA/Client Hints, a 4×4 WebGL shader, and a 96×32 Canvas 2D check. CLI environment hygiene checks only for the presence of 7 auth-override variable names and never reads or logs their values.
-
-Local exit history is stored in `exit-history.json` (retaining up to 20 entries for 48h churn tracking and displaying up to 6 entries deduplicated over 24h; legacy `coffee-history.json` is read compatibly and can be cleared from the tab). Diagnostic exports from the GUI or `mori-diagnostics --audit --json` automatically redact public IPv4/IPv6 addresses, bearer tokens, and configured secrets.
-
-Cloudflare's country classification may differ from the service provider's. A probe validates only that request's path; Mori does not modify system proxies, DNS, IPv6, or timezone settings, nor does it implement multi-account switching or a root daemon. IP pinning and environment auditing are not substitutes for full network/container isolation.
+</details>
 
 ## Acknowledgments
 
-The launch-check and emergency-stop ideas were inspired by [YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher). This is an independent Swift / SwiftUI implementation, not a complete port. It does not guarantee that an account will remain unrestricted.
+Mori's architecture and environment audit rules draw inspiration from the following open-source projects and network diagnostics services:
+
+- **[YOURSJEYO/claude-switcher](https://github.com/YOURSJEYO/claude-switcher)** — Inspired the pre-launch gate and runtime emergency-stop approach, native 4-server RFC 5389 UDP STUN probing, active physical NIC IPv6 scanning, 48-hour exit IP churn tracking, host device/font & Claude Code auth-override environment checks, custom HTTPS reputation headers, and redacted diagnostic exports.
+- **[Lee-xeo/Claude-Cage](https://github.com/Lee-xeo/Claude-Cage)** — Inspired SHA-256 config-fingerprint drift binding, staggered multi-source egress probing and multi-target consistency checks, embedded offline APNIC mainland China IPv4 CIDR blocking, honest fail-closed verdicts, UA / Client Hints / WebGL / Canvas rendering validation, and read-only local `IP2PROXY.BIN` parsing.
+- **[Net.Coffee](https://ip.net.coffee/claude/)** — Default IP trust-score and risk-flag service, 10-country restricted region reference list, and random-subdomain authoritative DNS leak probe reference.
+- **[IP2Location / IP2Proxy LITE](https://lite.ip2location.com/)** — Optional offline proxy database format (`IP2PROXY.BIN` PX1–PX12) for zero-network local lookups.
+
+> Mori is an independent native macOS Swift / SwiftUI implementation, not a port or fork of the projects above. Local environment checks and process enforcement do not alter server-side risk decisions and do not guarantee that an account will remain unrestricted.

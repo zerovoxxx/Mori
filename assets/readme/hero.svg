@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="440" viewBox="0 0 1200 440"
+     role="img" aria-labelledby="title desc">
+  <title id="title">Mori — 不绑定代理客户端的 macOS Claude 代理守卫</title>
+  <desc id="desc">Mori 梅紫守望图标、5 态菜单栏守望指示，以及 22 项统一环境门禁矩阵与隧道出口状态。</desc>
+
+  <defs>
+    <linearGradient id="plumTile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#41314F"/>
+      <stop offset="100%" stop-color="#251B33"/>
+    </linearGradient>
+    <radialGradient id="plumGlow" cx="10%" cy="18%" r="42%">
+      <stop offset="0%" stop-color="#4B3460" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#141917" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="pineGlow" cx="92%" cy="12%" r="36%">
+      <stop offset="0%" stop-color="#12856D" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#141917" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="canvasClip">
+      <rect x="1" y="1" width="1198" height="438" rx="24"/>
+    </clipPath>
+  </defs>
+
+  <g font-family='-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif'>
+    <!-- Sentinel Dark Canvas -->
+    <rect x="1" y="1" width="1198" height="438" rx="24" fill="#141917"/>
+    <g clip-path="url(#canvasClip)">
+      <rect x="0" y="0" width="1200" height="440" fill="url(#plumGlow)"/>
+      <rect x="0" y="0" width="1200" height="440" fill="url(#pineGlow)"/>
+    </g>
+    <rect x="1" y="1" width="1198" height="438" rx="24" fill="none" stroke="#2A3732" stroke-width="1.5"/>
+
+    <!-- Left: Identity & Promise -->
+    <g id="identity-block">
+      <!-- Apricot Watch Icon -->
+      <rect x="56" y="52" width="84" height="84" rx="21" fill="url(#plumTile)" stroke="#5B456F" stroke-width="1.2"/>
+      <path d="M 71.89 89.06 C 86.71 69.80, 109.29 69.80, 124.11 89.06" fill="none" stroke="#F8AE81" stroke-width="6.70" stroke-linecap="round" opacity="1.0"/>
+      <path d="M 71.89 98.94 C 86.71 118.20, 109.29 118.20, 124.11 98.94" fill="none" stroke="#E68470" stroke-width="6.70" stroke-linecap="round" opacity="1.0"/>
+      <circle cx="98.00" cy="94.00" r="10.78" fill="#FFCB9E"/>
+
+      <!-- Wordmark + Version -->
+      <text x="160" y="102" font-size="56" font-weight="700" fill="#EAF1EE" letter-spacing="-1.2">Mori</text>
+      <rect x="292" y="72" width="86" height="30" rx="15" fill="#1F2C27" stroke="#2F463D" stroke-width="1"/>
+      <text x="335" y="93" text-anchor="middle" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="16" font-weight="600" fill="#2EC7A3">v1.0.0</text>
+      <text x="160" y="132" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="17" fill="#8EA19A">macOS 13+ · 原生 SwiftUI · 零第三方依赖</text>
+
+      <!-- Value Proposition -->
+      <text x="56" y="198" font-size="28" font-weight="650" fill="#EAF1EE">不绑定代理客户端的 Claude 代理守卫</text>
+      <text x="56" y="236" font-size="20" fill="#A3B5AE">启动前 22 项环境检查 · 确诊异常立即停止并锁定</text>
+
+      <!-- 5-State Menu Bar Postures -->
+      <rect x="56" y="274" width="576" height="116" rx="16" fill="#1B2320" stroke="#2A3732" stroke-width="1.2"/>
+      <text x="78" y="304" font-size="16" font-weight="600" fill="#8EA19A" letter-spacing="0.4">菜单栏 5 态守望图标</text>
+      <path d="M 103.64 335.04 C 109.52 327.40, 118.48 327.40, 124.36 335.04" fill="none" stroke="#F3EFF5" stroke-width="2.66" stroke-linecap="round" opacity="1.0"/>
+      <path d="M 103.64 338.96 C 109.52 346.60, 118.48 346.60, 124.36 338.96" fill="none" stroke="#F3EFF5" stroke-width="2.66" stroke-linecap="round" opacity="1.0"/>
+      <circle cx="114.00" cy="337.00" r="4.28" fill="#32D09D"/>
+      <path d="M 217.64 335.04 C 223.52 327.40, 232.48 327.40, 238.36 335.04" fill="none" stroke="#F3EFF5" stroke-width="2.66" stroke-linecap="round" opacity="1.0"/>
+      <path d="M 217.64 338.96 C 223.52 346.60, 232.48 346.60, 238.36 338.96" fill="none" stroke="#F3EFF5" stroke-width="2.66" stroke-linecap="round" opacity="1.0"/>
+      <circle cx="228.00" cy="337.00" r="4.28" fill="#F5B342"/>
+      <path d="M 333.64 335.04 C 339.52 327.40, 348.48 327.40, 354.36 335.04" fill="none" stroke="#F3EFF5" stroke-width="2.66" stroke-linecap="round" opacity="1.0"/>
+      <path d="M 333.64 338.96 C 339.52 346.60, 348.48 346.60, 354.36 338.96" fill="none" stroke="#F3EFF5" stroke-width="2.66" stroke-linecap="round" opacity="1.0"/>
+      <circle cx="344.00" cy="337.00" r="4.28" fill="#F7646A"/>
+      <rect x="428.0" y="321.0" width="64" height="32" rx="8" fill="#3B1F24" stroke="#6E3036" stroke-width="1"/>
+      <path d="M 450.38 335.18 C 455.84 328.08, 464.16 328.08, 469.62 335.18" fill="none" stroke="#FF797E" stroke-width="2.47" stroke-linecap="round" opacity="1.0"/>
+      <path d="M 450.38 338.82 C 455.84 345.92, 464.16 345.92, 469.62 338.82" fill="none" stroke="#FF797E" stroke-width="2.47" stroke-linecap="round" opacity="1.0"/>
+      <path d="M 457.22 334.22 L 462.78 339.78 M 462.78 334.22 L 457.22 339.78" fill="none" stroke="#FF797E" stroke-width="2.47" stroke-linecap="round"/>
+      <path d="M 563.64 335.04 C 569.52 327.40, 578.48 327.40, 584.36 335.04" fill="none" stroke="#F3EFF5" stroke-width="2.66" stroke-linecap="round" opacity="0.54"/>
+      <path d="M 563.64 338.96 C 569.52 346.60, 578.48 346.60, 584.36 338.96" fill="none" stroke="#F3EFF5" stroke-width="2.66" stroke-linecap="round" opacity="0.54"/>
+      <circle cx="574.00" cy="337.00" r="3.58" fill="none" stroke="#8EA19A" stroke-width="2.13"/>
+      <text x="114" y="375" text-anchor="middle" font-size="16" font-weight="500" fill="#C6D3CE">保护中</text>
+      <text x="228" y="375" text-anchor="middle" font-size="16" font-weight="500" fill="#C6D3CE">提醒</text>
+      <text x="344" y="375" text-anchor="middle" font-size="16" font-weight="500" fill="#C6D3CE">启动拦截</text>
+      <text x="460" y="375" text-anchor="middle" font-size="16" font-weight="500" fill="#FF797E">已锁定</text>
+      <text x="574" y="375" text-anchor="middle" font-size="16" font-weight="500" fill="#C6D3CE">观察中</text>
+    </g>
+
+    <!-- Right: Live Gate Sentinel Card -->
+    <g id="sentinel-card">
+      <rect x="660" y="52" width="484" height="338" rx="18" fill="#1B2320" stroke="#2A3732" stroke-width="1.4"/>
+
+      <!-- Card Header -->
+      <circle cx="692" cy="90" r="6.5" fill="#38CA98"/>
+      <text x="710" y="97" font-size="22" font-weight="650" fill="#EAF1EE">保护运行中</text>
+      <rect x="944" y="73" width="176" height="32" rx="16" fill="#17362C" stroke="#255B49" stroke-width="1"/>
+      <text x="1032.0" y="95" text-anchor="middle" font-size="16" font-weight="600" fill="#38CA98">阻断项 12/12 通过</text>
+      <line x1="684" y1="124" x2="1120" y2="124" stroke="#26342F" stroke-width="1.2"/>
+
+      <!-- 22-Cell Gate Pulse Matrix -->
+      <text x="684" y="153" font-size="18" font-weight="600" fill="#C6D3CE">22 项统一环境门禁矩阵</text>
+      <rect x="684.0" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <circle cx="692.0" cy="182" r="2.7" fill="#FFFFFF" opacity="0.92"/>
+      <rect x="703.5" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <circle cx="711.5" cy="182" r="2.7" fill="#FFFFFF" opacity="0.92"/>
+      <rect x="723.0" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <circle cx="731.0" cy="182" r="2.7" fill="#FFFFFF" opacity="0.92"/>
+      <rect x="742.5" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <circle cx="750.5" cy="182" r="2.7" fill="#FFFFFF" opacity="0.92"/>
+      <rect x="762.0" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <circle cx="770.0" cy="182" r="2.7" fill="#FFFFFF" opacity="0.92"/>
+      <rect x="781.5" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <circle cx="789.5" cy="182" r="2.7" fill="#FFFFFF" opacity="0.92"/>
+      <rect x="801.0" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <circle cx="809.0" cy="182" r="2.7" fill="#FFFFFF" opacity="0.92"/>
+      <line x1="824" y1="168" x2="824" y2="196" stroke="#475A53" stroke-width="1.5" stroke-linecap="round"/>
+      <rect x="831.0" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="850.5" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="870.0" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="889.5" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="909.0" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="928.5" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="948.0" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="967.5" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="987.0" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="1006.5" y="168" width="16" height="28" rx="4.5" fill="#E39A29"/>
+      <rect x="1026.0" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="1045.5" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="1065.0" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="1084.5" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <rect x="1104.0" y="168" width="16" height="28" rx="4.5" fill="#22A57C"/>
+      <text x="684" y="220" font-size="16" fill="#8EA19A">白点 · 7 项固定阻断</text>
+      <text x="1120" y="220" text-anchor="end" font-size="16" fill="#8EA19A">右侧 · 15 项可切换阻断 / 告警</text>
+      <line x1="684" y1="238" x2="1120" y2="238" stroke="#26342F" stroke-width="1.2"/>
+
+      <!-- Real Telemetry Rows -->
+      <text x="684" y="274" font-size="18" fill="#8EA19A">网络路径</text>
+      <text x="1120" y="274" text-anchor="end" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="18" fill="#EAF1EE">utun4 隧道 · 8 核心域</text>
+
+      <text x="684" y="316" font-size="18" fill="#8EA19A">公网出口</text>
+      <text x="1120" y="316" text-anchor="end" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="18" font-weight="600" fill="#38CA98">JP · 203.0.113.42</text>
+
+      <text x="684" y="358" font-size="18" fill="#8EA19A">受保护进程</text>
+      <text x="1120" y="358" text-anchor="end" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="18" fill="#EAF1EE">Claude Desktop · Code</text>
+    </g>
+  </g>
+</svg>
