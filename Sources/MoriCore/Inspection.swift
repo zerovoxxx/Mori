@@ -273,7 +273,7 @@ public enum ProcessInspector {
                                associated: [Int32: UInt64] = [:]) -> ProcessInspection {
         let rows = systemRows()
         var result = inspect(rows.processes, settings: settings, installations: installations, associated: associated)
-        if !rows.complete { result.failureReason = "系统进程列表不完整，等待重新检查。" }
+        if !rows.complete { result.failureReason = "部分进程尚未确认，请重新检测" }
         // Retain unresolved associations across incomplete samples, but never across PID reuse.
         result.associated = associated.filter { pid, stamp in
             if let info = info(pid: pid) { return start(info) == stamp && info.pbi_status != UInt32(SZOMB) }
@@ -282,7 +282,7 @@ public enum ProcessInspector {
         if !result.associated.isEmpty {
             let listed = Set(rows.processes.map(\.pid))
             if result.associated.keys.contains(where: { !listed.contains($0) }) {
-                result.failureReason = "有正在运行的 Claude 进程待确认。"
+                result.failureReason = "有运行中的 Claude 进程待确认，请重新检测"
             }
         }
         for target in result.targets {
@@ -294,7 +294,7 @@ public enum ProcessInspector {
     static func inspect(_ processes: [ProcessIdentity]?, settings: MoriSettings,
                         installations: ClaudeInstallations?, associated: [Int32: UInt64] = [:]) -> ProcessInspection {
         guard let processes else {
-            return ProcessInspection(targets: [], failureReason: "无法检查正在运行的进程，新启动已拦截。")
+            return ProcessInspection(targets: [], failureReason: "无法检查运行中的进程，暂不能启动 Claude，请重新检测")
         }
         let matchingInstallations = installations?.includingRunningDesktopApplications(from: processes)
             ?? InstallationDiscovery.discover(settings: settings, processes: processes)
@@ -302,7 +302,7 @@ public enum ProcessInspector {
                               arguments: arguments, lifecycle: lifecycle, workingDirectory: workingDirectory,
                               associated: associated)
         if settings.protectCLI && matchingInstallations.incomplete {
-            result.failureReason = "尚未确认 Claude 的所有安装位置，新启动已拦截。"
+            result.failureReason = "暂不能启动 Claude，请检查安装位置后重新检测"
         }
         return result
     }
@@ -314,6 +314,17 @@ public struct StopReport {
     public var gone = 0
     public var changed = 0
     public var unreadable = 0
+
+    public var summary: String {
+        var results: [String] = []
+        if stopped > 0 { results.append("已停止 \(stopped) 个 Claude 进程") }
+        if gone > 0 { results.append("\(gone) 个进程已自行退出") }
+        if changed > 0 { results.append("\(changed) 个进程已更换，未对其执行停止操作") }
+        if unreadable > 0 { results.append("\(unreadable) 个进程无法确认，请检查 Claude 是否仍在运行") }
+        if failed > 0 { results.append("\(failed) 个进程未能停止，请手动退出") }
+        return results.isEmpty ? "未发现运行中的 Claude 进程" : results.joined(separator: "，")
+    }
+
     public init() {}
 }
 

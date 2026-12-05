@@ -916,6 +916,9 @@ final class IPIntelligenceAndLeakTests: XCTestCase {
         guard case .unreadable(let msg) = result else {
             return XCTFail("Expected .unreadable for corrupt audit-secret.json, got \(result)")
         }
+        XCTAssertEqual(msg, "已保存的密钥文件损坏，请重新输入并保存")
+        // The original unreadable-key digest is a stored permit input.
+        XCTAssertEqual(store.secretDigest(for: target), "66a27e9f9e80b371d4fa5f8e51493fa4f9d453f5e0a40aa991a0ce22ff8b34cc")
         XCTAssertFalse(msg.isEmpty)
         XCTAssertFalse(store.secretDigest(for: target).isEmpty, "Corrupt secret file digest must differ from notConfigured")
     }

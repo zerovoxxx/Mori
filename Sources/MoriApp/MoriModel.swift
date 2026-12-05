@@ -28,14 +28,32 @@ enum MoriPage: String, CaseIterable, Sendable {
         case .activity: return "clock"
         }
     }
+}
+
+enum MoriSimulationScenario: String, CaseIterable, Identifiable, Sendable {
+    case networkTimeout, multiTargetMismatch, restrictedRegion, ipMismatch, proxyDisconnected, nicDNSAnomaly
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .networkTimeout: return "网络超时"
+        case .multiTargetMismatch: return "多站点出口不一致"
+        case .restrictedRegion: return "出口位于受限地区"
+        case .ipMismatch: return "出口 IP 不匹配"
+        case .proxyDisconnected: return "代理中断"
+        case .nicDNSAnomaly: return "网卡 DNS 异常"
+        }
+    }
 
     var subtitle: String {
         switch self {
-        case .overview: return "查看当前保护状态并安全启动 Claude"
-        case .environmentGate: return "检查代理、出口 IP、防泄露与本机环境（共 22 项）"
-        case .settings: return "设置目标地区、出口 IP 与保护对象"
-        case .tests: return "模拟异常触发流程，或测试真实急停锁定"
-        case .activity: return "查看保护状态变化、拦截与恢复记录"
+        case .networkTimeout: return "等待网络恢复，已运行的 Claude 继续运行"
+        case .multiTargetMismatch: return "出口地区不一致时停止 Claude 并锁定"
+        case .restrictedRegion: return "发现受限出口时停止 Claude 并锁定"
+        case .ipMismatch: return "出口与指定地址不同时停止 Claude 并锁定"
+        case .proxyDisconnected: return "代理断开时停止 Claude 并锁定"
+        case .nicDNSAnomaly: return "网卡 DNS 异常时停止 Claude 并锁定，修复后手动解锁"
         }
     }
 }
@@ -161,14 +179,15 @@ struct ProtectionProbes {
 @MainActor
 final class MoriModel: ObservableObject {
     @Published private(set) var state = ProtectionState()
-    @Published private(set) var local: LocalHealth = .unknown("正在读取系统代理与路由状态…")
+    @Published private(set) var local: LocalHealth = .unknown("正在检测网络连接…")
     @Published private(set) var processHealth: ProcessHealth = .unknown("正在读取受保护进程…")
     @Published private(set) var transport: NetworkTransport?
     @Published private(set) var desktopAvailable: Bool?
     @Published private(set) var cliAvailable: Bool?
     @Published private(set) var exit: ExitHealth = .unknown("正在检测出口…")
     @Published var events: [MoriEvent] = []
-    @Published var notice = ""
+    @Published private(set) var notice = ""
+    @Published private(set) var noticeIsError = false
     @Published private(set) var checking = false
     @Published private(set) var stopping = false
     @Published private(set) var savingError: String?
@@ -288,7 +307,7 @@ final class MoriModel: ObservableObject {
         self.historyStore = ExitHistoryStore(directory: resolvedDir)
         let localBrowserProbe = self.browserProbe
         let resolvedAuditProbes = probes.auditProbes ?? GateAuditRunner.Probes.live(secretDirectory: resolvedDir) { [weak localBrowserProbe] in
-            guard let localBrowserProbe else { return .failure("浏览器探测实例已释放") }
+            guard let localBrowserProbe else { return .failure("浏览器检测已中断，请重试") }
             return await localBrowserProbe.inspect()
         }
         self.auditRunner = GateAuditRunner(probes: resolvedAuditProbes)
@@ -302,8 +321,16 @@ final class MoriModel: ObservableObject {
             try writer?.save(state)
         } catch {
             needsRepair = true
-            state.lockedReason = writer == nil ? "无法取得保护状态写入权，请使用主实例。" : "原有设置需要修复，请重新保存设置后检查并解锁。"
-            savingError = error.localizedDescription
+            let message: String
+            if let posix = error as? POSIXError, writer == nil, [.EWOULDBLOCK, .EAGAIN].contains(posix.code) {
+                message = "无法保存保护状态，请使用已打开的 Mori 窗口。"
+            } else if writer == nil {
+                message = "无法保存保护状态，请检查磁盘空间和目录权限后重试。"
+            } else {
+                message = "原有设置需要修复，请重新保存设置后检查并解锁。"
+            }
+            state.lockedReason = message
+            savingError = message
         }
 
         let loadedHistory = historyStore.load()
@@ -320,13 +347,13 @@ final class MoriModel: ObservableObject {
             events = []
         } catch {
             canWriteEvents = false
-            notice = "事件文件无法读取，原件已保留。本次事件将在窗口中显示。"
+            showNotice("无法读取事件记录，原文件已保留。本次记录仅在窗口中显示。", isError: true)
         }
 
         self.auditReport = AuditEvaluator.evaluate(settings: state.settings, snapshot: makeAuditBaseSnapshot())
 
         guard let writer else { return }
-        record("应用已打开。监控处于观察模式，启用保护后才会执行急停。", category: .policy, level: .info)
+        record("Mori 已启动（观察模式，暂不自动停止 Claude）", category: .policy, level: .info)
         guard startMonitoring else { return }
         do {
             gate = try SessionGate(store: store, writer: writer, terminalOverride: { [weak self] permit, pid in
@@ -337,7 +364,7 @@ final class MoriModel: ObservableObject {
                 await self?.authorizeCLI(pid: pid)
             }
         } catch {
-            notice = "无法检查终端启动许可（\(error.localizedDescription)）"
+            showNotice("终端保护通道启动失败，重启 Mori 后再试。", isError: true)
         }
         localTask = Task { [weak self] in
             while !Task.isCancelled && self != nil {
@@ -427,7 +454,7 @@ final class MoriModel: ObservableObject {
             record("已更新自定义 IP 信誉服务的密钥。", category: .policy, level: .info)
             return true
         } catch {
-            notice = error.localizedDescription
+            showNotice((error as? StateStoreError)?.errorDescription ?? "服务密钥保存失败，请检查目录权限后重试", isError: true)
             return false
         }
     }
@@ -438,13 +465,13 @@ final class MoriModel: ObservableObject {
             invalidateAuditCache()
             record("已清除自定义 IP 信誉服务的密钥。", category: .policy, level: .warn)
         } catch {
-            notice = error.localizedDescription
+            showNotice("服务密钥清除失败，请检查目录权限后重试", isError: true)
         }
     }
 
     var networkStatus: LocalHealth {
         if case .unsafe = local { return local }
-        return recent(localChecked, seconds: 8) ? local : .unknown("等待新的代理检查结果。")
+        return recent(localChecked, seconds: 8) ? local : .unknown("代理连接待检测")
     }
 
     var processStatus: ProcessHealth {
@@ -455,7 +482,7 @@ final class MoriModel: ObservableObject {
 
     private func connectionDecision(acceptCurrentIP: Bool = false) -> Decision {
         let exitIsRecent = recent(exitChecked, seconds: 25)
-        let observed = exitIsRecent ? exit : .unknown("等待新的出口检测结果。")
+        let observed = exitIsRecent ? exit : .unknown("出口待检测")
         return MoriPolicy.evaluate(settings: state.settings, local: networkStatus, exit: observed,
                                    processes: processStatus, previousIP: acceptCurrentIP ? nil : state.lastIP,
                                    consistency: exitIsRecent ? lastAuditSnapshot.consistency : nil,
@@ -463,14 +490,14 @@ final class MoriModel: ObservableObject {
     }
 
     var detectionTimeText: String {
-        if auditRunning || checking || validating { return "正在检测环境…" }
+        if auditRunning || checking || validating { return "正在检测…" }
         if let lastFullAuditAt {
             let time = Self.detectionTimeFormat.string(from: lastFullAuditAt)
             return "上次检测 \(time)" + (auditStale ? " · 建议重新检测" : "")
         }
-        guard localChecked != nil else { return "等待检测" }
+        guard localChecked != nil else { return "待检测" }
         let time = Self.detectionTimeFormat.string(from: auditReport.completedAt)
-        return "基础检查 \(time)"
+        return "快速检查 \(time)"
     }
 
     private static let detectionTimeFormat: DateFormatter = {
@@ -481,8 +508,8 @@ final class MoriModel: ObservableObject {
     }()
 
     var protectionStatusDescription: String {
-        if state.lockedReason != nil { return "已触发保护锁定" }
-        return state.enabled ? "后台持续监测中" : "仅监测，不自动急停"
+        if state.lockedReason != nil { return "保护已锁定" }
+        return state.enabled ? "正在后台监测" : "仅监测，不停止 Claude"
     }
 
     var displayedHistory: [ExitHistoryEntry] {
@@ -593,7 +620,7 @@ final class MoriModel: ObservableObject {
         if recent(exitChecked, seconds: 25) {
             snapshot.exit = exit
         } else {
-            snapshot.exit = .unknown("等待新的出口检测结果。")
+            snapshot.exit = .unknown("出口待检测")
             snapshot.consistency = nil
         }
         snapshot.confirmCurrentIPAsBaselineForRecovery = ignoreLockForRecovery
@@ -619,6 +646,15 @@ final class MoriModel: ObservableObject {
         auditReport = updated
     }
 
+    func showNotice(_ message: String, isError: Bool = false) {
+        noticeIsError = isError
+        notice = message
+    }
+
+    func clearNotice() {
+        showNotice("")
+    }
+
     func record(_ text: String, category: MoriEventCategory = .audit, level: MoriEventLevel = .info) {
         guard events.first?.text != text else { return }
         events.insert(MoriEvent(text: String(text.prefix(512)), category: category, level: level), at: 0)
@@ -627,13 +663,14 @@ final class MoriModel: ObservableObject {
     }
 
     private func writeFailed(_ error: Error) {
-        savingError = "无法保存保护状态：\(error.localizedDescription)"
+        let message = (error as? StateStoreError)?.errorDescription ?? "保护状态保存失败，请检查磁盘空间和目录权限后重试。"
+        savingError = message
         if state.lockedReason == nil {
             state.lockedReason = "保护状态无法保存，Claude 暂时无法启动。"
             revision += 1
             scheduleStop()
         }
-        notice = savingError ?? ""
+        showNotice(message, isError: true)
         syncLiveAuditReport()
     }
 
@@ -737,7 +774,7 @@ final class MoriModel: ObservableObject {
             pathRevision += 1
             transport = connection.transport
             exitChecked = nil
-            exit = .unknown("网络路径已变化，等待新的出口检测。")
+            exit = .unknown("网络连接已变化，等待新的出口检测。")
             nextExit = nil
             invalidateAuditCache()
         }
@@ -746,7 +783,7 @@ final class MoriModel: ObservableObject {
         localChecked = sampled
         if let path = connection.transport {
             if let lastConfirmedTransport, path.requiresProcessRestart(after: lastConfirmedTransport) {
-                trip("系统代理路径已切换，已有进程可能仍使用旧代理，请检查并手动恢复。")
+                trip("系统代理已切换，运行中的 Claude 可能仍在使用旧代理，请检查并解锁。")
             }
             lastConfirmedTransport = path
         }
@@ -1135,7 +1172,7 @@ final class MoriModel: ObservableObject {
             try historyStore.save(updated)
             exitHistoryError = nil
         } catch {
-            exitHistoryError = "检测完成，但无法保存本地出口历史。"
+            exitHistoryError = "无法保存出口记录，请检查磁盘空间和目录权限"
         }
     }
 
@@ -1148,7 +1185,7 @@ final class MoriModel: ObservableObject {
             historyNeedsRepair = false
         } catch {
             exitHistory = previous
-            exitHistoryError = "无法清除本地出口历史。"
+            exitHistoryError = "无法清空出口记录，请检查目录权限后重试"
         }
     }
 
@@ -1174,7 +1211,7 @@ final class MoriModel: ObservableObject {
         state.lockedReason = reason
         scheduleStop()
         saveObservation()
-        notice = "已触发保护：\(reason)"
+        showNotice("保护已锁定：\(reason)", isError: true)
         record(notice, category: .gate, level: .fail)
         NSSound.beep()
         syncLiveAuditReport()
@@ -1200,14 +1237,14 @@ final class MoriModel: ObservableObject {
             guard let self, self.stopID == identifier else { return }
             self.stopping = false
             let level: MoriEventLevel = result.failed > 0 ? .fail : .warn
-            self.record("急停结果：已终止 \(result.stopped)，已退出 \(result.gone)，身份变化 \(result.changed)，待核实 \(result.unreadable)，失败 \(result.failed)。",
-                        category: .process, level: level)
+            self.record(result.summary, category: .process, level: level)
         }
     }
 
     func enableProtection() {
         guard writer != nil, !needsRepair, savingError == nil, state.settings.validationError == nil else {
-            notice = savingError ?? state.settings.validationError ?? "请先修复并保存设置。"; return
+            showNotice(savingError ?? state.settings.validationError ?? "请先修复并保存设置。", isError: true)
+            return
         }
         var candidate = state
         candidate.enabled = true
@@ -1217,7 +1254,7 @@ final class MoriModel: ObservableObject {
         scheduleStop()
         nextPatrol.removeAll()
         schedulePatrol()
-        record("用户启用保护。", category: .policy, level: .pass)
+        record("已启用保护", category: .policy, level: .pass)
         recheck()
     }
 
@@ -1227,14 +1264,14 @@ final class MoriModel: ObservableObject {
         state.enabled = false
         consecutiveEcosystemFailures = 0
         schedulePatrol()
-        if commit(state) { record("用户暂停保护，已有锁定保持。", category: .policy, level: .warn) }
+        if commit(state) { record("已暂停保护，已有锁定保持不变", category: .policy, level: .warn) }
         syncLiveAuditReport()
     }
 
     @discardableResult
     func saveSettings(_ settings: MoriSettings, customAPIKey: String? = nil) -> Bool {
         if let error = settings.validationError {
-            notice = error
+            showNotice(error, isError: true)
             return false
         }
         let old = state.settings
@@ -1253,10 +1290,10 @@ final class MoriModel: ObservableObject {
         processChecked = nil
         exitChecked = nil
         nextExit = nil
-        processHealth = .unknown("设置已更新，等待进程复核。")
-        exit = .unknown("设置已更新，等待出口复核。")
+        processHealth = .unknown("设置已更新，正在重新检测进程")
+        exit = .unknown("设置已更新，正在重新检测出口")
         invalidateAuditCache()
-        notice = "设置已保存。"
+        showNotice("设置已保存")
         record(notice, category: .policy, level: .info)
         recheck()
         return true
@@ -1267,9 +1304,9 @@ final class MoriModel: ObservableObject {
         func saveState() -> Bool {
             revokeStop()
             guard commit(candidate, repair: true) else {
-                let message = savingError ?? "无法保存设置。"
+                let message = savingError ?? "无法保存设置，请检查目录权限后重试"
                 stateSaveError = message
-                notice = message
+                showNotice(message, isError: true)
                 scheduleStop()
                 return false
             }
@@ -1289,9 +1326,9 @@ final class MoriModel: ObservableObject {
             return saved
         } catch {
             if let stateSaveError {
-                notice = "\(stateSaveError)\n无法恢复原服务密钥（\(error.localizedDescription)）。"
+                showNotice("\(stateSaveError)\n原服务密钥恢复失败，请重新输入并保存。", isError: true)
             } else {
-                notice = error.localizedDescription
+                showNotice((error as? StateStoreError)?.errorDescription ?? "服务密钥保存失败，请检查目录权限后重试", isError: true)
             }
             return false
         }
@@ -1311,7 +1348,7 @@ final class MoriModel: ObservableObject {
         cancelAudit()
         let version = revision
         let start = clock.now
-        guard await sampleLocal(after: start), revision == version else { return .wait("网络路径或保护状态已变化。") }
+        guard await sampleLocal(after: start), revision == version else { return .wait("网络连接或保护状态已变化。") }
         let path = pathRevision
         async let observation = sampleExit(after: clock.now)
         var inventoryFresh = await sampleProcesses(after: start)
@@ -1322,7 +1359,7 @@ final class MoriModel: ObservableObject {
         if inventoryFresh, version == revision, !localTargets.isEmpty {
             let localOutput = await auditRunner.runTargetedChecks(localTargets, settings: state.settings,
                                                                  baseSnapshot: makeAuditBaseSnapshot(), installations: latestInstallations)
-            guard version == revision, path == pathRevision else { return .wait("网络路径或保护状态已变化。") }
+            guard version == revision, path == pathRevision else { return .wait("网络连接或保护状态已变化。") }
             localSnapshot = localOutput.snapshot
             if let failure = localOutput.report.checks.first(where: { localTargets.contains($0.id) && $0.isBlocking && $0.status == .fail }) {
                 lastAuditSnapshot.mergeLocalObservations(from: localOutput.snapshot)
@@ -1417,7 +1454,7 @@ final class MoriModel: ObservableObject {
               state.enabled, state.lockedReason == nil, state.settings.protectCLI,
               cli == permit.target, transport == permit.transport, permit.fresh else { return false }
         guard permit.configFingerprint == currentConfigFingerprint else {
-            trip("启动许可与当前保护规则的指纹不一致，请重新检查并解锁。")
+            trip("保护规则已变更，请重新检查并解锁。")
             return false
         }
         return mayLaunch(auditReport.l2Decision)
@@ -1446,12 +1483,12 @@ final class MoriModel: ObservableObject {
                 case .wait(let r), .trip(let r): detail = r
                 default: detail = "请确认网络、出口和应用进程已通过检测。"
                 }
-                notice = "尚不能解除锁定：\(detail)"
+                showNotice("暂无法解锁：\(detail)", isError: true)
                 syncLiveAuditReport()
                 return
             }
             guard let confirmed = lastAuditSnapshot.consistency?.claude.value, confirmed.isFresh(at: Date()) else {
-                notice = "尚不能解除锁定：等待新的 Claude 出口检测。"
+                showNotice("暂无法解锁：请等待 Claude 出口重新检测。", isError: true)
                 return
             }
             candidate.lastIP = confirmed.ip
@@ -1459,20 +1496,23 @@ final class MoriModel: ObservableObject {
             revision += 1
             revokeStop()
             schedulePatrol()
-            notice = "检查通过，已解除锁定。"
+            showNotice("检查通过，已解锁")
             record(notice, category: .gate, level: .pass)
             syncLiveAuditReport()
         }
     }
 
     func realStopTest() {
-        guard state.enabled else { notice = "请先启用保护。"; return }
+        guard state.enabled else {
+            showNotice("请先在保护概览启用保护", isError: true)
+            return
+        }
         revision += 1
         revokeStop()
-        state.lockedReason = "用户触发真实急停测试。"
+        state.lockedReason = "已执行真实急停测试"
         scheduleStop()
         saveObservation()
-        record("用户确认真实急停测试，保护进入锁定。", category: .gate, level: .fail)
+        record("已执行真实急停测试，保护已锁定", category: .gate, level: .fail)
         syncLiveAuditReport()
         Task { _ = await sampleProcesses(after: clock.now) }
     }
@@ -1490,14 +1530,16 @@ final class MoriModel: ObservableObject {
                 case .wait(let r), .trip(let r): reason = r
                 default: reason = "请检查保护状态和安装位置。"
                 }
-                notice = "Claude Desktop 启动已拦截（\(reason)）"
+                showNotice("无法启动 Claude Desktop：\(reason)", isError: true)
                 record("启动拦截（Claude Desktop）：\(reason)", category: .gate, level: .fail)
                 return
             }
             do {
                 _ = try await NSWorkspace.shared.openApplication(at: desktop, configuration: NSWorkspace.OpenConfiguration())
                 record("启动检查通过，已打开 Claude Desktop。", category: .gate, level: .pass)
-            } catch { notice = "无法启动 Claude：\(error.localizedDescription)" }
+            } catch {
+                showNotice("无法打开 Claude Desktop，请检查安装位置后重试。", isError: true)
+            }
         }
     }
 
@@ -1513,7 +1555,7 @@ final class MoriModel: ObservableObject {
                 case .wait(let r), .trip(let r): reason = r
                 default: reason = "请检查保护状态和 Claude Code 的安装位置。"
                 }
-                notice = "Claude Code 启动已拦截（\(reason)）"
+                showNotice("无法启动 Claude Code：\(reason)", isError: true)
                 record("启动拦截（Claude Code）：\(reason)", category: .gate, level: .fail)
                 return
             }
@@ -1526,11 +1568,13 @@ final class MoriModel: ObservableObject {
                 launcher = script
                 _ = try await NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
                 record("已打开终端，启动 Claude Code 前将再次检查保护状态。", category: .gate, level: .pass)
-            } catch { notice = "无法启动终端：\(error.localizedDescription)" }
+            } catch {
+                showNotice("无法打开终端，请检查系统「终端」应用是否可用。", isError: true)
+            }
         }
     }
 
-    func simulate(_ scenario: String) {
+    func simulate(_ scenario: MoriSimulationScenario) {
         var settings = state.settings
         var sandbox = ProtectionState()
         sandbox.enabled = true
@@ -1541,26 +1585,26 @@ final class MoriModel: ObservableObject {
         let l1Result: Decision
         let l2Result: Decision
         switch scenario {
-        case "网络超时":
+        case .networkTimeout:
             l1Result = MoriPolicy.evaluate(settings: settings, local: healthy, exit: .unknown("模拟网络超时"))
             l2Result = l1Result
-        case "多站点出口不一致":
+        case .multiTargetMismatch:
             let expected = ExitObservation(ip: safeIP, country: settings.country)
             let other = ExitObservation(ip: safeIP, country: settings.country == "JP" ? "US" : "JP")
             l1Result = MoriPolicy.evaluate(settings: settings, local: healthy,
                 exit: healthyExit, consistency: EgressConsistencyObservation(cloudflare: .success(expected), claude: .success(other)))
             l2Result = l1Result
-        case "IP 不匹配":
+        case .ipMismatch:
             settings.pinEnabled = true
             settings.pinnedIP = "8.8.8.8"
             l1Result = MoriPolicy.evaluate(settings: settings, local: healthy,
                 exit: .known(ExitObservation(ip: "1.1.1.1", country: settings.country)))
             l2Result = l1Result
-        case "出口位于受限地区":
+        case .restrictedRegion:
             l1Result = MoriPolicy.evaluate(settings: settings, local: healthy,
                 exit: .known(ExitObservation(ip: "223.5.5.5", country: "CN")))
             l2Result = l1Result
-        case "本机规则阻断":
+        case .nicDNSAnomaly:
             settings.auditPolicy.setAction(.block, for: .leakNICDNS)
             var snap = AuditObservationSnapshot()
             snap.local = healthy
@@ -1578,41 +1622,36 @@ final class MoriModel: ObservableObject {
             let report = AuditEvaluator.evaluate(settings: settings, snapshot: snap)
             l1Result = report.l1Decision
             l2Result = report.l2Decision
-        default:
-            l1Result = MoriPolicy.evaluate(settings: settings, local: .unsafe("模拟代理路径失效"), exit: healthyExit)
+        case .proxyDisconnected:
+            l1Result = MoriPolicy.evaluate(settings: settings, local: .unsafe("模拟代理已断开"), exit: healthyExit)
             l2Result = l1Result
         }
         sandbox.observe(l1Result)
-        let l1Summary: String = {
-            switch l1Result {
-            case .allow: return "阻断项通过"
-            case .warn(let reason): return "提醒（\(reason)）"
-            case .wait(let reason): return "等待确认（\(reason)）"
-            case .trip(let reason): return "触发急停（\(reason)）"
-            }
-        }()
-        let l2Summary: String = {
-            switch l2Result {
-            case .allow, .warn: return "允许启动"
-            case .wait(let reason): return "拦截启动和解锁（\(reason)）"
-            case .trip(let reason): return "急停并阻断启动与解锁（\(reason)）"
-            }
-        }()
+        let running: String
+        switch l1Result {
+        case .allow, .warn: running = "继续运行"
+        case .wait(let reason): running = "继续运行，等待重新检测（\(reason)）"
+        case .trip(let reason): running = "停止 Claude 并锁定（\(reason)）"
+        }
+        let launch: String
+        switch l2Result {
+        case .allow, .warn: launch = "允许启动"
+        case .wait(let reason): launch = "暂缓启动和解锁（\(reason)）"
+        case .trip: launch = "解锁前不能启动"
+        }
         var lines = [
-            "模拟场景：\(scenario)（目标地区 \(settings.country)）",
-            "急停判定：\(l1Summary)",
-            "运行中进程：\(sandbox.lockedReason == nil ? "继续运行" : "模拟停止 Claude")",
-            "启动判定：\(l2Summary)",
-            "锁定状态：\(sandbox.lockedReason == nil ? "未锁定" : "已锁定，修复后需手动检查并解锁")",
+            "场景：\(scenario.title)（目标地区 \(settings.country)）",
+            "运行中：\(running)",
+            "新启动：\(launch)",
         ]
         if sandbox.lockedReason != nil {
             sandbox.observe(.allow)
-            lines.append("网络恢复：\(sandbox.lockedReason != nil ? "仍保持锁定" : "已解锁")")
+            lines.append("网络恢复后：\(sandbox.lockedReason != nil ? "仍保持锁定" : "已解锁")")
             let recovered = sandbox.recover(.allow)
-            lines.append("手动恢复 + 复检通过：\(recovered ? "已解锁" : "失败")")
+            lines.append("手动解锁复检：\(recovered ? "已解锁" : "暂无法解锁")")
         }
-        lines.append("模拟完成，实际保护状态和应用进程未受影响。")
+        lines.append("模拟完成，不影响真实保护状态和运行中的 Claude")
         simulationOutput = lines
-        record("已完成「\(scenario)」演练。", category: .audit, level: .info)
+        record("已完成「\(scenario.title)」演练", category: .audit, level: .info)
     }
 }

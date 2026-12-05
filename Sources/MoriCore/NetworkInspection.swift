@@ -99,7 +99,7 @@ public enum SystemProxyParser {
                     let scopedValue = configuration[key] ?? (key.hasSuffix("Enable") ? 0 : "")
                     let globalValue = values[key] ?? (key.hasSuffix("Enable") ? 0 : "")
                     if !NSDictionary(dictionary: [key: scopedValue]).isEqual(to: [key: globalValue]) {
-                        return .unsupported("存在不同的按网卡代理配置，暂不能确认统一路径。")
+                        return .unsupported("不同网卡的代理设置不一致，请统一系统代理设置")
                     }
                 }
             }
@@ -107,12 +107,12 @@ public enum SystemProxyParser {
         if enabled(values["HTTPSEnable"]) {
             guard let host = values["HTTPSProxy"] as? String, let port = values["HTTPSPort"] as? NSNumber,
                   let endpoint = ProxyEndpoint(host: host, port: port.intValue) else {
-                return .unsupported("系统 HTTPS 代理地址或端口无效。")
+                return .unsupported("请检查系统 HTTPS 代理的地址和端口")
             }
             let exceptions: [String]
             if let rawExceptions = values["ExceptionsList"] {
                 guard let list = rawExceptions as? [String] else {
-                    return .unsupported("系统代理例外规则格式无效，暂不能确认目标是否被绕过。")
+                    return .unsupported("系统代理忽略列表格式有误，请检查其中的地址")
                 }
                 exceptions = list
             } else {
@@ -123,7 +123,7 @@ public enum SystemProxyParser {
                 if pattern == "<local>" { continue }
                 if IPAddress.isBypassAddressPattern(pattern) {
                     if IPAddress.isSafeLocalBypass(pattern) { continue }
-                    return .unsupported("系统代理包含非私网或无法确认的 IP / 网段绕过规则，暂不能确认目标是否被绕过。")
+                    return .unsupported("系统代理忽略列表中有公网或无法识别的地址，请检查列表")
                 }
                 // Some clients interpret wildcards more broadly than CFNetwork. Keep
                 // conservative overlap checks for protected targets, not unrelated hosts.
@@ -133,7 +133,7 @@ public enum SystemProxyParser {
                     || (pattern.hasPrefix(".") && ($0.hasSuffix(pattern) || $0 == String(pattern.dropFirst())))
                     || pattern.hasSuffix(".claude.ai") || pattern.hasSuffix(".anthropic.com")
                     || pattern.hasSuffix(".claude.com") || pattern.hasSuffix(".claudeusercontent.com") }) {
-                    return .unsupported("代理例外规则可能让 Claude 或出口检测绕过代理，请检查规则。")
+                    return .unsupported("代理忽略列表可能让 Claude 或出口检测绕过代理，请移除相关域名")
                 }
             }
             for host in protectedHosts {
@@ -145,16 +145,16 @@ public enum SystemProxyParser {
                       let selectedHost = selected[kCFProxyHostNameKey as String] as? String,
                       let selectedPort = selected[kCFProxyPortNumberKey as String] as? NSNumber,
                       ProxyEndpoint(host: selectedHost, port: selectedPort.intValue) == endpoint else {
-                    return .unsupported("系统代理未将 \(host) 指向当前 HTTPS 代理，请检查例外规则。")
+                    return .unsupported("\(host) 未使用当前 HTTPS 代理，请检查代理忽略列表")
                 }
             }
             return .https(endpoint)
         }
         if enabled(values["SOCKSEnable"]) {
-            return .unsupported("检测到仅 SOCKS 系统代理；当前请使用 HTTPS 系统代理或隧道模式。")
+            return .unsupported("当前只开启了 SOCKS 代理，请启用系统 HTTPS 代理或全局隧道")
         }
         if enabled(values["HTTPEnable"]) {
-            return .unsupported("仅 HTTP 系统代理不能确认 HTTPS 请求路径，请同时启用 HTTPS 代理或隧道。")
+            return .unsupported("当前只开启了 HTTP 代理，请同时启用 HTTPS 代理或全局隧道")
         }
         return .none
     }
@@ -194,22 +194,22 @@ public enum LocalInspector {
         case .unsupported(let reason): return NetworkInspection(health: .unknown(reason))
         case .https(let endpoint):
             switch reachability(endpoint) {
-            case .refused: return NetworkInspection(health: .unsafe("系统 HTTPS 代理端口拒绝连接，代理可能已退出。"))
-            case .unavailable: return NetworkInspection(health: .unknown("系统代理暂时不可达，保留运行并继续检测。"))
+            case .refused: return NetworkInspection(health: .unsafe("无法连接系统 HTTPS 代理，代理软件可能已关闭"))
+            case .unavailable: return NetworkInspection(health: .unknown("暂时连不上代理，正在重试（不影响已运行的 Claude）"))
             case .reachable:
                 let transport = NetworkTransport.systemHTTPS(endpoint)
                 return NetworkInspection(health: .healthy(interface: transport.summary), transport: transport)
             }
         case .none:
             guard let interfaces, routes.count >= 2, routes.allSatisfy({ $0 != nil && !$0!.isEmpty }) else {
-                return NetworkInspection(health: .unknown("暂时无法确认系统路由，保留运行并等待重试。"))
+                return NetworkInspection(health: .unknown("暂时无法确认网络连接，正在重试（不影响已运行的 Claude）"))
             }
             let resolved = routes.compactMap { $0 }
             guard resolved.allSatisfy({ interfaces.contains($0) }) else {
-                return NetworkInspection(health: .unknown("路由与网卡状态正在变化，等待重新检测。"))
+                return NetworkInspection(health: .unknown("网络连接正在变化，等待重新检测"))
             }
             guard resolved.allSatisfy(isTunnel) else {
-                return NetworkInspection(health: .unsafe("未发现可用的系统 HTTPS 代理，且探测路由未全部经过隧道。"))
+                return NetworkInspection(health: .unsafe("未检测到代理或全局隧道，当前可能为直连，请开启代理软件"))
             }
             let transport = NetworkTransport.tunnel(Array(Set(resolved)).sorted())
             return NetworkInspection(health: .healthy(interface: transport.summary), transport: transport)
@@ -223,7 +223,7 @@ public enum LocalInspector {
 
     public static func inspectConnection() -> NetworkInspection {
         guard let values = SCDynamicStoreCopyProxies(nil) as? [String: Any] else {
-            return NetworkInspection(health: .unknown("无法读取 macOS 系统代理设置。"))
+            return NetworkInspection(health: .unknown("无法读取系统代理设置，请重新检测"))
         }
         let proxy = SystemProxyParser.parse(values)
         if case .none = proxy {

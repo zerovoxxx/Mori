@@ -22,7 +22,7 @@ final class BrowserRenderProbe: NSObject, WKScriptMessageHandler, WKNavigationDe
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard !Task.isCancelled else {
-                    continuation.resume(returning: .failure("浏览器渲染检测已取消"))
+                    continuation.resume(returning: .failure("浏览器环境检测已取消"))
                     return
                 }
                 completion = continuation
@@ -43,7 +43,7 @@ final class BrowserRenderProbe: NSObject, WKScriptMessageHandler, WKNavigationDe
                 timeout = Task { [weak self] in
                     do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }
                     guard let self, self.identifier == requestID else { return }
-                    self.finish(.failure("浏览器渲染检测超时（\(self.phase)）"))
+                    self.finish(.failure("浏览器环境检测超时（\(self.phase)），请重新检测"))
                 }
             }
         } onCancel: {
@@ -55,7 +55,7 @@ final class BrowserRenderProbe: NSObject, WKScriptMessageHandler, WKNavigationDe
     }
 
     func cancel() {
-        finish(.failure("浏览器渲染检测已取消"))
+        finish(.failure("浏览器环境检测已取消"))
     }
 
     private func finish(_ result: ProbeOutcome<BrowserRenderSnapshot>) {
@@ -80,14 +80,14 @@ final class BrowserRenderProbe: NSObject, WKScriptMessageHandler, WKNavigationDe
             return
         }
         if body["error"] != nil {
-            finish(.failure("浏览器渲染检测脚本执行异常"))
+            finish(.failure("浏览器环境检测异常，请重新检测"))
             return
         }
         guard let payload = body["result"] as? [String: Any],
               let data = try? JSONSerialization.data(withJSONObject: payload),
               data.count < 65_536,
               let snapshot = try? JSONDecoder().decode(BrowserRenderSnapshot.self, from: data) else {
-            finish(.failure("浏览器渲染检测结果格式无效"))
+            finish(.failure("未获取到有效的浏览器检测结果，请重试"))
             return
         }
         finish(.success(snapshot))
@@ -101,12 +101,12 @@ final class BrowserRenderProbe: NSObject, WKScriptMessageHandler, WKNavigationDe
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard webView === self.webView, self.navigation === navigation else { return }
-        finish(.failure("无法开始浏览器绘图测试"))
+        finish(.failure("无法开始浏览器图形测试，请重新检测"))
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard webView === self.webView, self.navigation === navigation else { return }
-        finish(.failure("无法加载浏览器测试页面"))
+        finish(.failure("无法载入浏览器测试页面，请重新检测"))
     }
 
     /// Lightweight, zero-WebRTC local diagnostic script: UA/Client Hints + 4x4 WebGL #115dc9 shader + 96x32 Canvas 2D FNV-1a + Audio.
@@ -118,7 +118,7 @@ final class BrowserRenderProbe: NSObject, WKScriptMessageHandler, WKNavigationDe
       window.webkit.messageHandlers.moriRender.postMessage({id: probeID, error: true});
     });
     (async function () {
-      window.webkit.messageHandlers.moriRender.postMessage({id: probeID, phase: '读取浏览器与渲染指纹'});
+      window.webkit.messageHandlers.moriRender.postMessage({id: probeID, phase: '正在检查浏览器环境'});
       function fnv1a(bytes) {
         let h = 2166136261;
         for (let i = 0; i < bytes.length; i++) h = Math.imul(h ^ bytes[i], 16777619) >>> 0;

@@ -26,11 +26,11 @@ public enum CheckDomain: String, Codable, CaseIterable, Sendable, Hashable, Iden
         switch self {
         case .network: return "代理与网络连接"
         case .egress: return "出口地区与连通性"
-        case .ipIntelligence: return "IP 质量与风控"
+        case .ipIntelligence: return "IP 质量与风险"
         case .leakProtection: return "防泄露检测"
-        case .fingerprint: return "系统与环境指纹"
-        case .gateHygiene: return "应用与终端环境"
-        case .proxyClient: return "代理客户端专属检测（预留）"
+        case .fingerprint: return "时区、语言与设备"
+        case .gateHygiene: return "应用与保护状态"
+        case .proxyClient: return "代理客户端检测"
         }
     }
 
@@ -201,26 +201,26 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
 
     public var cadenceLabel: String {
         switch frequencyTier {
-        case .f1: return self == .gateStatePermit ? "状态与许可变更时即时检查" : "每 2 秒"
-        case .f2: return "每 10 秒核对两路出口"
-        case .f3: return self == .gateCLIEnv ? "每 60 秒，以及终端启动时" : "每 60 秒，以及路径变化或系统唤醒时"
+        case .f1: return self == .gateStatePermit ? "状态变化时立即检查" : "每 2 秒"
+        case .f2: return "每 10 秒检查"
+        case .f3: return self == .gateCLIEnv ? "每 60 秒，启动 Claude Code 前复检" : "每 60 秒，切换网络或唤醒时复检"
         case .f4:
-            if let probeTTL { return "换 IP 或路径变化时，以及每 \(Int(probeTTL / 60)) 分钟复检" }
-            return self == .egressIPChurn ? "每次出口采样检查 IP 变化" : "随每 10 秒的双路出口采样复检"
+            if let probeTTL { return "每 \(Int(probeTTL / 60)) 分钟，切换网络或换 IP 时复检" }
+            return "每 10 秒随出口检查核对"
         }
     }
 
     public var blockingToggleNotice: BlockingToggleNotice? {
         switch self {
-        case .egressConsistency: return .dynamicIP("动态或负载均衡节点可能使用多个出口 IP。两路 IP 不同时将触发急停。")
-        case .egressIPChurn: return .dynamicIP("出口 IP 变化将立即急停。手动复检通过后会将当前 IP 设为新基准。")
-        case .egressEcosystem: return .heavy("需要连接三个服务站点及状态页，最长约 6 秒。运行中连续两次不可达将触发急停。")
-        case .ipTrustScore, .ipRiskFlags: return .heavy("启动和换 IP 时可能需要等待信誉服务，最长约 10 秒。")
-        case .ipNetworkType: return .heavy("启动时需要确认网络类型，可能需要补查 ASN。识别为数据中心机房时仅告警。")
-        case .leakDNS: return .heavy("需要等待权威 DNS 采样并查询解析器归属，采样约需 1.5 至 3 秒。")
-        case .leakWebRTCUDP: return .heavy("需要检查 UDP 出口，禁用 UDP 的隧道可能等待 4 秒。")
-        case .fpHostDevice: return .heavy("读取硬件信息会占用 CPU，检出虚拟设备或中文办公字体将触发急停。")
-        case .fpBrowserRender: return .heavy("将启动网页渲染进程，约需 1 至 8 秒并占用额外内存。")
+        case .egressConsistency: return .dynamicIP("动态或共享线路可能同时有多个出口 IP。测到不一致时会停止 Claude 并锁定。")
+        case .egressIPChurn: return .dynamicIP("出口 IP 变化时会立即停止 Claude 并锁定。手动解锁后将以当前 IP 为准。")
+        case .egressEcosystem: return .heavy("需要连接 3 个服务站点和状态页，最长约 6 秒。运行中连续 2 次不可达时会停止 Claude 并锁定。")
+        case .ipTrustScore, .ipRiskFlags: return .heavy("启动和换 IP 时需要等待信誉服务响应，最长约 10 秒。")
+        case .ipNetworkType: return .heavy("启动时需要查询网络类型，可能耗时几秒。识别为数据中心时仅提醒，不阻断。")
+        case .leakDNS: return .heavy("需要测试实际处理域名请求的 DNS 服务器所在地区，约需 1.5–3 秒。")
+        case .leakWebRTCUDP: return .heavy("需要测试 UDP 出口，如果代理禁用了 UDP，可能等待约 4 秒。")
+        case .fpHostDevice: return .heavy("读取本机硬件和字体耗时稍长，检测到虚拟机或常见中文字体时会停止 Claude 并锁定。")
+        case .fpBrowserRender: return .heavy("需要启动内置浏览器环境进行测试，约需 1–8 秒。")
         default: return nil
         }
     }
@@ -239,100 +239,100 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .netPathStability: return "网络连接稳定性"
         case .egressCountry: return "出口地区匹配"
         case .egressRestricted: return "受限地区检查"
-        case .egressIPPin: return "指定出口 IP 匹配"
-        case .egressConsistency: return "多站点出口 IP 一致性"
+        case .egressIPPin: return "指定出口 IP"
+        case .egressConsistency: return "多站点 IP 一致性"
         case .egressIPChurn: return "出口 IP 变化"
         case .egressEcosystem: return "Claude 服务连通性"
         case .ipTrustScore: return "IP 信任分"
         case .ipRiskFlags: return "IP 风险标记"
         case .ipNetworkType: return "IP 网络类型"
         case .leakIPv6: return "IPv6 防泄露"
-        case .leakNICDNS: return "本机网卡 DNS 检查"
+        case .leakNICDNS: return "网卡 DNS"
         case .leakDNS: return "DNS 出口防泄露"
         case .leakWebRTCUDP: return "UDP 防泄露"
         case .fpTimezone: return "系统与浏览器时区"
         case .fpLocaleLang: return "系统与应用语言"
         case .fpHostDevice: return "本机设备环境"
-        case .fpBrowserRender: return "浏览器渲染环境"
+        case .fpBrowserRender: return "浏览器环境"
         case .gateProcessIntegrity: return "Claude 进程识别"
-        case .gateStatePermit: return "保护状态与启动许可"
-        case .gateCLIEnv: return "Claude Code 安装与环境变量"
+        case .gateStatePermit: return "保护状态"
+        case .gateCLIEnv: return "Claude Code 环境"
         }
     }
 
     public var blockingCondition: String {
         switch self {
-        case .netTransport: return "代理拒绝连接、直连或配置无效时急停。"
-        case .netPathStability: return "代理地址、端口或代理与隧道之间切换时急停。"
-        case .gateProcessIntegrity: return "进程身份无法确认时暂缓启动与解锁。"
-        case .gateStatePermit: return "写入失败或许可指纹漂移时急停；状态待修复或已锁定时拦截启动。"
-        case .egressCountry: return "任一路出口偏离目标地区时急停。"
-        case .egressRestricted: return "任一路命中受限地区或离线中国大陆 IP 表时急停。"
-        case .egressIPPin: return "启用指定 IP 后，任一路与指定地址不同时急停。"
-        case .egressConsistency: return "两路公网 IP 不同时急停。"
-        case .egressIPChurn: return "出口偏离已确认的基准 IP 时急停，手动复检通过后更新基准。"
-        case .egressEcosystem: return "任一核心站点不可达时拦截启动，运行中连续两次不可达时急停。"
-        case .ipTrustScore: return "信任分低于 25 或风险分达到配置阈值时急停。"
-        case .ipRiskFlags: return "发现匿名代理、爬虫、滥用或黑名单标记时急停。"
-        case .ipNetworkType: return "识别为数据中心机房时仅告警。设为阻断后，无法确认网络类型时暂缓启动与解锁。"
-        case .leakIPv6: return "活跃网卡开启 IPv6，或发现绕过隧道的 IPv6 地址、路由时急停。"
-        case .leakNICDNS: return "活跃网卡使用国内、私网、公网 IPv6 或未确认的自动 DNS，或发现额外国内 DNS 时急停。"
-        case .leakDNS: return "权威侧发现受限地区的 DNS 解析器时急停。"
-        case .leakWebRTCUDP: return "实测 UDP 出口受限或与 Claude 公网 IP 不同时急停。"
-        case .fpTimezone: return "系统或浏览器使用中国大陆时区，或两者时区不同时急停。"
-        case .fpLocaleLang: return "系统或客户端首选简体中文，或所测首选语言偏离目标地区时急停。"
-        case .fpHostDevice: return "检出虚拟机、虚拟显卡或中文办公字体时急停。"
-        case .fpBrowserRender: return "检出软件渲染、绘图异常、浏览器身份缺失或平台矛盾时急停。"
-        case .gateCLIEnv: return "检出多份真实安装或认证、代理覆盖变量时急停。"
+        case .netTransport: return "代理拒绝连接、直连或设置无效时停止 Claude 并锁定"
+        case .netPathStability: return "代理地址、端口改变或在代理与隧道间切换时停止 Claude 并锁定"
+        case .gateProcessIntegrity: return "无法确认运行中的 Claude 进程时暂缓启动与解锁"
+        case .gateStatePermit: return "状态文件写入失败或保护规则发生变化时停止 Claude 并锁定，状态待修复或已锁定时拦截启动"
+        case .egressCountry: return "Cloudflare 或 Claude 出口偏离目标地区时停止 Claude 并锁定"
+        case .egressRestricted: return "出口位于受限地区（含中国大陆）时停止 Claude 并锁定"
+        case .egressIPPin: return "锁定为指定出口 IP 后，出口与指定地址不同时停止 Claude 并锁定"
+        case .egressConsistency: return "Cloudflare 与 Claude 出口 IP 不同时停止 Claude 并锁定"
+        case .egressIPChurn: return "出口 IP 变化时停止 Claude 并锁定，手动解锁后以当前 IP 为准"
+        case .egressEcosystem: return "有服务站点连不上时暂缓启动，运行中连续 2 次连不上时停止 Claude 并锁定"
+        case .ipTrustScore: return "信任分低于 25 或风险分达到所设阈值时停止 Claude 并锁定"
+        case .ipRiskFlags: return "发现匿名代理、爬虫、滥用或风险名单标记时停止 Claude 并锁定"
+        case .ipNetworkType: return "数据中心仅提醒，无法确认网络类型时暂缓启动与解锁"
+        case .leakIPv6: return "活跃网卡开启 IPv6 或 IPv6 可能绕过隧道时停止 Claude 并锁定"
+        case .leakNICDNS: return "活跃网卡使用国内、私网、公网 IPv6 或未确认的自动 DNS，或发现额外国内 DNS 时停止 Claude 并锁定"
+        case .leakDNS: return "域名请求经由受限地区的 DNS 服务器处理时停止 Claude 并锁定"
+        case .leakWebRTCUDP: return "UDP 出口位于受限地区或与 Claude 出口 IP 不同时停止 Claude 并锁定"
+        case .fpTimezone: return "系统或浏览器使用中国大陆时区，或两者时区不同时停止 Claude 并锁定"
+        case .fpLocaleLang: return "系统或 Claude Desktop 首选简体中文，或首选语言偏离目标地区时停止 Claude 并锁定"
+        case .fpHostDevice: return "发现虚拟机、虚拟显卡或常见中文字体时停止 Claude 并锁定"
+        case .fpBrowserRender: return "浏览器图形渲染异常或系统信息不一致时停止 Claude 并锁定"
+        case .gateCLIEnv: return "检测到多份 Claude Code 安装，或终端环境变量覆盖了默认登录或代理设置时停止 Claude 并锁定"
         }
     }
 
     public var explanation: String {
         switch self {
         case .netTransport:
-            return "确认访问 Claude 时使用有效的代理或隧道，防止网络请求绕过保护。"
+            return "确认访问 Claude 时走了代理或隧道，避免直连。"
         case .netPathStability:
-            return "检查保护期间的网络路径是否发生变化，防止 Claude 继续使用旧连接。"
+            return "检查网络连接是否变化，以免 Claude 继续使用旧连接。"
         case .egressCountry:
-            return "检查当前公网出口是否可达，且位于你设置的目标地区。"
+            return "确认 Cloudflare 与 Claude 的出口都在目标地区。"
         case .egressRestricted:
-            return "核对 10 个受限地区及已知的中国大陆公网地址，发现受限出口时触发急停。"
+            return "检查当前出口是否位于中国大陆等受限地区。"
         case .egressIPPin:
-            return "启用固定出口后，检查当前公网 IP 是否和你指定的地址一致。"
+            return "确认当前公网 IP 与你指定的出口地址一致。"
         case .egressConsistency:
-            return "核对 Cloudflare 与 Claude 的出口 IP。两路地址不同即判为失败。"
+            return "核对 Cloudflare 与 Claude 看到的出口 IP 是否一致。"
         case .egressIPChurn:
-            return "检查当前出口 IP 是否变化，并统计近 48 小时内使用过的不同地址。"
+            return "检查出口 IP 是否变化，统计近 48 小时使用的地址。"
         case .egressEcosystem:
-            return "检查 Claude 网站和服务能否连接，并查看公开的服务状态。"
+            return "检查 Claude 网站能否连接，以及官方服务状态。"
         case .ipTrustScore:
-            return "查询当前出口 IP 的信任分或风险分，帮助识别高风险地址。"
+            return "查看出口 IP 的信任分或风险分，识别高风险地址。"
         case .ipRiskFlags:
-            return "检查出口 IP 是否被标记为代理、匿名网络、爬虫或有滥用记录。"
+            return "查看出口 IP 是否有代理、爬虫或滥用记录。"
         case .ipNetworkType:
-            return "识别当前出口属于住宅宽带还是数据中心，并显示网络运营商。"
+            return "查看出口属于住宅宽带还是数据中心，以及网络运营商。"
         case .leakIPv6:
-            return "检查本机 IPv6 流量是否可能绕过代理或隧道，暴露真实地址。"
+            return "检查 IPv6 是否可能绕过代理，暴露真实地址。"
         case .leakNICDNS:
-            return "逐块检查网卡上设置的和当前生效的 DNS，确认是否使用受限地区的服务器。"
+            return "核对各网卡的 DNS 设置，查找可能泄露位置的连接。"
         case .leakDNS:
-            return "检查实际处理域名查询的服务器位于哪里，判断 DNS 流量是否泄露。"
+            return "检查实际处理域名请求的 DNS 服务器所在地区。"
         case .leakWebRTCUDP:
-            return "检查 UDP 流量的公网出口是否和 Claude 一致，识别真实 IP 泄露风险。"
+            return "检查 UDP 是否可能绕过代理，暴露真实地址。"
         case .fpTimezone:
-            return "对比系统、浏览器和出口地区的时区，检查是否存在明显差异。"
+            return "核对系统、浏览器与目标地区的时区是否一致。"
         case .fpLocaleLang:
-            return "对比系统、浏览器与 Claude Desktop 的语言设置是否符合目标地区。"
+            return "核对系统、浏览器与 Claude Desktop 的语言是否符合目标地区。"
         case .fpHostDevice:
-            return "检查本机字体、显示设备和虚拟机特征，提示可能暴露设备环境的异常。"
+            return "检查本机是否存在虚拟机特征或常见中文字体。"
         case .fpBrowserRender:
-            return "检查浏览器能否正常绘图，以及它报告的设备信息是否一致。"
+            return "检查浏览器图形渲染和设备信息是否正常。"
         case .gateProcessIntegrity:
-            return "核对当前运行的 Claude Desktop 和 Claude Code，确认可以准确识别需要保护的进程。"
+            return "确认能识别当前运行的 Claude 进程。"
         case .gateStatePermit:
-            return "确认保护状态可以保存，Claude 的启动许可仍符合当前规则。"
+            return "确认保护状态可正常保存，且当前规则有效。"
         case .gateCLIEnv:
-            return "检查 Claude Code 是否有多份安装，以及终端设置是否覆盖了默认登录或连接方式。"
+            return "检查 Claude Code 安装与终端登录、代理设置是否冲突。"
         }
     }
 }
@@ -441,9 +441,9 @@ public enum IPIntelligenceProviderKind: String, Codable, CaseIterable, Sendable,
     public var label: String {
         switch self {
         case .netCoffee: return "Net.Coffee"
-        case .customHTTPS: return "自定义 IP 信誉服务"
-        case .localIP2Proxy: return "本地 IP 信誉库"
-        case .disabled: return "关闭信誉源"
+        case .customHTTPS: return "自定义服务"
+        case .localIP2Proxy: return "本地信誉库"
+        case .disabled: return "关闭"
         }
     }
 }
@@ -510,22 +510,22 @@ public struct AuditPolicyConfig: Codable, Equatable, Sendable {
             }
         }
         if !customReputationThreshold.isFinite || customReputationThreshold < 0 || customReputationThreshold > 100 {
-            return "自定义信誉风险阈值必须在 0 至 100 之间。"
+            return "风险阈值需在 0–100 之间"
         }
         if !(1...30).contains(customReputationCacheDays) {
-            return "自定义信誉缓存天数必须在 1 至 30 天之间。"
+            return "评分保留天数需在 1–30 天之间"
         }
         if providerKind == .localIP2Proxy {
             let trimmed = ip2ProxyDatabasePath.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty || !(trimmed.hasPrefix("/") || trimmed.hasPrefix("~/"))
                 || trimmed.contains("\0") || trimmed.contains("\n") || trimmed.utf8.count >= Int(MAXPATHLEN) {
-                return "请输入本地 IP 信誉库的完整文件路径。"
+                return "请输入本地信誉库的完整文件路径。"
             }
         }
         for dns in allowedNICDNS {
             let trimmed = dns.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, IPAddress.normalized(trimmed) != nil else {
-                return "允许的物理网卡 DNS 列表中包含无效 IP 地址：\(dns)。"
+                return "允许的 DNS 列表包含无效 IP：\(dns)"
             }
         }
         return nil
@@ -669,7 +669,7 @@ public struct AuditReport: Codable, Equatable, Sendable {
         let meta = check(.ipRiskFlags)?.metadata ?? [:]
         let defs: [(id: String, key: String, label: String, hitText: String)] = [
             ("vpn", "vpn", "VPN", "命中"),
-            ("proxy", "proxy", "Proxy", "命中"),
+            ("proxy", "proxy", "代理", "命中"),
             ("tor", "tor", "Tor", "命中"),
             ("crawler", "crawler", "爬虫", "命中"),
             ("abuser", "abuser", "滥用", "有"),
@@ -700,7 +700,7 @@ public struct AuditReport: Codable, Equatable, Sendable {
         guard let item = check(.ipNetworkType) else { return "待检测" }
         switch item.status {
         case .pass: return "住宅宽带"
-        case .warn: return "数据中心机房"
+        case .warn: return "数据中心"
         case .fail: return "异常网络"
         case .unknown, .skip: return "待检测"
         }
@@ -1164,10 +1164,10 @@ public struct AuditObservationSnapshot: Equatable, Sendable {
     public var configFingerprint: String = ""
     public var isCompleteL2: Bool = false
     public var inspectedChecks: Set<CheckID> = []
-    public var local: LocalHealth = .unknown("等待检测网络路径。")
+    public var local: LocalHealth = .unknown("网络连接待检测")
     public var transport: NetworkTransport? = nil
     public var lastConfirmedTransport: NetworkTransport? = nil
-    public var exit: ExitHealth = .unknown("等待检测出口。")
+    public var exit: ExitHealth = .unknown("出口待检测")
     /// Automatic checks retain the last manual diagnosis for warning rows.
     public var blockingOnly = false
     public var manualResults: [CheckID: AuditCheckResult] = [:]

@@ -145,7 +145,7 @@ public enum AuditEvaluator {
                                         checkedAt: last.checkedAt, fromCache: last.fromCache)
             }
             return AuditCheckResult(id: id, enforcement: .configurable(.warn), status: .unknown,
-                                    summary: "等待手动检测", checkedAt: now)
+                                    summary: "待手动检测", checkedAt: now)
         }
 
         var checks: [AuditCheckResult] = []
@@ -162,15 +162,15 @@ public enum AuditEvaluator {
             route.flatMap { freshExitObservation(.known($0), now: now) }
         }
         let egressCountry = evaluateRoutes(.egressCountry, routes: routes, primary: freshExit, now: now,
-                                           pass: "两路出口均符合目标地区 \(settings.country)") {
+                                           pass: "Cloudflare 与 Claude 出口均位于 \(settings.country)") {
             $0.country == settings.country ? nil : "出口地区为 \($0.country)，目标地区为 \(settings.country)。"
         }
         let egressRestricted = evaluateRoutes(.egressRestricted, routes: routes, primary: freshExit, now: now,
-                                              pass: "两路出口均通过受限地区与离线 IP 表检查") {
+                                              pass: "出口不在受限地区内") {
             RestrictedRegions.restrictionReason(ip: $0.ip, countryCode: $0.country)
         }
         let egressIPPin = settings.pinEnabled
-            ? evaluateRoutes(.egressIPPin, routes: routes, primary: freshExit, now: now, pass: "两路出口 IP 均与指定地址匹配") {
+            ? evaluateRoutes(.egressIPPin, routes: routes, primary: freshExit, now: now, pass: "出口 IP 与指定地址一致") {
                 IPAddress.normalized($0.ip) == IPAddress.normalized(settings.pinnedIP) ? nil : "出口 IP 与指定地址不一致。"
             }
             : AuditCheckResult(id: .egressIPPin, enforcement: .hard, status: .pass, summary: "未启用固定出口 IP", checkedAt: now)
@@ -322,7 +322,7 @@ public enum AuditEvaluator {
                 id: .netTransport,
                 enforcement: .hard,
                 status: .pass,
-                summary: "网络路径已确认 · \(iface)",
+                summary: "网络连接已确认 · \(iface)",
                 detail: "已确认访问 Claude 所需站点的代理或隧道连接。",
                 checkedAt: now
             )
@@ -352,8 +352,8 @@ public enum AuditEvaluator {
                     id: .netPathStability,
                     enforcement: .hard,
                     status: .fail,
-                    summary: "系统代理路径已切换，已有进程可能仍使用旧代理，请检查并手动恢复。",
-                    detail: "先前路径：\(last.summary)；当前路径：\(current.summary)",
+                    summary: "系统代理已切换，运行中的 Claude 可能仍在使用旧代理，请检查并解锁。",
+                    detail: "之前：\(last.summary)，现在：\(current.summary)",
                     checkedAt: now
                 )
             }
@@ -371,7 +371,7 @@ public enum AuditEvaluator {
                 id: .netPathStability,
                 enforcement: .hard,
                 status: .pass,
-                summary: "保护期间网络路径保持稳定",
+                summary: "网络连接稳定",
                 checkedAt: now
             )
         }
@@ -388,7 +388,7 @@ public enum AuditEvaluator {
             id: .netPathStability,
             enforcement: .hard,
             status: .unknown,
-            summary: "等待确认稳定网络路径。",
+            summary: "网络连接待检测",
             checkedAt: now
         )
     }
@@ -404,7 +404,7 @@ public enum AuditEvaluator {
             }
         }
         guard routes.allSatisfy({ $0 != nil }) else {
-            return AuditCheckResult(id: id, enforcement: .hard, status: .unknown, summary: "等待确认两路出口。", metadata: metadata, checkedAt: now)
+            return AuditCheckResult(id: id, enforcement: .hard, status: .unknown, summary: "出口待检测", metadata: metadata, checkedAt: now)
         }
         return AuditCheckResult(id: id, enforcement: .hard, status: .pass, summary: pass, metadata: metadata, checkedAt: now)
     }
@@ -419,7 +419,7 @@ public enum AuditEvaluator {
         }
         let equal = IPAddress.normalized(cf.ip) == IPAddress.normalized(cl.ip)
         return AuditCheckResult(id: .egressConsistency, enforcement: enforcement, status: equal ? .pass : .fail,
-                                summary: equal ? "两路出口 IP 完全一致" : "Cloudflare 与 Claude 的出口 IP 不同。",
+                                summary: equal ? "Cloudflare 与 Claude 出口 IP 一致" : "Cloudflare 与 Claude 的出口 IP 不同。",
                                 metadata: ["cloudflareIP": cf.ip, "claudeIP": cl.ip], checkedAt: now)
     }
 
@@ -428,7 +428,7 @@ public enum AuditEvaluator {
         let enf = policy.enforcement(for: .egressIPChurn)
         guard let obs = freshExit else {
             return AuditCheckResult(id: .egressIPChurn, enforcement: enf, status: .unknown,
-                                    summary: "尚未取得本次 Claude 出口，无法检查 IP 变化。", checkedAt: now)
+                                    summary: "Claude 出口待检测", checkedAt: now)
         }
         let changed = !snapshot.confirmCurrentIPAsBaselineForRecovery && (snapshot.previousIP.map { IPAddress.normalized($0) != IPAddress.normalized(obs.ip) } ?? false)
         let distinct48h = max(snapshot.distinctIPCount48h, 1)
@@ -459,14 +459,14 @@ public enum AuditEvaluator {
         guard let eco = snapshot.ecosystem, !eco.endpoints.isEmpty else {
             return AuditCheckResult(
                 id: .egressEcosystem, enforcement: enf, status: .unknown,
-                summary: "尚未检查 Claude 服务连通性",
+                summary: "待检测",
                 checkedAt: now, fromCache: cached
             )
         }
         var meta: [String: String] = [:]
         var detailLines: [String] = []
         for ep in eco.endpoints {
-            let statusDesc = ep.reachable == true ? "HTTP \(ep.httpStatus ?? 0) · \(ep.milliseconds) ms" : (ep.error ?? "不可达")
+            let statusDesc = ep.reachable == true ? "可连接 · \(ep.milliseconds) ms" : (ep.error ?? "不可达")
             meta[ep.host] = statusDesc
             detailLines.append("\(ep.host)：\(statusDesc)")
         }
@@ -495,7 +495,7 @@ public enum AuditEvaluator {
         let statusUnavailable = eco.serviceIndicator == nil && eco.serviceError != nil
         if !slow.isEmpty || degraded || statusUnavailable {
             var reasons: [String] = []
-            if !slow.isEmpty { reasons.append("延迟较高（\(slow.map { "\($0.host) \($0.milliseconds)ms" }.joined(separator: "、"))）") }
+            if !slow.isEmpty { reasons.append("延迟较高（\(slow.map { "\($0.host) \($0.milliseconds) ms" }.joined(separator: "、"))）") }
             if let indicator = eco.serviceIndicator, indicator != "none" {
                 reasons.append("官方状态：\(serviceIndicatorLabel(indicator))")
             } else if let err = eco.serviceError {
@@ -511,7 +511,7 @@ public enum AuditEvaluator {
         let maxMS = eco.endpoints.map(\.milliseconds).max() ?? 0
         return AuditCheckResult(
             id: .egressEcosystem, enforcement: enf, status: .pass,
-            summary: "全部 \(eco.endpoints.count) 个站点均可访问（最长用时 \(maxMS) 毫秒）",
+            summary: "全部 \(eco.endpoints.count) 个站点可连接（最高延迟 \(maxMS) ms）",
             detail: detailLines.joined(separator: "\n"),
             metadata: meta, checkedAt: now, fromCache: cached
         )
@@ -524,7 +524,7 @@ public enum AuditEvaluator {
         case "major": return "重大故障"
         case "critical": return "严重故障"
         case "maintenance": return "维护中"
-        default: return "服务异常（\(indicator)）"
+        default: return "服务状态待确认"
         }
     }
 
@@ -541,12 +541,12 @@ public enum AuditEvaluator {
         }
         guard let outcome = snapshot.intelligence else {
             return AuditCheckResult(id: .ipTrustScore, enforcement: enf, status: .unknown,
-                                    summary: "尚未查询 IP 信誉评分", checkedAt: now, fromCache: cached)
+                                    summary: "待检测", checkedAt: now, fromCache: cached)
         }
         switch outcome {
         case .notChecked:
             return AuditCheckResult(id: .ipTrustScore, enforcement: enf, status: .unknown,
-                                    summary: "尚未查询 IP 信誉评分", checkedAt: now, fromCache: cached)
+                                    summary: "待检测", checkedAt: now, fromCache: cached)
         case .failure(let err):
             return AuditCheckResult(id: .ipTrustScore, enforcement: enf, status: .unknown,
                                     summary: "无法获取评分：\(err)", checkedAt: now, fromCache: cached)
@@ -577,13 +577,13 @@ public enum AuditEvaluator {
                 let formatted = String(format: "%.0f", score)
                 let meta = ["provider": data.providerName, "score": formatted]
                 if score >= 80 {
-                    let label = score >= 95 ? "极度纯净" : "纯净"
+                    let label = score >= 95 ? "极佳" : "纯净"
                     return AuditCheckResult(id: .ipTrustScore, enforcement: enf, status: .pass,
                                             summary: "信任分 \(formatted) · \(label)",
-                                            detail: "来源：\(data.providerName)（≥80 通过，25–79 提醒，<25 失败）。",
+                                            detail: "来自 \(data.providerName)（80 分及以上通过，25–79 分提醒，低于 25 分失败）",
                                             metadata: meta, checkedAt: now, fromCache: cached)
                 } else if score >= 25 {
-                    let label = score >= 50 ? "良好" : "中性"
+                    let label = score >= 50 ? "良好" : "一般"
                     return AuditCheckResult(id: .ipTrustScore, enforcement: enf, status: .warn,
                                             summary: "信任分 \(formatted) · \(label)",
                                             detail: "该 IP 存在一定风险（来源：\(data.providerName)）。",
@@ -597,7 +597,7 @@ public enum AuditEvaluator {
             case .customHTTPS:
                 guard let risk = data.riskScore else {
                     return AuditCheckResult(id: .ipTrustScore, enforcement: enf, status: .unknown,
-                                            summary: "自定义信誉源未返回风险评分字段",
+                                            summary: "自定义信誉服务未返回风险分",
                                             metadata: ["provider": data.providerName],
                                             checkedAt: now, fromCache: cached)
                 }
@@ -650,7 +650,7 @@ public enum AuditEvaluator {
                                     summary: "IP 信誉服务已关闭", checkedAt: now, fromCache: cached)
         }
         guard case .success(let data) = snapshot.intelligence else {
-            let err = snapshot.intelligence?.error ?? "尚未查询风险标记"
+            let err = snapshot.intelligence?.error ?? "待检测"
             return AuditCheckResult(id: .ipRiskFlags, enforcement: enf, status: .unknown,
                                     summary: err, checkedAt: now, fromCache: cached)
         }
@@ -666,16 +666,16 @@ public enum AuditEvaluator {
 
         var hits: [String] = []
         if data.isVPN == true { hits.append("VPN") }
-        if data.isProxy == true { hits.append("代理/Proxy") }
+        if data.isProxy == true { hits.append("代理") }
         if data.isTor == true { hits.append("Tor") }
-        if data.isCrawler == true { hits.append("爬虫/Crawler") }
+        if data.isCrawler == true { hits.append("爬虫") }
         if data.isAbuser == true { hits.append("滥用记录") }
-        if let bl = data.blacklistCount, bl >= 1 { hits.append("黑名单命中 \(bl) 次") }
+        if let bl = data.blacklistCount, bl >= 1 { hits.append("风险名单命中 \(bl) 次") }
         if !hits.isEmpty {
             return AuditCheckResult(
                 id: .ipRiskFlags, enforcement: enf, status: .fail,
                 summary: "命中风险标记：\(hits.joined(separator: "、"))",
-                detail: "来源：\(data.providerName)。",
+                detail: "来自 \(data.providerName)",
                 metadata: meta, checkedAt: now, fromCache: cached
             )
         }
@@ -695,15 +695,15 @@ public enum AuditEvaluator {
         if missingFields {
             return AuditCheckResult(
                 id: .ipRiskFlags, enforcement: enf, status: .unknown,
-                summary: "部分关键风险标记字段缺失，无法确认无风险",
-                detail: "来源：\(data.providerName)。",
+                summary: "信誉服务返回的风险信息不完整，暂时无法确认",
+                detail: "来自 \(data.providerName)",
                 metadata: meta, checkedAt: now, fromCache: cached
             )
         }
         return AuditCheckResult(
             id: .ipRiskFlags, enforcement: enf, status: .pass,
-            summary: "未检出 VPN / 代理 / Tor / 滥用 / 黑名单标记",
-            detail: "来源：\(data.providerName)。",
+            summary: "未检出 VPN、代理、Tor、滥用或风险名单标记",
+            detail: "来自 \(data.providerName)",
             metadata: meta, checkedAt: now, fromCache: cached
         )
     }
@@ -715,7 +715,7 @@ public enum AuditEvaluator {
         guard case .success(let data) = snapshot.intelligence else {
             let err = policy.providerKind == .disabled
                 ? "IP 信誉服务已关闭"
-                : (snapshot.intelligence?.error ?? "尚未查询网络画像")
+                : (snapshot.intelligence?.error ?? "待检测")
             return AuditCheckResult(id: .ipNetworkType, enforcement: enf, status: .unknown,
                                     summary: err, checkedAt: now, fromCache: cached)
         }
@@ -734,13 +734,13 @@ public enum AuditEvaluator {
         if data.isDatacenter == true {
             return AuditCheckResult(
                 id: .ipNetworkType, enforcement: enf, status: .warn,
-                summary: "数据中心机房" + (orgLine.isEmpty ? "" : "（\(orgLine)）"),
-                detail: "该出口被识别为数据中心机房。",
+                summary: "数据中心" + (orgLine.isEmpty ? "" : "（\(orgLine)）"),
+                detail: "该出口被识别为数据中心。",
                 metadata: meta, checkedAt: now, fromCache: cached
             )
         }
         if data.isResidential == true || data.isDatacenter == false {
-            let classification = data.isResidential == true ? "住宅宽带" : "非机房网络"
+            let classification = data.isResidential == true ? "住宅宽带" : "非数据中心网络"
             return AuditCheckResult(
                 id: .ipNetworkType, enforcement: enf, status: .pass,
                 summary: classification + (orgLine.isEmpty ? "" : "（\(orgLine)）"),
@@ -749,7 +749,7 @@ public enum AuditEvaluator {
         }
         return AuditCheckResult(
             id: .ipNetworkType, enforcement: enf, status: .unknown,
-            summary: "未取得住宅/机房分类" + (orgLine.isEmpty ? "" : "（\(orgLine)）"),
+            summary: "暂时无法判断网络类型" + (orgLine.isEmpty ? "" : "（\(orgLine)）"),
             metadata: meta, checkedAt: now, fromCache: cached
         )
     }
@@ -761,7 +761,7 @@ public enum AuditEvaluator {
         let enf = policy.enforcement(for: .leakIPv6)
         guard let obs = snapshot.ipv6 else {
             return AuditCheckResult(id: .leakIPv6, enforcement: enf, status: .unknown,
-                                    summary: "尚未检查 IPv6 泄露风险", checkedAt: now)
+                                    summary: "待检测", checkedAt: now)
         }
         if let err = obs.inspectionError {
             return AuditCheckResult(id: .leakIPv6, enforcement: enf, status: .unknown,
@@ -769,7 +769,7 @@ public enum AuditEvaluator {
         }
         guard !obs.activeServices.isEmpty else {
             return AuditCheckResult(id: .leakIPv6, enforcement: enf, status: .unknown,
-                                    summary: "未识别到活跃物理网络服务，无法确认 IPv6 防护状态。", checkedAt: now)
+                                    summary: "未检测到活跃网卡，暂时无法确认 IPv6 是否直连", checkedAt: now)
         }
         if obs.activeServices.contains(where: { $0.ipv6Enabled == nil }) {
             return AuditCheckResult(id: .leakIPv6, enforcement: enf, status: .unknown,
@@ -782,7 +782,7 @@ public enum AuditEvaluator {
         }
         let nonTunnelGlobal = obs.globalIPv6Interfaces.filter { !LocalInspector.isTunnel($0) }
         if !nonTunnelGlobal.isEmpty {
-            hazards.append("非隧道网卡存在公网 IPv6（2000::/3）：\(nonTunnelGlobal.joined(separator: "、"))")
+            hazards.append("网卡 \(nonTunnelGlobal.joined(separator: "、")) 分配了公网 IPv6 地址，可能绕过代理")
         }
         if let routeIface = obs.defaultIPv6RouteInterface, !routeIface.isEmpty, !LocalInspector.isTunnel(routeIface) {
             hazards.append("公网 IPv6 路由经由非隧道网卡 \(routeIface)")
@@ -809,7 +809,7 @@ public enum AuditEvaluator {
         let enf = policy.enforcement(for: .leakNICDNS)
         guard let obs = snapshot.nicDNS else {
             return AuditCheckResult(id: .leakNICDNS, enforcement: enf, status: .unknown,
-                                    summary: "尚未检查物理网卡 DNS", checkedAt: now)
+                                    summary: "待检测", checkedAt: now)
         }
         if let err = obs.inspectionError {
             return AuditCheckResult(id: .leakNICDNS, enforcement: enf, status: .unknown,
@@ -817,7 +817,7 @@ public enum AuditEvaluator {
         }
         guard !obs.services.isEmpty else {
             return AuditCheckResult(id: .leakNICDNS, enforcement: enf, status: .unknown,
-                                    summary: "未找到可检查的物理网卡。", checkedAt: now)
+                                    summary: "未找到可检查的网卡，请确认网络连接", checkedAt: now)
         }
 
         let transportHealthy: Bool = {
@@ -835,8 +835,8 @@ public enum AuditEvaluator {
             }
             if isLoopbackOrFakeIP(norm) {
                 return transportHealthy
-                    ? (.pass, "本机代理/Fake-IP DNS（\(norm)）")
-                    : (.warn, "本机代理 DNS（\(norm)），但代理路径未就绪")
+                    ? (.pass, "本机代理 DNS（\(norm)）")
+                    : (.warn, "本机代理 DNS（\(norm)），但代理尚未连通")
             }
             if isPrivateOrLinkLocalIP(norm) {
                 return (.fail, "私网或路由器 DNS（\(norm)）")
@@ -845,7 +845,7 @@ public enum AuditEvaluator {
                 return (.fail, "公网 IPv6 DNS（\(norm)）")
             }
             if !allowedSet.isEmpty && !allowedSet.contains(norm) {
-                return (.fail, "不在自定义允许 DNS 白名单中（\(norm)）")
+                return (.fail, "不在允许的 DNS 列表中（\(norm)）")
             }
             return (.pass, "境外公共 DNS（\(norm)）")
         }
@@ -964,10 +964,10 @@ public enum AuditEvaluator {
             summary = "发现无法确认用途的额外 DNS 设置（\(obs.unexpectedSupplementalResolvers.count) 项）"
         } else if activeDetails.isEmpty {
             overall = .unknown
-            summary = "未检测到活跃物理网卡（全部已停用或未连接），无法确认当前出口 DNS（共检查 \(details.count) 块物理网卡）"
+            summary = "未检测到活跃网卡（全部已停用或未连接），无法确认当前出口 DNS（共检查 \(details.count) 块网卡）"
         } else {
             overall = .pass
-            summary = "全部 \(activeDetails.count) 块活跃物理网卡 DNS 安全（共检查 \(details.count) 块物理网卡）"
+            summary = "\(activeDetails.count) 块活跃网卡的 DNS 均安全（共检查 \(details.count) 块网卡）"
         }
 
         let meta = [
@@ -1006,12 +1006,12 @@ public enum AuditEvaluator {
         let cached = snapshot.cachedChecks.contains(.leakDNS)
         guard let outcome = snapshot.dnsLeak else {
             return AuditCheckResult(id: .leakDNS, enforcement: enf, status: .unknown,
-                                    summary: "尚未检测 DNS 出口", checkedAt: now, fromCache: cached)
+                                    summary: "待检测", checkedAt: now, fromCache: cached)
         }
         switch outcome {
         case .notChecked:
             return AuditCheckResult(id: .leakDNS, enforcement: enf, status: .unknown,
-                                    summary: "尚未检测 DNS 出口", checkedAt: now, fromCache: cached)
+                                    summary: "待检测", checkedAt: now, fromCache: cached)
         case .failure(let err):
             return AuditCheckResult(id: .leakDNS, enforcement: enf, status: .unknown,
                                     summary: "DNS 出口探测失败：\(err)", checkedAt: now, fromCache: cached)
@@ -1081,7 +1081,7 @@ public enum AuditEvaluator {
                 )
             }
             return AuditCheckResult(id: .leakWebRTCUDP, enforcement: enf, status: .unknown,
-                                    summary: "尚未测试 UDP 出口", checkedAt: now, fromCache: cached)
+                                    summary: "待检测", checkedAt: now, fromCache: cached)
         }
         if stun.mode == .skippedSystemHTTPS {
             return AuditCheckResult(
@@ -1116,23 +1116,32 @@ public enum AuditEvaluator {
             return AuditCheckResult(
                 id: .leakWebRTCUDP, enforcement: enf, status: .warn,
                 summary: "UDP 测试无响应，泄露风险待确认",
-                detail: "未收到 STUN 响应，无法确认 UDP 出口。",
+                detail: "UDP 测试未收到回应，暂时无法确认出口地址",
                 metadata: meta, checkedAt: now, fromCache: cached
             )
         }
         let refIP = snapshot.consistency?.claude.value.flatMap { freshExitObservation(.known($0), now: now) }.flatMap { IPAddress.normalized($0.ip) }
+        let serverNames = stun.respondedServers.map { address in
+            switch address.split(separator: ":").first {
+            case "stun.miwifi.com": return "小米"
+            case "stun.chat.bilibili.com": return "哔哩哔哩"
+            case "stun.l.google.com": return "Google"
+            case "stun.cloudflare.com": return "Cloudflare"
+            default: return address
+            }
+        }
         if publicIPs.contains(where: { RestrictedRegions.isRestricted(ip: $0) }) {
             return AuditCheckResult(
                 id: .leakWebRTCUDP, enforcement: enf, status: .fail,
                 summary: "UDP 测试发现受限地区公网 IP，有泄露风险",
-                detail: "响应源：\(stun.respondedServers.joined(separator: "、"))",
+                detail: "测试服务器：\(serverNames.joined(separator: "、"))",
                 metadata: meta, checkedAt: now, fromCache: cached
             )
         }
         guard let refIP else {
             return AuditCheckResult(
                 id: .leakWebRTCUDP, enforcement: enf, status: .unknown,
-                summary: "已确认 UDP 出口，尚未取得 Claude 出口供对照",
+                summary: "已确认 UDP 出口，Claude 出口待检测",
                 metadata: meta, checkedAt: now, fromCache: cached
             )
         }
@@ -1140,7 +1149,7 @@ public enum AuditEvaluator {
             return AuditCheckResult(
                 id: .leakWebRTCUDP, enforcement: enf, status: .fail,
                 summary: "UDP 与 Claude 的出口 IP 不同，有泄露风险",
-                detail: "响应源：\(stun.respondedServers.joined(separator: "、"))",
+                detail: "测试服务器：\(serverNames.joined(separator: "、"))",
                 metadata: meta, checkedAt: now, fromCache: cached
             )
         }
@@ -1159,7 +1168,7 @@ public enum AuditEvaluator {
         let enf = policy.enforcement(for: .fpTimezone)
         guard let host = snapshot.hostTimezone else {
             return AuditCheckResult(id: .fpTimezone, enforcement: enf, status: .unknown,
-                                    summary: "尚未读取系统时区", checkedAt: now)
+                                    summary: "待检测", checkedAt: now)
         }
         var meta = [
             "systemTimeZone": host.identifier,
@@ -1236,7 +1245,7 @@ public enum AuditEvaluator {
         let enf = policy.enforcement(for: .fpLocaleLang)
         guard let host = snapshot.hostLocale else {
             return AuditCheckResult(id: .fpLocaleLang, enforcement: enf, status: .unknown,
-                                    summary: "尚未读取系统地区与语言配置", checkedAt: now)
+                                    summary: "待检测", checkedAt: now)
         }
         let targetCode = settings.country.uppercased()
         let expected = countryLanguages[targetCode]
@@ -1270,7 +1279,7 @@ public enum AuditEvaluator {
         let systemIsZH = !systemPrimary.isEmpty && isSimplifiedChinese(systemPrimary)
         if desktopIsZH || systemIsZH {
             var zhSources: [String] = []
-            if desktopIsZH { zhSources.append("Claude 客户端 \(desktopPrimary)") }
+            if desktopIsZH { zhSources.append("Claude Desktop \(desktopPrimary)") }
             if systemIsZH { zhSources.append("系统 \(systemPrimary)") }
             warnings.append("检测到简体中文首选语言（\(zhSources.joined(separator: "、"))）")
         } else if let expected {
@@ -1278,7 +1287,7 @@ public enum AuditEvaluator {
                 warnings.append("系统首选语言（\(systemPrimary)）与目标地区 \(targetCode) 不符")
             }
             if !desktopPrimary.isEmpty && !expected.contains(prefix(desktopPrimary)) {
-                warnings.append("客户端/系统首选语言（\(effectiveClientLang)）与目标地区 \(targetCode) 常用语言（\(expected.joined(separator: "/"))）不符")
+                warnings.append("Claude Desktop 首选语言（\(effectiveClientLang)）与目标地区 \(targetCode) 常用语言（\(expected.joined(separator: "/"))）不符")
             }
             if let bp = browserPrimary, !bp.isEmpty, !expected.contains(prefix(bp)) {
                 warnings.append("浏览器语言（\(bp)）与目标地区 \(targetCode) 不符")
@@ -1286,7 +1295,7 @@ public enum AuditEvaluator {
         } else {
             return AuditCheckResult(
                 id: .fpLocaleLang, enforcement: enf, status: .unknown,
-                summary: "暂无目标地区 \(targetCode) 的语言映射表，无法校验语言一致性",
+                summary: "暂不支持核对 \(targetCode) 的常用语言",
                 metadata: meta, checkedAt: now
             )
         }
@@ -1315,7 +1324,7 @@ public enum AuditEvaluator {
         let cached = snapshot.cachedChecks.contains(.fpHostDevice)
         guard let dev = snapshot.hostDevice else {
             return AuditCheckResult(id: .fpHostDevice, enforcement: enf, status: .unknown,
-                                    summary: "尚未检查本机设备环境", checkedAt: now, fromCache: cached)
+                                    summary: "待检测", checkedAt: now, fromCache: cached)
         }
         var meta: [String: String] = [
             "gpu": dev.gpuModel.isEmpty ? "未知" : dev.gpuModel,
@@ -1331,10 +1340,10 @@ public enum AuditEvaluator {
             warnings.append("检测到虚拟机或虚拟图形设备特征")
         }
         if !dev.matchedChineseFonts.isEmpty {
-            warnings.append("检出 \(dev.matchedChineseFonts.count) 个中文办公字体（\(dev.matchedChineseFonts.prefix(4).joined(separator: "、"))）")
+            warnings.append("检测到 \(dev.matchedChineseFonts.count) 个常见中文字体（\(dev.matchedChineseFonts.prefix(4).joined(separator: "、"))）")
         }
         if !warnings.isEmpty {
-            let extra = dev.inspectionError.map { " · 注：\($0)" } ?? ""
+            let extra = dev.inspectionError ?? ""
             return AuditCheckResult(
                 id: .fpHostDevice, enforcement: enf, status: .fail,
                 summary: warnings.joined(separator: "；"),
@@ -1351,7 +1360,7 @@ public enum AuditEvaluator {
         }
         return AuditCheckResult(
             id: .fpHostDevice, enforcement: enf, status: .pass,
-            summary: "设备环境正常，未发现相关字体或虚拟图形设备特征",
+            summary: "未检测到虚拟机或常见中文字体",
             metadata: meta, checkedAt: now, fromCache: cached
         )
     }
@@ -1362,12 +1371,12 @@ public enum AuditEvaluator {
         let cached = snapshot.cachedChecks.contains(.fpBrowserRender)
         guard let outcome = snapshot.browserRender else {
             return AuditCheckResult(id: .fpBrowserRender, enforcement: enf, status: .unknown,
-                                    summary: "尚未检查浏览器渲染环境", checkedAt: now, fromCache: cached)
+                                    summary: "待检测", checkedAt: now, fromCache: cached)
         }
         switch outcome {
         case .notChecked:
             return AuditCheckResult(id: .fpBrowserRender, enforcement: enf, status: .unknown,
-                                    summary: "尚未检查浏览器渲染环境", checkedAt: now, fromCache: cached)
+                                    summary: "待检测", checkedAt: now, fromCache: cached)
         case .failure(let err):
             return AuditCheckResult(id: .fpBrowserRender, enforcement: enf, status: .unknown,
                                     summary: err, checkedAt: now, fromCache: cached)
@@ -1394,13 +1403,13 @@ public enum AuditEvaluator {
             let softRenderers = ["swiftshader", "llvmpipe", "softpipe", "virtio", "paravirtual"]
             let gpuLower = (b.webglRenderer + " " + b.webglVendor).lowercased()
             if softRenderers.contains(where: { gpuLower.contains($0) }) {
-                anomalies.append("检测到软件或虚拟绘图设备（\(b.webglRenderer)）")
+                anomalies.append("检测到软件或虚拟图形渲染（\(b.webglRenderer)）")
             }
             if b.webglState != "passed" {
-                anomalies.append("浏览器立体图形测试异常")
+                anomalies.append("浏览器 3D 渲染异常")
             }
             if b.canvasState != "passed" {
-                anomalies.append("浏览器平面图形测试异常")
+                anomalies.append("浏览器画布渲染异常")
             }
             if b.userAgent.isEmpty || b.platform.isEmpty {
                 anomalies.append("缺少浏览器或平台信息")
@@ -1438,7 +1447,7 @@ public enum AuditEvaluator {
         guard let processes = snapshot.processes else {
             return AuditCheckResult(
                 id: .gateProcessIntegrity, enforcement: .hard, status: .unknown,
-                summary: "等待完成受保护进程与安装目录核验。",
+                summary: "进程与安装位置待检测",
                 checkedAt: now
             )
         }
@@ -1471,8 +1480,10 @@ public enum AuditEvaluator {
                                             now: Date) -> AuditCheckResult {
         let s = snapshot.statePermit
         if !s.hasWriter {
+            let summary = (s.savingError?.isEmpty == false ? s.savingError : nil)
+                ?? "无法保存保护状态，请使用已打开的 Mori 窗口。"
             return AuditCheckResult(id: .gateStatePermit, enforcement: .hard, status: .fail,
-                                    summary: "无法保存保护状态，请使用已打开的 Mori 窗口。", checkedAt: now)
+                                    summary: summary, checkedAt: now)
         }
         if let err = s.savingError {
             return AuditCheckResult(id: .gateStatePermit, enforcement: .hard, status: .fail,
@@ -1484,15 +1495,15 @@ public enum AuditEvaluator {
         }
         if !s.permitFingerprintMatches {
             return AuditCheckResult(id: .gateStatePermit, enforcement: .hard, status: .fail,
-                                    summary: "保护规则已变更，需要重新检查启动许可。", checkedAt: now)
+                                    summary: "保护规则已变更，请重新检查并解锁。", checkedAt: now)
         }
         if !ignoreLock, let locked = s.lockedReason {
             return AuditCheckResult(id: .gateStatePermit, enforcement: .hard, status: .fail,
-                                    summary: "保护已锁定：\(locked)", checkedAt: now)
+                                    summary: "保护已锁定：\(MoriTextMasker.currentProtectionMessage(locked))", checkedAt: now)
         }
         return AuditCheckResult(
             id: .gateStatePermit, enforcement: .hard, status: .pass,
-            summary: "保护状态和启动许可已确认",
+            summary: "保护状态已确认",
             checkedAt: now
         )
     }
@@ -1502,7 +1513,7 @@ public enum AuditEvaluator {
         let enf = policy.enforcement(for: .gateCLIEnv)
         guard let obs = snapshot.cliEnv else {
             return AuditCheckResult(id: .gateCLIEnv, enforcement: enf, status: .unknown,
-                                    summary: "尚未检查 Claude Code 的安装和终端设置", checkedAt: now)
+                                    summary: "待检测", checkedAt: now)
         }
         var meta = [
             "cliInstallCount": String(obs.cliInstallationPaths.count),
@@ -1516,7 +1527,7 @@ public enum AuditEvaluator {
             issues.append("发现 \(obs.cliInstallationPaths.count) 处 Claude Code 安装")
         }
         if obs.terminalOverrideDetected || !obs.detectedAuthEnvKeys.isEmpty {
-            issues.append("终端设置覆盖了 Claude 的默认登录或连接方式")
+            issues.append("终端环境变量覆盖了 Claude 的默认登录或代理设置")
         }
         if !issues.isEmpty {
             return AuditCheckResult(

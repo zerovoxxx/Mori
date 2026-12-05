@@ -327,7 +327,7 @@ enum MoriTheme {
     }
 }
 
-enum MoriTextMasker {
+extension MoriTextMasker {
     private static let ipv4MaskRegex = try? NSRegularExpression(
         pattern: #"(?<![0-9])(?<![0-9]\.)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:/(?:3[0-2]|[12]?\d))?(?![0-9]|\.[0-9])"#
     )
@@ -345,25 +345,8 @@ enum MoriTextMasker {
     }
 
     static func protectionMessage(_ text: String, hideIP: Bool) -> String {
-        let display = legacyProtectionPhrases.reduce(text) { message, phrase in
-            message.replacingOccurrences(of: phrase.0, with: phrase.1)
-        }
-        return maskText(display, hideIP: hideIP)
+        maskText(currentProtectionMessage(text), hideIP: hideIP)
     }
-
-    // Apply these phrases when showing existing journal entries and saved lock reasons.
-    private static let legacyProtectionPhrases = [
-        ("L2 统一门禁全检完成", "环境检测完成"),
-        ("L2 可配项阻断", "本机规则阻断"),
-        ("门禁策略更新", "检测策略更新"),
-        ("硬门禁", "阻断项"),
-        ("启动门禁保持关闭", "新启动已拦截"),
-        ("受限地区硬阻断", "受限地区阻断"),
-        ("配置指纹已漂移，会话许可已撤销", "保护规则已更新，需要重新检查启动许可"),
-        ("自定义 HTTPS 信誉源 API Key", "自定义 IP 信誉服务的密钥"),
-        ("已打开受管终端，执行前将向守护实例再次申请许可", "已打开终端，启动 Claude Code 前将再次检查保护状态"),
-        (" → 跳过", " → 已停用（旧规则）"),
-    ]
 
     static func maskText(_ text: String, hideIP: Bool) -> String {
         guard hideIP, !text.isEmpty else { return text }
@@ -524,7 +507,7 @@ struct MoriCheckPolicyControl: View {
                 .frame(height: compact ? 22 : 26)
                 .background(palette.sheetBg, in: outline)
                 .overlay(outline.stroke(palette.border, lineWidth: 1))
-                .help("核心阻断项，策略不可修改")
+                .help("固定阻断项，不能改为告警")
         case .configurable(let current):
             HStack(spacing: 2) {
                 ForEach(ConfigurableAction.allCases, id: \.self) { action in

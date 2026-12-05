@@ -60,7 +60,7 @@ struct MoriGatePulseMatrix: View {
                 matrixStrip(palette: palette)
 
                 HStack(alignment: .center, spacing: 10) {
-                    Text("白点为核心阻断项（不可改为告警） · 点击色块定位详情")
+                    Text("白点为固定阻断项（不可改为告警） · 点击色块查看详情")
                         .font(.system(size: 11.5))
                         .foregroundStyle(palette.ink3)
                         .lineLimit(1)

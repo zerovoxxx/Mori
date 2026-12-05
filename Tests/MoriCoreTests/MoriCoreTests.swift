@@ -69,7 +69,7 @@ final class MoriPolicyTests: XCTestCase {
         let result = MoriPolicy.evaluate(settings: MoriSettings(), local: healthy,
             exit: exit(), processes: processes, now: now)
         XCTAssertEqual(result, .wait(processes.summary))
-        XCTAssertEqual(healthy.summary, "网络路径已确认 · utun1500")
+        XCTAssertEqual(healthy.summary, "网络连接已确认 · utun1500")
         XCTAssertEqual(MoriPolicy.evaluate(settings: MoriSettings(), local: healthy,
             exit: exit(), now: now), .allow)
         var state = ProtectionState()

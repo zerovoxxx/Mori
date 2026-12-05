@@ -349,3 +349,77 @@ public enum DiagnosticsExporter {
         return output
     }
 }
+
+public enum MoriTextMasker {
+    // Apply these phrases when showing existing journal entries and saved lock reasons.
+    private static let legacyProtectionPhrases = [
+        ("L2 统一门禁全检完成", "环境检测完成"),
+        ("L2 可配项阻断", "检测项阻断"),
+        ("门禁策略更新", "检测策略更新"),
+        ("硬门禁", "阻断项"),
+        ("启动门禁保持关闭", "新启动已拦截"),
+        ("受限地区硬阻断", "受限地区阻断"),
+        ("配置指纹已漂移，会话许可已撤销", "保护规则已变更，请重新检查并解锁"),
+        ("自定义 HTTPS 信誉源 API Key", "自定义 IP 信誉服务的密钥"),
+        ("已打开受管终端，执行前将向守护实例再次申请许可", "已打开终端，启动 Claude Code 前将再次检查保护状态"),
+        (" → 跳过", " → 已停用（旧规则）"),
+        ("启动许可与当前保护规则的指纹不一致", "保护规则已变更"),
+        ("尚不能解除锁定", "暂无法解锁"),
+        ("本机规则阻断", "网卡 DNS 异常"),
+        ("极度纯净", "极佳"),
+        ("无法取得保护状态写入权，请使用主实例", "无法保存保护状态，请使用已打开的 Mori 窗口"),
+        ("应用已打开。监控处于观察模式，启用保护后才会执行急停。", "Mori 已启动（观察模式，暂不自动停止 Claude）"),
+        ("用户启用保护。", "已启用保护"),
+        ("用户暂停保护，已有锁定保持。", "已暂停保护，已有锁定保持不变"),
+        ("已触发保护：", "保护已锁定："),
+        ("已完成「IP 不匹配」演练", "已完成「出口 IP 不匹配」演练"),
+        ("多站点出口 IP 一致性", "多站点 IP 一致性"),
+        ("本机网卡 DNS 检查", "网卡 DNS"),
+        ("指定出口 IP 匹配", "指定出口 IP"),
+        ("浏览器渲染环境", "浏览器环境"),
+        ("保护状态与启动许可", "保护状态"),
+        ("Claude Code 安装与环境变量", "Claude Code 环境"),
+        ("两路出口均通过受限地区与离线 IP 表检查", "出口不在受限地区内"),
+        ("尚未查询网络画像", "待检测"),
+        ("部分关键风险标记字段缺失，无法确认无风险", "信誉服务返回的风险信息不完整，暂时无法确认"),
+        ("自定义信誉源未返回风险评分字段", "自定义信誉服务未返回风险分"),
+        ("浏览器立体图形测试异常", "浏览器 3D 渲染异常"),
+        ("浏览器平面图形测试异常", "浏览器画布渲染异常"),
+        ("未收到 STUN 响应，无法确认 UDP 出口", "UDP 测试未收到回应，暂时无法确认出口地址"),
+        ("本地出口历史", "出口记录"),
+        ("IP 信誉数据源", "IP 信誉服务"),
+        ("代理例外规则可能让 Claude 或出口检测绕过代理，请检查规则", "代理忽略列表可能让 Claude 或出口检测绕过代理，请移除相关域名"),
+        ("本机代理/Fake-IP DNS", "本机代理 DNS"),
+        ("不在自定义允许 DNS 白名单中", "不在允许的 DNS 列表中"),
+        ("物理网卡", "网卡"),
+        ("代理/Proxy", "代理"),
+        ("爬虫/Crawler", "爬虫"),
+        ("黑名单", "风险名单"),
+        ("数据中心机房", "数据中心"),
+        ("非隧道网卡存在公网 IPv6（2000::/3）", "以下网卡的公网 IPv6 地址可能绕过代理"),
+        ("系统代理路径已切换，已有进程可能仍使用旧代理，请检查并手动恢复", "系统代理已切换，运行中的 Claude 可能仍在使用旧代理，请检查并解锁"),
+    ]
+
+    public static func currentProtectionMessage(_ text: String) -> String {
+        let prefix = "急停结果："
+        if text.hasPrefix(prefix),
+           let match = text.dropFirst(prefix.count).wholeMatch(of: #/已终止 (\d+)，已退出 (\d+)，身份变化 (\d+)，待核实 (\d+)，失败 (\d+)。/#),
+           let stopped = Int(match.1), let gone = Int(match.2), let changed = Int(match.3),
+           let unreadable = Int(match.4), let failed = Int(match.5) {
+            var report = StopReport()
+            report.stopped = stopped
+            report.gone = gone
+            report.changed = changed
+            report.unreadable = unreadable
+            report.failed = failed
+            return report.summary
+        }
+        var message = text
+        if let prefix = text.range(of: "无法保存保护状态：") {
+            message = String(text[..<prefix.lowerBound]) + "保护状态保存失败，请检查磁盘空间和目录权限后重试。"
+        }
+        return legacyProtectionPhrases.reduce(message) { message, phrase in
+            message.replacingOccurrences(of: phrase.0, with: phrase.1)
+        }
+    }
+}

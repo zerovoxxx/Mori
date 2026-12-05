@@ -113,7 +113,7 @@ struct EnvironmentGateView: View {
             if case .trip = report.l1Decision { return palette.fail }
             return palette.brand
         }()
-        let claudeGeo = claudeCountry.map { "地区 \($0)" } ?? "等待检测"
+        let claudeGeo = claudeCountry.map { "地区 \($0)" } ?? "待检测"
 
         let trustRingData: (progress: Double?, text: String, tone: MoriTone, titlePrefix: String) = {
             if let trust = report.trustScore {
@@ -143,14 +143,14 @@ struct EnvironmentGateView: View {
                     label: "国内出口",
                     ip: report.domesticIP.map { MoriTextMasker.maskIP($0, hideIP: model.hideIP) } ?? "待检测",
                     ipColor: palette.ink,
-                    geo: "参考出口",
+                    geo: "本地参考",
                     palette: palette
                 )
                 hopColumn(
                     label: "Cloudflare 出口",
                     ip: report.cloudflareExit.map { MoriTextMasker.maskIP($0.ip, hideIP: model.hideIP) } ?? "待检测",
                     ipColor: palette.ink,
-                    geo: report.cloudflareExit.map { "地区 \($0.country)" } ?? "等待检测",
+                    geo: report.cloudflareExit.map { "地区 \($0.country)" } ?? "待检测",
                     palette: palette
                 )
                 hopColumn(
@@ -358,7 +358,7 @@ struct EnvironmentGateView: View {
                         .fixedSize(horizontal: false, vertical: isExpanded)
 
                     if case .heavy = item.id.blockingToggleNotice {
-                        MoriPill(text: item.id.domain == .fingerprint ? "重检" : "外联", tone: .neutral, compact: true)
+                        MoriPill(text: item.id.domain == .fingerprint ? "较耗时" : "需联网", tone: .neutral, compact: true)
                     }
                     if item.isBlocking && (report.isCompleteL2 || item.status == .fail) {
                         MoriPill(text: "正在阻断", tone: .fail, compact: true)
@@ -418,10 +418,10 @@ struct EnvironmentGateView: View {
 
     private func expandedDetail(for item: AuditCheckResult, palette: MoriPalette) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("复检频率 · \(item.id.frequencyTier.rawValue) · \(item.id.cadenceLabel)")
+            Text(item.isBlockingStrategy ? "自动检查：\(item.id.cadenceLabel)" : "检查方式：仅手动检测")
                 .font(.system(size: 12))
                 .foregroundStyle(palette.ink3)
-            Text(item.isBlockingStrategy ? "阻断条件 · \(item.id.blockingCondition)" : "告警 · 手动检测时提示。设为阻断后：\(item.id.blockingCondition)")
+            Text(item.isBlockingStrategy ? "触发阻断：\(item.id.blockingCondition)" : "当前仅提醒，设为阻断后（\(item.id.cadenceLabel)）：\(item.id.blockingCondition)")
                 .font(.system(size: 12))
                 .foregroundStyle(palette.ink2)
 
@@ -514,7 +514,7 @@ struct EnvironmentGateView: View {
         ("claudeCountry", "Claude 出口地区"), ("distinct48h", "近 48 小时的不同 IP 数"),
         ("provider", "信誉服务"), ("score", "信任分"), ("riskScore", "风险分"), ("threshold", "风险阈值"),
         ("vpn", "VPN"), ("proxy", "代理"), ("tor", "Tor"), ("crawler", "爬虫"), ("abuser", "滥用"),
-        ("blacklist", "黑名单记录数"), ("organization", "网络运营商"), ("isp", "网络服务商"),
+        ("blacklist", "风险名单命中数"), ("organization", "网络运营商"), ("isp", "网络服务商"),
         ("activeServices", "活跃连接"), ("resolverCount", "DNS 服务器数量"),
         ("resolverIPs", "DNS 服务器地址"), ("mappedIPs", "UDP 出口 IP"),
         ("systemTimeZone", "系统时区"), ("browserTimeZone", "浏览器时区"), ("expectedTimeZone", "出口参考时区"),
@@ -646,7 +646,7 @@ struct EnvironmentGateView: View {
                         .foregroundStyle(palette.ink3)
                 }
                 Spacer()
-                Button("清除历史") {
+                Button("清空记录") {
                     model.clearExitHistory()
                 }
                 .buttonStyle(MoriButtonStyle(variant: .secondary, compact: true))
@@ -654,7 +654,7 @@ struct EnvironmentGateView: View {
             }
 
             if model.displayedHistory.isEmpty {
-                Text("暂无本地出口历史记录。")
+                Text("还没有出口记录")
                     .font(.system(size: 13))
                     .foregroundStyle(palette.ink3)
                     .padding(.vertical, 6)

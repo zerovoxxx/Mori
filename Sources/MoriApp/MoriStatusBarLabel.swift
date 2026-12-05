@@ -315,7 +315,7 @@ struct MoriStatusBarLabel: View {
             if case .wait = model.decision, model.verifiedExitCountryCode == nil {
                 return "等待确认"
             }
-            return "\(model.statusBarCountryCode) · \(count) 提醒"
+            return "\(model.statusBarCountryCode) · \(count) 项提醒"
         case .l2Blocked:
             return displayMode == .withStatusText ? "启动已拦截" : nil
         case .observing:
@@ -333,7 +333,7 @@ struct MoriStatusBarLabel: View {
             if case .wait = model.decision, model.verifiedExitCountryCode == nil {
                 return "Mori：等待确认"
             }
-            return "Mori：\(model.statusBarCountryCode) · \(count) 提醒"
+            return "Mori：\(model.statusBarCountryCode) · \(count) 项提醒"
         case .l2Blocked:
             return "Mori：启动已拦截"
         case .observing:

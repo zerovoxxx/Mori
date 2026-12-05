@@ -73,7 +73,7 @@ public enum HostEnvironmentInspector {
         runCommand: (_ executable: String, _ arguments: [String], _ timeout: TimeInterval) -> CommandResult
     ) -> HostNICDNSObservation {
         guard !isCancelled() else {
-            return HostNICDNSObservation(inspectionError: "物理网卡 DNS 检查已取消。")
+            return HostNICDNSObservation(inspectionError: "网卡 DNS 检查已取消")
         }
         let orderResult = runCommand("/usr/sbin/networksetup", ["-listnetworkserviceorder"], 3)
         guard orderResult.status == 0 else {
@@ -81,10 +81,10 @@ public enum HostEnvironmentInspector {
         }
         let parsedServices = parsePhysicalServices(from: orderResult.output)
         guard !parsedServices.isEmpty else {
-            return HostNICDNSObservation(inspectionError: "未找到可检查的物理网卡。")
+            return HostNICDNSObservation(inspectionError: "未找到可检查的网卡，请确认网络连接")
         }
         guard !isCancelled() else {
-            return HostNICDNSObservation(inspectionError: "物理网卡 DNS 检查已取消。")
+            return HostNICDNSObservation(inspectionError: "网卡 DNS 检查已取消")
         }
         let scutilResult = runCommand("/usr/sbin/scutil", ["--dns"], 3)
         guard scutilResult.status == 0 else {
@@ -96,7 +96,7 @@ public enum HostEnvironmentInspector {
         rawServices.reserveCapacity(parsedServices.count)
         for svc in parsedServices {
             guard !isCancelled() else {
-                return HostNICDNSObservation(inspectionError: "物理网卡 DNS 检查已取消。")
+                return HostNICDNSObservation(inspectionError: "网卡 DNS 检查已取消")
             }
             let state: PhysicalNICState
             if svc.disabled {
@@ -109,7 +109,7 @@ public enum HostEnvironmentInspector {
                 state = isServiceActive(fromGetInfo: infoResult.output) ? .active : .disconnected
             }
             guard !isCancelled() else {
-                return HostNICDNSObservation(inspectionError: "物理网卡 DNS 检查已取消。")
+                return HostNICDNSObservation(inspectionError: "网卡 DNS 检查已取消")
             }
             let dnsResult = runCommand("/usr/sbin/networksetup", ["-getdnsservers", svc.serviceName], 3)
             let parsedDNS: [String]? = dnsResult.status == 0 ? parseNetworksetupDNS(dnsResult.output) : nil
@@ -295,7 +295,7 @@ public enum HostEnvironmentInspector {
 
     static func inspectIPv6(isCancelled: @escaping @Sendable () -> Bool) -> HostIPv6Observation {
         guard !isCancelled() else {
-            return HostIPv6Observation(inspectionError: "IPv6 旁路检查已取消。")
+            return HostIPv6Observation(inspectionError: "IPv6 检查已取消")
         }
         let orderResult = Command.run("/usr/sbin/networksetup", ["-listnetworkserviceorder"], timeout: 3, isCancelled: isCancelled)
         guard orderResult.status == 0 else {
@@ -307,7 +307,7 @@ public enum HostEnvironmentInspector {
         var fallbackPhysical: [HostIPv6Service] = []
         for svc in physicalServices where !svc.disabled {
             guard !isCancelled() else {
-                return HostIPv6Observation(inspectionError: "IPv6 旁路检查已取消。")
+                return HostIPv6Observation(inspectionError: "IPv6 检查已取消")
             }
             let info = Command.run("/usr/sbin/networksetup", ["-getinfo", svc.serviceName], timeout: 3, isCancelled: isCancelled)
             guard info.status == 0 else {
@@ -325,7 +325,7 @@ public enum HostEnvironmentInspector {
         let selectedServices = activeList.isEmpty ? fallbackPhysical : activeList
 
         guard !isCancelled() else {
-            return HostIPv6Observation(inspectionError: "IPv6 旁路检查已取消。")
+            return HostIPv6Observation(inspectionError: "IPv6 检查已取消")
         }
         let ifconfigRes = Command.run("/sbin/ifconfig", ["-a"], timeout: 3, isCancelled: isCancelled)
         guard ifconfigRes.status == 0 else {
@@ -333,7 +333,7 @@ public enum HostEnvironmentInspector {
         }
         let globalV6Ifaces = parseGlobalIPv6Interfaces(ifconfigRes.output)
         guard !isCancelled() else {
-            return HostIPv6Observation(inspectionError: "IPv6 旁路检查已取消。")
+            return HostIPv6Observation(inspectionError: "IPv6 检查已取消")
         }
         let routeRes = Command.run("/sbin/route", ["-n", "get", "-inet6", "2606:4700:4700::1111"], timeout: 3, isCancelled: isCancelled)
         let v6Route = routeRes.status == 0 ? LocalInspector.routeInterface(from: routeRes.output) : nil

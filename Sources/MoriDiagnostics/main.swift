@@ -22,20 +22,20 @@ for arg in rawArguments {
 
 let arguments = Set(rawArguments)
 if arguments.contains("--help") || arguments.contains("-h") {
-    print("""
-    mori-diagnostics [--audit [--json] [--show-ip]] [--network [--show-ip]]
-                     [--list-processes] [--list-installations]
-
-    --audit               运行 22 项环境检测，包括各网卡的 DNS 检查。
-    --json                与 --audit 一起输出结构化诊断报告，默认隐藏公网 IP 和密钥。
-    --network             查询当前公网出口。
-    --show-ip             与 --audit 或 --network 一起显示公网 IP。
-    --list-processes      列出已识别的受保护进程。
-    --list-installations  列出 Claude Desktop 与 Claude Code 的安装位置。
-
-    --audit 退出码：0 表示允许启动，1 表示阻断项失败，2 表示仍需确认阻断项。
-    所有诊断均不会修改代理、DNS 或保护状态，也不会启动或终止 Claude。
-    """)
+    print([
+        "mori-diagnostics [--audit [--json] [--show-ip]] [--network [--show-ip]]",
+        "                 [--list-processes] [--list-installations]",
+        "",
+        "--audit               运行 22 项环境检测，包括各网卡的 DNS 检查。",
+        "--json                以 JSON 输出检测结果，默认隐藏公网 IP 和密钥。",
+        "--network             查询当前公网出口。",
+        "--show-ip             与 --audit 或 --network 一起显示公网 IP。",
+        "--list-processes      列出已识别的受保护进程。",
+        "--list-installations  列出 Claude Desktop 与 Claude Code 的安装位置。",
+        "",
+        "--audit 退出码：0 表示允许启动，1 表示阻断项失败，2 表示仍需确认阻断项。",
+        "所有诊断均不会修改代理、DNS 或保护状态，也不会启动或终止 Claude。",
+    ].joined(separator: "\n"))
     exit(0)
 }
 
@@ -71,7 +71,7 @@ if arguments.contains("--audit") {
     do {
         state = try store.load()
     } catch {
-        loadError = error.localizedDescription
+        loadError = "无法读取保护设置，请打开 Mori 重新保存后再试。"
     }
     let settings = state.settings
     let installations = InstallationDiscovery.discover(settings: settings)
@@ -81,7 +81,7 @@ if arguments.contains("--audit") {
     if let transport = connection.transport {
         exitResult = await ExitInspector.inspectWithSource(transport: transport)
     } else {
-        exitResult = (.unknown("没有可确认的代理或隧道路径，未发送出口请求。"), nil)
+        exitResult = (.unknown("未检测到代理或隧道，请检查网络连接后重试。"), nil)
     }
 
     let keyResult = secretStore.loadKeyResult(for: settings.auditPolicy.customReputationURL)
@@ -119,7 +119,7 @@ if arguments.contains("--audit") {
     )
 
     let probes = GateAuditRunner.Probes.live(secretDirectory: store.directory) {
-        .failure("请在 Mori 的「环境检测」页检查浏览器渲染环境。")
+        .failure("请在 Mori 的「环境检测」页检查浏览器环境。")
     }
     let runner = GateAuditRunner(probes: probes)
     let report = await runner.runFullL2(
@@ -144,7 +144,7 @@ if arguments.contains("--audit") {
                 print(text)
             }
         } catch {
-            fputs("生成 JSON 诊断报告失败：\(error.localizedDescription)\n", stderr)
+            fputs("生成诊断报告失败，请重新运行 --audit --json\n", stderr)
             exit(1)
         }
     } else {
@@ -160,11 +160,11 @@ if arguments.contains("--audit") {
         for domain in CheckDomain.activeDomains {
             print("\n[\(domain.title)]")
             for item in report.checks(in: domain) {
-                print("  [\(item.status.label)] [\(item.id.frequencyTier.rawValue) · \(item.enforcement.label)] \(item.id.title)：\(mask(item.summary))")
+                print("  [\(item.status.label)] [\(item.enforcement.label)] \(item.id.title)：\(mask(item.summary))")
                 if !item.nicDNSDetails.isEmpty {
                     for nic in item.nicDNSDetails {
                         let dnsList = nic.effectiveDNS.isEmpty ? "自动获取" : nic.effectiveDNS.map(mask).joined(separator: ", ")
-                        print("    - \(nic.serviceName) (\(nic.device), \(nic.state.label)): [\(nic.status.label)] \(dnsList) · \(mask(nic.reason))")
+                        print("    - \(nic.serviceName)（\(nic.device)，\(nic.state.label)）：[\(nic.status.label)] \(dnsList) · \(mask(nic.reason))")
                     }
                 }
             }
@@ -185,7 +185,7 @@ if arguments.contains("--audit") {
 
 // Standard non-audit summary mode
 let connection = LocalInspector.inspectConnection()
-print("代理与路由：\(connection.health.summary)")
+print("网络连接：\(connection.health.summary)")
 do {
     let settings = try store.load().settings
     print(FileManager.default.fileExists(atPath: store.url.path) ? "保护规则来源：已保存的用户设置" : "保护规则来源：首次运行默认设置")
@@ -204,14 +204,14 @@ do {
     }
     print("Claude Code：\(installations.cliCommands.isEmpty ? "未找到" : "已找到")")
 } catch {
-    print("保护设置读取失败：\(error.localizedDescription)；安装范围与进程检查结果未知。")
+    print("无法读取保护设置，暂时无法确认安装位置和进程。请打开 Mori 重新保存设置后再试。")
 }
 if arguments.contains("--network") {
     let result: ExitHealth
     if let transport = connection.transport {
         result = await ExitInspector.inspect(transport: transport)
     } else {
-        result = .unknown("没有可确认的代理或隧道路径，未发送出口请求。")
+        result = .unknown("未检测到代理或隧道，请检查网络连接后重试。")
     }
     switch result {
     case .known(let observation):

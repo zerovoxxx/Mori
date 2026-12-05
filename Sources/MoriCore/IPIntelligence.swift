@@ -81,7 +81,7 @@ public struct NetCoffeeProvider: IPIntelligenceProvider {
         do {
             try Task.checkCancellation()
             let response = try await fetch(url, transport, 10, [:])
-            guard response.status == 200 else { return .failure("Net.Coffee 接口返回 HTTP \(response.status)") }
+            guard response.status == 200 else { return .failure("Net.Coffee 暂时无法访问") }
             let payload = try JSONDecoder().decode(RiskPayload.self, from: response.data)
             let data = IPIntelligenceData(
                 providerName: name,
@@ -109,8 +109,8 @@ public struct NetCoffeeProvider: IPIntelligenceProvider {
             return .success(data)
         } catch {
             if Task.isCancelled || error is CancellationError { return .failure("检测已取消") }
-            if error is DecodingError { return .failure("Net.Coffee 返回数据格式无法识别") }
-            return .failure("Net.Coffee 请求失败或超时")
+            if error is DecodingError { return .failure("Net.Coffee 返回了无法识别的内容，请稍后重试") }
+            return .failure("Net.Coffee 未回应，请检查网络后重试")
         }
     }
 }
@@ -211,7 +211,7 @@ public struct CustomHTTPSReputationProvider: IPIntelligenceProvider {
             let response = try await fetch(requestURL, transport, 10, headers)
             guard response.status == 200 else {
                 // Fail-closed: never return expired disk cache on auth/HTTP errors.
-                return .failure("自定义信誉接口返回 HTTP \(response.status)")
+                return .failure("自定义信誉服务响应异常，请检查服务地址和密钥")
             }
             guard let jsonObject = try JSONSerialization.jsonObject(with: response.data) as? [String: Any] else {
                 return .failure("信誉服务返回了无法识别的数据")
@@ -221,7 +221,7 @@ public struct CustomHTTPSReputationProvider: IPIntelligenceProvider {
             return .success(normalized)
         } catch {
             if Task.isCancelled || error is CancellationError { return .failure("检测已取消") }
-            return .failure("自定义信誉接口请求失败或超时")
+            return .failure("自定义信誉服务未回应，请检查网络后重试")
         }
     }
 
@@ -385,7 +385,7 @@ public struct CustomHTTPSReputationProvider: IPIntelligenceProvider {
         do {
             return try loadCacheMap()[key]
         } catch {
-            fputs("[Mori] ip-reputation-cache read error: \(error.localizedDescription)\n", stderr)
+            fputs("无法读取已保存的 IP 评分，请检查文件权限\n", stderr)
             return nil
         }
     }
@@ -396,7 +396,7 @@ public struct CustomHTTPSReputationProvider: IPIntelligenceProvider {
         do {
             map = try loadCacheMap()
         } catch {
-            fputs("[Mori] ip-reputation-cache load before write error: \(error.localizedDescription)\n", stderr)
+            fputs("无法读取原有 IP 评分，请检查文件权限后重试\n", stderr)
             map = [:]
         }
         map[key] = entry
@@ -409,12 +409,12 @@ public struct CustomHTTPSReputationProvider: IPIntelligenceProvider {
                                                     attributes: [.posixPermissions: 0o700])
             let encoded = try JSONEncoder().encode(map)
             guard encoded.count <= 262_144 else {
-                fputs("[Mori] ip-reputation-cache skipped write: payload exceeds 256 KiB limit\n", stderr)
+                fputs("IP 评分记录超过 256 KiB，本次结果无法保存\n", stderr)
                 return
             }
             try PrivateFile.write(encoded, to: url, mode: 0o600)
         } catch {
-            fputs("[Mori] ip-reputation-cache write error: \(error.localizedDescription)\n", stderr)
+            fputs("无法保存 IP 评分，请检查磁盘空间和目录权限\n", stderr)
         }
     }
 }
@@ -422,7 +422,7 @@ public struct CustomHTTPSReputationProvider: IPIntelligenceProvider {
 // MARK: - 3. IP2ProxyBinaryReader (Pure Swift PX1-PX12 Read-Only Parser, <= 128 Reads)
 
 public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
-    public let name = "本地 IP 信誉库"
+    public let name = "本地信誉库"
     public let kind: IPIntelligenceProviderKind = .localIP2Proxy
     public let databasePath: String
     public let maxReads: Int
@@ -455,20 +455,20 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
     }
 
     func lookupSync(ip: String, isCancelled: @Sendable () -> Bool) -> ProbeOutcome<IPIntelligenceData> {
-        guard !isCancelled() else { return .failure("本地 IP 信誉库 查询已取消") }
+        guard !isCancelled() else { return .failure("本地信誉库查询已取消") }
         guard let normalized = IPAddress.normalized(ip), IPAddress.isPublic(normalized) else {
             return .failure("仅支持查询公网 IP")
         }
         let expanded = (databasePath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-        guard expanded.hasPrefix("/") else { return .failure("本地 IP 信誉库 路径无效") }
+        guard expanded.hasPrefix("/") else { return .failure("本地信誉库路径无效，请重新选择文件") }
 
         let fd = open(expanded, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
-        guard fd >= 0 else { return .failure("无法打开本地 IP 信誉库 文件") }
+        guard fd >= 0 else { return .failure("无法打开本地信誉库，请检查文件路径和权限") }
         defer { close(fd) }
 
         var info = stat()
         guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_size >= 64 else {
-            return .failure("本地 IP 信誉库 文件格式无效或过小")
+            return .failure("本地信誉库文件损坏，请重新选择文件")
         }
         let fileSize = UInt64(info.st_size)
         var readsRemaining = maxReads
@@ -501,7 +501,7 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
         }
 
         guard let header = boundedRead(offset: 0, length: 64) else {
-            return .failure("无法读取 信誉库文件信息")
+            return .failure("无法读取本地信誉库，请检查文件权限")
         }
         let dbType = Int(header[0])
         let dbColumn = header[1]
@@ -509,7 +509,7 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
         guard productCode == 2,
               dbType >= 1 && dbType < Self.expectedColumns.count,
               dbColumn == Self.expectedColumns[dbType] else {
-            return .failure("不支持此信誉库格式")
+            return .failure("不支持此信誉库格式，请选择 IP2Proxy BIN 文件")
         }
 
         let ipv4Count = UInt64(readUInt32LE(header, at: 5))
@@ -526,7 +526,7 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
         if isIPv4 {
             guard let targetIP = OfflineCNIPv4.parseIPv4(normalized),
                   ipv4Count > 0, ipv4Base >= 1 else {
-                return .failure("数据库不含 IPv4 记录")
+                return .failure("本地信誉库不含 IPv4 记录，请更换文件")
             }
             let baseOffset = ipv4Base - 1
             let rowSize = colCount * 4
@@ -536,15 +536,15 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
                 let prefix = UInt64(targetIP >> 16)
                 let idxOffset = (ipv4IndexBase - 1) + prefix * 8
                 guard let idxBytes = boundedRead(offset: idxOffset, length: 8) else {
-                    return .failure("信誉库的 IPv4 索引损坏")
+                    return .failure("本地信誉库文件损坏，请重新选择文件")
                 }
                 let idxLow = UInt64(readUInt32LE(idxBytes, at: 0))
                 let idxHigh = UInt64(readUInt32LE(idxBytes, at: 4))
                 guard idxLow <= idxHigh, idxHigh <= ipv4Count else {
-                    return .failure("信誉库的 IPv4 索引不完整")
+                    return .failure("本地信誉库文件损坏，请重新选择文件")
                 }
                 if idxLow == idxHigh && idxLow >= ipv4Count {
-                    return .failure("IP 未命中本地数据库")
+                    return .failure("本地信誉库中未找到当前 IP")
                 }
                 low = idxLow
                 high = min(idxHigh, ipv4Count - 1)
@@ -554,12 +554,12 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
             while low <= high {
                 hops += 1
                 guard hops <= 64, readsRemaining > 0 else {
-                    return .failure("信誉库查询未能完成，文件可能损坏")
+                    return .failure("本地信誉库文件损坏，请重新选择文件")
                 }
                 let mid = low + (high - low) / 2
                 let offset = baseOffset + mid * rowSize
                 guard let pair = boundedRead(offset: offset, length: Int(rowSize + 4)) else {
-                    return .failure("无法读取信誉库中的 IPv4 记录")
+                    return .failure("本地信誉库文件损坏，请重新选择文件")
                 }
                 let ipFrom = readUInt32LE(pair, at: 0)
                 let ipTo = readUInt32LE(pair, at: Int(rowSize))
@@ -578,7 +578,7 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
             var v6 = in6_addr()
             guard inet_pton(AF_INET6, normalized, &v6) == 1,
                   ipv6Count > 0, ipv6Base >= 1 else {
-                return .failure("数据库不含 IPv6 记录")
+                return .failure("本地信誉库不含 IPv6 记录，请更换文件")
             }
             let targetBytes = withUnsafeBytes(of: &v6) { Array($0) }
             let baseOffset = ipv6Base - 1
@@ -589,12 +589,12 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
                 let prefix = UInt64((UInt16(targetBytes[0]) << 8) | UInt16(targetBytes[1]))
                 let idxOffset = (ipv6IndexBase - 1) + prefix * 8
                 guard let idxBytes = boundedRead(offset: idxOffset, length: 8) else {
-                    return .failure("信誉库的 IPv6 索引损坏")
+                    return .failure("本地信誉库文件损坏，请重新选择文件")
                 }
                 let idxLow = UInt64(readUInt32LE(idxBytes, at: 0))
                 let idxHigh = UInt64(readUInt32LE(idxBytes, at: 4))
                 guard idxLow <= idxHigh, idxHigh <= ipv6Count else {
-                    return .failure("信誉库的 IPv6 索引不完整")
+                    return .failure("本地信誉库文件损坏，请重新选择文件")
                 }
                 low = idxLow
                 high = min(idxHigh, ipv6Count - 1)
@@ -603,12 +603,12 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
             while low <= high {
                 hops += 1
                 guard hops <= 64, readsRemaining > 0 else {
-                    return .failure("信誉库的 IPv6 查询未能完成，文件可能损坏")
+                    return .failure("本地信誉库文件损坏，请重新选择文件")
                 }
                 let mid = low + (high - low) / 2
                 let offset = baseOffset + mid * rowSize
                 guard let pair = boundedRead(offset: offset, length: Int(rowSize + 16)) else {
-                    return .failure("无法读取信誉库中的 IPv6 记录")
+                    return .failure("本地信誉库文件损坏，请重新选择文件")
                 }
                 // IP2Proxy BIN stores IPv6 addresses as 16-byte little-endian unsigned 128-bit integers;
                 // reverse to big-endian before comparing against network-order `inet_pton` bytes.
@@ -627,7 +627,7 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
         }
 
         guard let row = rowBytes else {
-            return .failure("IP 未在本地 IP 信誉库 中命中")
+            return .failure("本地信誉库中未找到当前 IP")
         }
 
         func fieldString(column: Int) -> String? {
@@ -714,7 +714,7 @@ public struct IP2ProxyBinaryReader: IPIntelligenceProvider {
         }()
 
         return .success(IPIntelligenceData(
-            providerName: "\(name) (PX\(dbType))",
+            providerName: name,
             providerKind: .localIP2Proxy,
             ip: normalized,
             countryCode: countryCode,

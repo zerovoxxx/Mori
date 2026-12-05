@@ -49,9 +49,9 @@ public struct EgressConsistencyInspector: Sendable {
             }
         }
         if hadInvalidResponse {
-            return (.unknown("出口服务未返回有效 IP 和地区；继续检测，不急停。"), nil)
+            return (.unknown("出口服务未返回有效 IP 和地区，正在重试（不影响已运行的 Claude）"), nil)
         }
-        return (.unknown("网络不通或出口检测超时；继续检测，不急停。"), nil)
+        return (.unknown("网络不通或出口检测超时，正在重试（不影响已运行的 Claude）"), nil)
     }
 
     /// Concurrent multi-target consistency (`1.1.1.1` + `claude.ai`) and optional domestic reference IP.
@@ -162,11 +162,11 @@ public struct EgressConsistencyInspector: Sendable {
         }
         do {
             let response = try await fetch(url, 4, false)
-            guard response.status == 200 else { return (nil, "状态接口返回 HTTP \(response.status)") }
+            guard response.status == 200 else { return (nil, "暂时无法获取官方服务状态") }
             let decoded = try JSONDecoder().decode(ServicePayload.self, from: response.data)
             return (decoded.indicator, nil)
         } catch {
-            return (nil, Task.isCancelled ? "已取消" : "状态接口暂不可达")
+            return (nil, Task.isCancelled ? "已取消" : "暂时无法获取官方服务状态")
         }
     }
 }

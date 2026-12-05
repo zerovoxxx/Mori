@@ -288,12 +288,12 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             },
             scheme: .dark
         )
-        for label in ["观察模式", "需关注 (3)", "IP 信任分", "本机网卡 DNS 检查", "UDP 防泄露", "退出并停止保护"] {
+        for label in ["观察模式", "需关注（3）", "IP 信任分", "网卡 DNS", "UDP 防泄露", "退出 Mori"] {
             assertContains(rendered.text, label)
         }
         XCTAssertLessThanOrEqual(rendered.sizePt.height, 590)
 
-        model.notice = "暂时无法确认当前网络连接。请检查网络设置，再返回这里重新检测环境。"
+        model.showNotice("暂时无法确认当前网络连接。请检查网络设置，再返回这里重新检测环境。", isError: true)
         let grouped = try await renderPopover(
             CompactMenuBarProposal(height: 358) {
                 MoriMenuBarPopoverView(
@@ -302,7 +302,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             },
             scheme: .dark
         )
-        for label in ["分组总览", "代理与网络连接", "代理与隧道连接", "退出并停止保护"] {
+        for label in ["分组总览", "代理与网络连接", "代理与隧道连接", "退出 Mori"] {
             assertContains(grouped.text, label)
         }
         XCTAssertLessThanOrEqual(grouped.sizePt.height, 590)
@@ -377,17 +377,19 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             "保护中", "提醒", "启动已拦截", "已锁定", "观察中",
             "Claude Desktop", "Claude Code", "隧道连接", "HTTPS 代理",
             "环境检测", "需关注", "分组总览", "急停",
-            "本机网卡 DNS 检查", "UDP 防泄露", "手动测试 UDP",
-            "保护概览", "环境检测", "暂停保护", "启用保护", "退出并停止保护",
-            "重新检查并解锁", "查看详情", "立即启用", "在主窗查看",
+            "网卡 DNS", "UDP 防泄露", "手动测试 UDP",
+            "保护概览", "环境检测", "暂停保护", "启用保护", "退出 Mori",
+            "检查并解锁", "查看详情", "一切正常",
             "Wi-Fi", "USB LAN", "Disabled Ethernet", "en0", "en7", "en6",
-            "代理与网络连接", "出口地区与连通性", "IP 质量与风控",
-            "防泄露检测", "系统与环境指纹", "应用与终端环境"
+            "代理与网络连接", "出口地区与连通性", "IP 质量与风险",
+            "防泄露检测", "时区、语言与设备", "应用与保护状态"
         ]
         try VNImageRequestHandler(cgImage: image).perform([request])
-        return (request.results ?? [])
+        let text = (request.results ?? [])
             .compactMap { $0.topCandidates(1).first?.string }
             .joined(separator: "\n")
+        assertCleanMoriCopy(text)
+        return text
     }
 
     private func rgbaPixels(of image: CGImage) -> [UInt8] {
@@ -738,12 +740,13 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
                 "8.8.4.4", "隧道连接", "94",
                 "环境检测", "阻断 12/12", "需关注", "分组总览",
                 "22 项检测全部通过",
-                "保护概览", "环境检测", "暂停保护", "后台持续监测中", "退出并停止保护"
+                "保护概览", "环境检测", "暂停保护", "正在后台监测", "退出 Mori"
             ] {
                 assertContains(rendered.text, needle)
             }
             assertContains(rendered.text, "阻断项 12/12 通过")
-            assertExcludes(rendered.text, "重新检查并解锁")
+            assertContains(rendered.text, "一切正常")
+            assertExcludes(rendered.text, "检查并解锁")
             for removed in ["L1", "L2", "硬门禁", "2s/10s", "受管启动", "防盲发", "跳过",
                             String(tunModel.currentConfigFingerprint.prefix(8))] {
                 assertExcludes(rendered.text, removed)
@@ -778,8 +781,8 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             for needle in [
                 "保护运行中", "Claude Desktop", "Claude Code",
                 "8.8.8.8", "HTTPS 代理",
-                "环境检测", "UDP 防泄露", "手动测试 UDP", "在主窗查看",
-                "保护概览", "环境检测", "暂停保护", "退出并停止保护"
+                "环境检测", "UDP 防泄露", "手动测试 UDP", "查看详情",
+                "保护概览", "环境检测", "暂停保护", "退出 Mori"
             ] {
                 assertContains(rendered.text, needle)
             }
@@ -814,9 +817,9 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             )
             XCTAssertLessThanOrEqual(rendered.sizePt.height, 590)
             for needle in [
-                "保护已锁定", "阻断", "本机网卡 DNS", "重新检查并解锁",
-                "Wi-Fi", "USB LAN", "Disabled Ethernet", "在主窗查看", "阻断", "告警",
-                "保护概览", "环境检测", "暂停保护", "退出并停止保护"
+                "保护已锁定", "阻断", "网卡 DNS", "检查并解锁",
+                "Wi-Fi", "USB LAN", "Disabled Ethernet", "查看详情", "阻断", "告警",
+                "保护概览", "环境检测", "暂停保护", "退出 Mori"
             ] {
                 assertContains(rendered.text, needle)
             }
@@ -851,9 +854,9 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             )
             XCTAssertLessThanOrEqual(rendered.sizePt.height, 590)
             for needle in [
-                "保护已锁定", "解锁前禁止启动", "重新检查并解锁",
-                "急停", "在主窗查看",
-                "保护概览", "环境检测", "暂停保护", "退出并停止保护"
+                "保护已锁定", "解锁前不能启动", "检查并解锁",
+                "急停", "查看详情",
+                "保护概览", "环境检测", "暂停保护", "退出 Mori"
             ] {
                 assertContains(rendered.text, needle)
             }
@@ -886,8 +889,8 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             )
             XCTAssertLessThanOrEqual(rendered.sizePt.height, 590)
             for needle in [
-                "观察模式", "请先启用保护，再启动 Claude", "立即启用",
-                "保护概览", "环境检测", "启用保护", "退出并停止保护"
+                "观察模式", "启用保护后才能启动 Claude", "启用保护",
+                "保护概览", "环境检测", "启用保护", "退出 Mori"
             ] {
                 assertContains(rendered.text, needle)
             }
@@ -912,7 +915,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             MoriMenuBarPopoverView(model: singleModel, initialPeekCheckID: .leakNICDNS, autoTriggerAuditOnAppear: false),
             scheme: .light
         )
-        let titleOccurrences = dedupRendered.text.components(separatedBy: "本机网卡 DNS 检查").count - 1
+        let titleOccurrences = dedupRendered.text.components(separatedBy: "网卡 DNS").count - 1
         XCTAssertEqual(titleOccurrences, 1, "Single anomaly expanded in Quick Peek must not duplicate below:\n\(dedupRendered.text)")
         assertContains(dedupRendered.text, "Wi-Fi")
         assertContains(dedupRendered.text, "USB LAN")
@@ -951,10 +954,10 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         let canonicalDomains = [
             "代理与网络连接",
             "出口地区与连通性",
-            "IP质量与风控",
+            "IP质量与风险",
             "防泄露检测",
-            "系统与环境指纹",
-            "应用与终端环境"
+            "时区、语言与设备",
+            "应用与保护状态"
         ]
         var cursor = normalizedDomains.startIndex
         for marker in canonicalDomains {
@@ -978,7 +981,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         )
         XCTAssertLessThanOrEqual(expandedDomainRendered.sizePt.height, 590)
         assertContains(expandedDomainRendered.text, "IPv6 防泄露")
-        assertContains(expandedDomainRendered.text, "本机网卡 DNS 检查")
+        assertContains(expandedDomainRendered.text, "网卡 DNS")
         assertContains(expandedDomainRendered.text, "DNS 出口防泄露")
 
         // 4. Cross-window routing contract from popover to main window
@@ -1083,13 +1086,13 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
 
         // 3. Finding #3: Closed-window inline notice strip renders & respects hideIP masking
         model.hideIP = true
-        model.notice = "尚不能解除锁定：出口 8.8.4.4 校验未通过。"
+        model.showNotice("暂无法解锁：出口 8.8.4.4 校验未通过。", isError: true)
         let noticeRendered = try await renderPopover(
             MoriMenuBarPopoverView(model: model, autoTriggerAuditOnAppear: false),
             scheme: .light
         )
         XCTAssertLessThanOrEqual(noticeRendered.sizePt.height, 590)
-        assertContains(noticeRendered.text, "尚不能解除锁定")
+        assertContains(noticeRendered.text, "暂无法解锁")
         assertExcludes(noticeRendered.text, "8.8.4.4")
 
         // A domain with pending checks must render as unknown rather than passed.
@@ -1098,7 +1101,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             MoriMenuBarPopoverView(model: pendingModel, initialGateTab: .domains, autoTriggerAuditOnAppear: false),
             scheme: .light
         )
-        assertContains(pendingRendered.text, "IP 质量与风控")
+        assertContains(pendingRendered.text, "IP 质量与风险")
         assertContains(pendingRendered.text, "0/3")
         XCTAssertTrue(pendingModel.auditReport.checks(in: .ipIntelligence).allSatisfy { $0.status == .unknown })
         XCTAssertFalse(
@@ -1109,6 +1112,29 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             ),
             "A pending domain must not render a green pass dot"
         )
+    }
+
+    @MainActor
+    func testNoticeBannerColorFollowsSeverityIndependentlyOfText() async throws {
+        let (model, _) = try makeFixtureModel()
+        let message = "设置已保存"
+        for isError in [true, false] {
+            model.showNotice(message, isError: isError)
+            let rendered = try await renderPopover(
+                MoriMenuBarPopoverView(model: model, autoTriggerAuditOnAppear: false), scheme: .light
+            )
+            assertContains(rendered.text, message)
+            let request = VNRecognizeTextRequest()
+            request.recognitionLanguages = ["zh-Hans", "en-US"]
+            try VNImageRequestHandler(cgImage: rendered.image).perform([request])
+            let bounds = try XCTUnwrap(request.results?.first {
+                $0.topCandidates(1).first.map { norm($0.string).contains(norm(message)) } == true
+            }).boundingBox
+            let rect = CGRect(x: bounds.minX, y: 1 - bounds.maxY, width: bounds.width, height: bounds.height)
+                .applying(CGAffineTransform(scaleX: CGFloat(rendered.image.width), y: CGFloat(rendered.image.height)))
+            let notice = try XCTUnwrap(rendered.image.cropping(to: rect))
+            XCTAssertEqual(hasColorPixel(in: notice) { r, g, b in r > g + 60 && r > b + 60 }, isError)
+        }
     }
 
     // MARK: - Pixel Inspection Helpers

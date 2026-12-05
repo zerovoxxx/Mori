@@ -60,27 +60,27 @@ public struct MoriSettings: Codable, Equatable, Sendable {
             (cliExecutablePath, .cliExecutablePath),
         ]
         for (path, field) in paths where path.utf8.count >= Int(MAXPATHLEN) {
-            return (field, "地址或安装路径过长。")
+            return (field, "路径过长，请检查输入")
         }
         if pinnedIP.utf8.count >= Int(INET6_ADDRSTRLEN) {
-            return (.pinnedIP, "地址或安装路径过长。")
+            return (.pinnedIP, "IP 地址过长，请重新输入")
         }
         if country.count != 2 || !country.utf8.allSatisfy({ (65...90).contains($0) }) {
-            return (.country, "目标地区需要填写两位大写国家代码，例如 JP。")
+            return (.country, "国家代码须为 2 位大写字母，例如 JP")
         }
         if let restrictedName = RestrictedRegions.name(forCountryCode: country) {
-            return (.country, "目标地区不能设为受限地区（\(restrictedName) · \(country)），请选择非受限国家代码。")
+            return (.country, "\(restrictedName)（\(country)）为受限地区，请选择其他地区")
         }
         if pinEnabled && IPAddress.normalized(pinnedIP) == nil {
-            return (.pinnedIP, "请输入有效的公网 IPv4 或 IPv6 地址，不包含端口。")
+            return (.pinnedIP, "请输入有效的公网 IP（不要带端口）")
         }
         if pinEnabled && !IPAddress.isPublic(pinnedIP) {
-            return (.pinnedIP, "指定出口应为公网地址，不能使用本机、局域网或 Fake-IP 地址。")
+            return (.pinnedIP, "请填写公网 IP，不能使用本机、局域网或代理虚拟地址")
         }
-        if !protectDesktop && !protectCLI { return (.protectTargets, "至少选择一个保护对象。") }
+        if !protectDesktop && !protectCLI { return (.protectTargets, "至少选择 1 个保护对象") }
         for (path, field) in paths where !path.isEmpty {
             if !(path.hasPrefix("/") || path.hasPrefix("~/")) || path.contains("\0") || path.contains("\n") {
-                return (field, "安装路径请填写绝对路径或以 ~/ 开头的路径。")
+                return (field, "请填写以 / 或 ~/ 开头的完整路径")
             }
         }
         if let policyError = auditPolicy.validationError {
@@ -255,7 +255,7 @@ public enum LocalHealth: Equatable, Sendable {
 
     public var summary: String {
         switch self {
-        case .healthy(let interface): return "网络路径已确认 · \(interface)"
+        case .healthy(let interface): return "网络连接已确认 · \(interface)"
         case .unsafe(let reason), .unknown(let reason): return reason
         }
     }

@@ -44,20 +44,11 @@ struct MoriView: View {
     @State private var draft: MoriSettings
     @State private var apiKeyDraft = ""
     @State private var eventFilter: MoriEventFilter
-    @State private var selectedDrill: String?
+    @State private var selectedDrill: MoriSimulationScenario?
     @State private var diagnosticsSnapshot: MoriDiagnosticsSnapshot?
     @State private var confirmEnable = false
     @State private var confirmPause = false
     @State private var confirmRealTest = false
-
-    private static let simulationDrills: [(name: String, subtitle: String)] = [
-        ("网络超时", "等待网络确认，已运行的 Claude 继续运行"),
-        ("多站点出口不一致", "出口地区不一致时急停并锁定"),
-        ("出口位于受限地区", "发现受限出口时急停并锁定"),
-        ("IP 不匹配", "出口与指定地址不同时急停并锁定"),
-        ("代理中断", "确认代理失效时急停并锁定"),
-        ("本机规则阻断", "网卡 DNS 异常时急停锁定，修复后手动复检解锁"),
-    ]
 
     private static let appVersion: String? = {
         let key = "CFBundleShortVersionString"
@@ -177,7 +168,7 @@ struct MoriView: View {
                                     onSelectScrollTarget: { anchor in
                                         DispatchQueue.main.async {
                                             guard model.activePage == .environmentGate else { return }
-                                            withAnimation(.easeOut(duration: 0.22)) {
+                                            withAnimation(NSApp?.isActive == true ? .easeOut(duration: 0.22) : nil) {
                                                 scrollProxy.scrollTo(anchor, anchor: .center)
                                             }
                                         }
@@ -217,28 +208,28 @@ struct MoriView: View {
         .sheet(item: $diagnosticsSnapshot) { snapshot in
             MoriDiagnosticsPreviewSheet(exportResult: snapshot.result)
         }
-        .alert("启用保护与自动急停？", isPresented: $confirmEnable) {
+        .alert("启用保护？", isPresented: $confirmEnable) {
             Button("取消", role: .cancel) {}
             Button("启用保护") { model.enableProtection() }
         } message: {
-            Text("确认阻断项异常时，Mori 会关闭受保护的 Claude 并锁定。网络超时会暂缓启动和解锁，已打开的 Claude 可以继续运行。")
+            Text("阻断项异常时，Mori 会停止 Claude 并锁定。网络超时不会关闭已运行的窗口。")
         }
         .alert("暂停保护？", isPresented: $confirmPause) {
             Button("取消", role: .cancel) {}
             Button("暂停保护", role: .destructive) { model.pauseProtection() }
         } message: {
-            Text("Mori 将继续监测网络，已打开的 Claude 可以继续运行。已有锁定会保留。")
+            Text("暂停后仅监测网络，出现异常不再自动停止 Claude。已有锁定仍会保留。")
         }
-        .alert("真实测试会关闭 Claude", isPresented: $confirmRealTest) {
+        .alert("执行真实急停测试？", isPresented: $confirmRealTest) {
             Button("取消", role: .cancel) {}
-            Button("确认急停并锁定", role: .destructive) { model.realStopTest() }
+            Button("执行测试", role: .destructive) { model.realStopTest() }
         } message: {
-            Text("请先保存工作。测试会关闭受保护的 Claude 并锁定，检查通过后可手动解锁。")
+            Text("测试会立即关闭运行中的 Claude 并锁定，请先保存工作。")
         }
-        .alert("Mori", isPresented: Binding(get: { !model.notice.isEmpty }, set: { if !$0 { model.notice = "" } })) {
-            Button("知道了") { model.notice = "" }
+        .alert("Mori", isPresented: Binding(get: { !model.notice.isEmpty }, set: { if !$0 { model.clearNotice() } })) {
+            Button("知道了") { model.clearNotice() }
         } message: {
-            Text(model.notice)
+            Text(MoriTextMasker.protectionMessage(model.notice, hideIP: model.hideIP))
         }
     }
 
@@ -350,18 +341,10 @@ struct MoriView: View {
 
     private func pageHeader(palette: MoriPalette) -> some View {
         HStack(alignment: .center, spacing: 14) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(model.activePage.title)
-                    .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(palette.ink)
-                    .lineLimit(1)
-                Text(model.activePage.subtitle)
-                    .font(.system(size: 13))
-                    .foregroundStyle(palette.ink2)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.80)
-                    .truncationMode(.tail)
-            }
+            Text(model.activePage.title)
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(palette.ink)
+                .lineLimit(1)
 
             Spacer(minLength: 8)
 
@@ -376,7 +359,7 @@ struct MoriView: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.clockwise")
-                            Text((model.checking || model.auditRunning) ? "检测中…" : "立即检测")
+                            Text((model.checking || model.auditRunning) ? "检测中…" : "重新检测")
                         }
                     }
                     .buttonStyle(MoriButtonStyle(variant: .secondary))
@@ -426,7 +409,7 @@ struct MoriView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "arrow.clockwise")
-                                Text("立即检测")
+                                Text("重新检测")
                             }
                         }
                         .buttonStyle(MoriButtonStyle(variant: .primary))
@@ -490,28 +473,28 @@ struct MoriView: View {
         let heroDesc: String = {
             if let reason = model.state.lockedReason { return reason }
             if !model.state.enabled {
-                return "当前仅监测网络与出口。启用保护后，阻断项异常将立即停止 Claude 并锁定。"
+                return "当前仅监测网络，不会停止 Claude。启用保护后，阻断项异常将自动停止 Claude 并锁定。"
             }
             if let l2Reason = model.l2BlockReason {
-                return "阻断策略未通过（运行中的 Claude 可继续使用）：\(l2Reason)"
+                return "阻断项未通过，暂不能新启动 Claude：\(l2Reason)"
             }
             switch model.decision {
             case .allow, .warn:
                 if report.isCompleteL2 {
-                    return "所有阻断策略已通过，可安全启动 Claude Desktop 与 Claude Code。"
+                    return "阻断项已全部通过，可以启动 Claude。"
                 }
-                return "正在监测网络。启动 Claude 前会检查全部阻断策略。"
+                return "网络监测中，启动 Claude 前会自动复核阻断项。"
             case .wait(let reason), .trip(let reason):
                 return reason
             }
         }()
         let launchBlockedHint: String? = {
             if model.canLaunchManaged { return nil }
-            if locked { return "解锁前禁止启动" }
-            if !model.state.enabled { return "请先启用保护" }
+            if locked { return "解锁前不能启动" }
+            if !model.state.enabled { return "启用保护后可启动" }
             if model.hasConfirmedL2Block { return "等待阻断项通过" }
-            if model.checking || model.validating { return "正在检测环境…" }
-            return "等待网络与进程确认"
+            if model.checking || model.validating { return "正在检测…" }
+            return "等待检测完成"
         }()
 
         let nicDetails = report.check(.leakNICDNS)?.nicDNSDetails ?? []
@@ -520,9 +503,9 @@ struct MoriView: View {
             ? "待检测"
             : "\(nicDetails.count) 块网卡（\(activeNICCount) 块活跃）"
 
-        let exitIPText = model.currentObservation.map { MoriTextMasker.maskIP($0.ip, hideIP: model.hideIP) } ?? "暂时无法确认"
+        let exitIPText = model.currentObservation.map { MoriTextMasker.maskIP($0.ip, hideIP: model.hideIP) } ?? "未获取"
         let exitGeoLine: String = {
-            let geo = model.currentObservation.map { "出口地区 \($0.country)" } ?? "等待出口检测"
+            let geo = model.currentObservation.map { "出口地区 \($0.country)" } ?? "待检测"
             return "\(geo) · 目标 \(model.state.settings.country)"
         }()
         let trustSummaryLine: String = {
@@ -562,7 +545,7 @@ struct MoriView: View {
                                 .font(.system(size: 22, weight: .bold))
                                 .foregroundStyle(palette.foreground(for: tone))
                             MoriPill(
-                                text: model.state.enabled ? "自动急停已开启" : "未开启急停",
+                                text: model.state.enabled ? "保护已开启" : "保护未开启",
                                 tone: locked ? .fail : (model.state.enabled ? .pass : .warn)
                             )
                             if !isBlockingState && report.nonBlockingIssueCount > 0 {
@@ -619,12 +602,12 @@ struct MoriView: View {
                     HStack(spacing: 8) {
                         if model.stopping {
                             ProgressView().controlSize(.small)
-                            Text("正在急停…")
+                            Text("正在停止 Claude…")
                                 .font(.system(size: 12))
                                 .foregroundStyle(palette.fail)
                         }
                         if locked {
-                            Button("重新检查并解锁") {
+                            Button("检查并解锁") {
                                 model.recover()
                             }
                             .buttonStyle(MoriButtonStyle(variant: .primary))
@@ -675,7 +658,7 @@ struct MoriView: View {
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(palette.ink2)
                         Spacer()
-                        Button(model.hideIP ? "已掩码" : "隐藏 IP") {
+                        Button(model.hideIP ? "已隐藏 IP" : "隐藏 IP") {
                             model.hideIP.toggle()
                         }
                         .buttonStyle(MoriButtonStyle(variant: model.hideIP ? .activeToggle : .secondary, compact: true))
@@ -694,7 +677,7 @@ struct MoriView: View {
 
                     VStack(spacing: 8) {
                         ledgerKVRow(
-                            key: "代理通道",
+                            key: "网络连接",
                             value: MoriTextMasker.maskText(model.transport?.summary ?? model.networkStatus.summary, hideIP: model.hideIP),
                             mono: false,
                             palette: palette
@@ -733,7 +716,7 @@ struct MoriView: View {
                         MoriPill(text: procPill.0, tone: procPill.1, compact: true)
                     }
 
-                    Text(model.processStatus.count.map { "当前检测到 \($0) 个运行中的 Claude 进程" } ?? "正在检查 Claude 进程…")
+                    Text(model.processStatus.count.map { "\($0) 个 Claude 进程运行中" } ?? "正在检测进程…")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.ink)
                         .fixedSize(horizontal: false, vertical: true)
@@ -843,7 +826,7 @@ struct MoriView: View {
             // Group 1: Target Region & 10-Country Restriction
             MoriPrefGroup("目标地区与受限地区") {
                 HStack(alignment: .center, spacing: 12) {
-                    Text("目标国家 / 地区代码")
+                    Text("目标地区")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(palette.ink)
                         .frame(width: 150, alignment: .leading)
@@ -852,13 +835,13 @@ struct MoriView: View {
                 }
 
                 settingsValidationMessage(validation, for: .country, palette: palette)
-                Text("受限地区包括 \(RestrictedRegions.orderedCodes.joined(separator: "、"))。保护开启时，检测到受限出口就会急停并锁定。")
+                Text("以下受限地区不支持选择：\(RestrictedRegions.orderedCodes.joined(separator: "、"))。保护开启时，检测到受限出口会立即停止 Claude 并锁定。")
                     .font(.system(size: 12))
                     .foregroundStyle(palette.ink3)
             }
 
             // Group 3: IP Intelligence Provider (4 Sources + Expanded Custom/IP2Proxy + Expanded 4-Source ASN Fallback)
-            MoriPrefGroup("IP 信誉数据源") {
+            MoriPrefGroup("IP 信誉服务") {
                 HStack(spacing: 6) {
                     ForEach(IPIntelligenceProviderKind.allCases, id: \.self) { kind in
                         let selected = draft.auditPolicy.providerKind == kind
@@ -914,8 +897,8 @@ struct MoriView: View {
 
                         SecureField(
                             hasConfiguredKey
-                                ? "留空使用已保存的密钥"
-                                : "填写该服务的密钥（可选）",
+                                ? "已保存，留空不修改"
+                                : "可选",
                             text: $apiKeyDraft
                         )
                         .textFieldStyle(.plain)
@@ -960,7 +943,7 @@ struct MoriView: View {
                             in: 0...100,
                             step: 5
                         ) {
-                            Text("风险阈值 \(Int(draft.auditPolicy.customReputationThreshold)) 分（达到阈值记为失败）")
+                            Text("风险阈值：\(Int(draft.auditPolicy.customReputationThreshold)) 分（达到即判失败）")
                                 .font(.system(size: 13))
                                 .monospacedDigit()
                                 .foregroundStyle(palette.ink)
@@ -983,14 +966,14 @@ struct MoriView: View {
                             .foregroundStyle(palette.ink)
                             .frame(width: 150, alignment: .leading)
                         moriTextField(
-                            placeholder: "输入完整文件路径",
+                            placeholder: "例如 ~/Downloads/IP2PROXY.BIN",
                             text: $draft.auditPolicy.ip2ProxyDatabasePath,
                             invalid: false,
                             palette: palette
                         )
                     }
                 } else if draft.auditPolicy.providerKind == .disabled {
-                    Text("关闭后依赖信誉服务的评分和风险检查将显示为「未知」。")
+                    Text("关闭后，IP 评分与风险检查将显示为「未知」")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.warn)
                 }
@@ -1002,8 +985,8 @@ struct MoriView: View {
                     .frame(height: 1)
 
                 switchRow(
-                    title: "允许补查网络类型",
-                    description: "主信誉服务无法区分住宅宽带与数据中心时，使用其他服务查询。",
+                    title: "自动补查网络类型",
+                    description: "主服务无法判断时，通过其他公开服务补充查询",
                     isOn: $draft.auditPolicy.enableASNFallback,
                     isLast: true,
                     palette: palette
@@ -1013,8 +996,8 @@ struct MoriView: View {
             // Group 4: Pinned Exit IP
             MoriPrefGroup("指定出口 IP") {
                 switchRow(
-                    title: "启用严格出口 IP 匹配",
-                    description: "启用后，发现实际出口与指定 IP 不同时会急停并锁定。",
+                    title: "锁定为指定出口 IP",
+                    description: "出口与下方地址不同时，立即停止 Claude 并锁定",
                     isOn: $draft.pinEnabled,
                     isLast: true,
                     palette: palette
@@ -1041,7 +1024,7 @@ struct MoriView: View {
                             draft.pinEnabled = true
                         }
                     } label: {
-                        Text(freshObs.map { "使用当前出口 (\(MoriTextMasker.maskIP($0.ip, hideIP: model.hideIP)))" } ?? "使用当前出口")
+                        Text("填入当前 IP")
                     }
                     .buttonStyle(MoriButtonStyle(variant: .secondary, compact: true))
                     .disabled(freshObs == nil)
@@ -1092,7 +1075,7 @@ struct MoriView: View {
                 settingsValidationMessage(validation, for: .cliExecutablePath, palette: palette)
             }
 
-            Text("保存后将按新规则重新检测。已有锁定需要手动解除。")
+            Text("保存后自动重新检测，已有锁定仍需手动解锁")
                 .font(.system(size: 12))
                 .foregroundStyle(palette.ink3)
 
@@ -1100,7 +1083,7 @@ struct MoriView: View {
             MoriPrefGroup("菜单栏显示") {
                 switchRow(
                     title: "在菜单栏显示地区和状态",
-                    description: "保护锁定时始终显示红色的「已锁定」。",
+                    description: "保护锁定时始终在菜单栏显示红色「已锁定」",
                     isOn: Binding(
                         get: {
                             (MoriStatusBarDisplayMode(rawValue: statusBarDisplayModeRaw) ?? .compact) == .withStatusText
@@ -1171,14 +1154,14 @@ struct MoriView: View {
                     columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
                     spacing: 10
                 ) {
-                    ForEach(Self.simulationDrills, id: \.name) { drill in
-                        let active = selectedDrill == drill.name
+                    ForEach(MoriSimulationScenario.allCases) { drill in
+                        let active = selectedDrill == drill
                         Button {
-                            selectedDrill = drill.name
-                            model.simulate(drill.name)
+                            selectedDrill = drill
+                            model.simulate(drill)
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(drill.name)
+                                Text(drill.title)
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundStyle(palette.ink)
                                 Text(drill.subtitle)
@@ -1201,7 +1184,7 @@ struct MoriView: View {
 
                 VStack(alignment: .leading, spacing: 5) {
                     if model.simulationOutput.isEmpty {
-                        Text("选择一个场景查看模拟结果。")
+                        Text("选择上方场景查看模拟结果")
                             .foregroundStyle(palette.simInk.opacity(0.75))
                     } else {
                         ForEach(Array(model.simulationOutput.enumerated()), id: \.offset) { _, line in
@@ -1224,20 +1207,20 @@ struct MoriView: View {
             }
 
             MoriPrefGroup("真实急停测试") {
-                Text("测试会关闭受保护的 Claude 并锁定。请先保存工作，测试后需检查并手动解锁。")
+                Text("会立即关闭运行中的 Claude 并锁定，请先保存工作，测试后需手动解锁。")
                     .font(.system(size: 13))
                     .foregroundStyle(palette.ink2)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 12) {
-                    Button("测试真实急停…") {
+                    Button("执行急停测试…") {
                         confirmRealTest = true
                     }
                     .buttonStyle(MoriButtonStyle(variant: .danger))
                     .disabled(!model.state.enabled || model.stopping)
 
                     if !model.state.enabled {
-                        Text("请先在「保护概览」启用保护。")
+                        Text("需先在「保护概览」启用保护")
                             .font(.system(size: 12))
                             .foregroundStyle(palette.ink3)
                     }
@@ -1289,7 +1272,7 @@ struct MoriView: View {
 
             VStack(spacing: 0) {
                 if filtered.isEmpty {
-                    Text("当前分类下暂无事件记录。")
+                    Text(eventFilter == .all ? "还没有事件记录" : "当前分类下还没有记录")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.ink3)
                         .frame(maxWidth: .infinity, alignment: .center)

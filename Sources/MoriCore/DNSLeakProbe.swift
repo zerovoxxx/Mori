@@ -73,7 +73,7 @@ public struct DNSLeakProbe: Sendable {
         do { try await pause(1_500_000_000) } catch { return .failure("检测已取消") }
         var succeeded = false
         var addresses: [String] = []
-        var failure = "DNS 结果接口未返回有效数据"
+        var failure = "DNS 检测服务未返回有效结果"
         for attempt in 0..<2 {
             let result: ProbeOutcome<DNSResultPayload> = await fetchJSON("/api/dns/result/\(token)", timeout: 3)
             switch result {
@@ -149,12 +149,12 @@ public struct DNSLeakProbe: Sendable {
         do {
             try Task.checkCancellation()
             let response = try await fetch(url, timeout)
-            guard response.status == 200 else { return .failure("接口返回 HTTP \(response.status)") }
+            guard response.status == 200 else { return .failure("DNS 检测服务暂时无法访问") }
             return .success(try JSONDecoder().decode(Value.self, from: response.data))
         } catch {
             if Task.isCancelled || error is CancellationError { return .failure("检测已取消") }
-            if error is DNSLeakError || error is DecodingError { return .failure("接口返回格式无法识别") }
-            return .failure("请求失败或超时")
+            if error is DNSLeakError || error is DecodingError { return .failure("DNS 检测服务返回了无法识别的内容") }
+            return .failure("DNS 检测未完成，请检查网络后重试")
         }
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import MoriCore
 import SwiftUI
 
 @MainActor
@@ -34,11 +35,11 @@ final class MoriAppDelegate: NSObject, NSApplicationDelegate {
                     NSApplication.shared.activate(ignoringOtherApps: true)
                     let alert = NSAlert()
                     alert.messageText = "Mori"
-                    alert.informativeText = MoriTextMasker.maskText(current, hideIP: model.hideIP)
+                    alert.informativeText = MoriTextMasker.protectionMessage(current, hideIP: model.hideIP)
                     alert.addButton(withTitle: "知道了")
                     alert.runModal()
                     if model.notice == current {
-                        model.notice = ""
+                        model.clearNotice()
                     }
                 }
             }

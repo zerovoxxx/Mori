@@ -176,6 +176,51 @@ private final class GateFixture {
 }
 
 final class ProtectionGateTests: XCTestCase {
+    @MainActor func testNoticeSeverityFollowsActionAndClearsWithMessage() async throws {
+        let fixture = GateFixture()
+        let model = fixture.model()
+        model.realStopTest()
+        XCTAssertTrue(model.noticeIsError)
+        XCTAssertFalse(model.notice.isEmpty)
+        model.clearNotice()
+        XCTAssertTrue(model.notice.isEmpty)
+        XCTAssertFalse(model.noticeIsError)
+
+        var invalid = model.state.settings
+        invalid.country = "CN"
+        XCTAssertFalse(model.saveSettings(invalid))
+        XCTAssertTrue(model.noticeIsError)
+        XCTAssertTrue(model.notice.contains("请选择其他地区"))
+        XCTAssertTrue(model.saveSettings(model.state.settings))
+        XCTAssertEqual(model.notice, "设置已保存")
+        XCTAssertFalse(model.noticeIsError)
+    }
+
+    @MainActor func testAllSimulationScenariosUseSandboxAndDescribeOutcome() {
+        let fixture = GateFixture()
+        let model = fixture.model()
+        XCTAssertEqual(MoriSimulationScenario.allCases.count, 6)
+        for scenario in MoriSimulationScenario.allCases {
+            model.simulate(scenario)
+            let text = model.simulationOutput.joined(separator: "\n")
+            XCTAssertTrue(text.contains("场景：\(scenario.title)"))
+            if scenario == .networkTimeout {
+                XCTAssertTrue(text.contains("运行中：继续运行"))
+                XCTAssertTrue(text.contains("新启动：暂缓启动和解锁"))
+                XCTAssertFalse(text.contains("仍保持锁定"))
+            } else {
+                XCTAssertTrue(text.contains("运行中：停止 Claude 并锁定"))
+                XCTAssertTrue(text.contains("新启动：解锁前不能启动"))
+                XCTAssertTrue(text.contains("网络恢复后：仍保持锁定"))
+                XCTAssertTrue(text.contains("手动解锁复检：已解锁"))
+            }
+            XCTAssertTrue(text.contains("模拟完成，不影响真实保护状态和运行中的 Claude"))
+            XCTAssertFalse(model.state.enabled)
+            XCTAssertNil(model.state.lockedReason)
+            XCTAssertTrue(fixture.stops.isEmpty)
+        }
+    }
+
     @MainActor func testOnlyBlockingProbesRunAtLaunchAndOnExitChange() async throws {
         let f = GateFixture()
         let model = try await f.enabled(useRuntimeConsistency: true)
@@ -267,11 +312,13 @@ final class ProtectionGateTests: XCTestCase {
         XCTAssertEqual(model.state.lastIP, baseline)
         f.nicDNSStatic = ["192.168.1.1"]
         model.recover()
-        try await waitUntil { model.notice.hasPrefix("尚不能解除锁定") }
+        try await waitUntil { model.notice.hasPrefix("暂无法解锁") }
         XCTAssertEqual(try f.store.load().lastIP, baseline)
         f.nicDNSStatic = ["1.1.1.1"]
         model.recover()
         try await waitUntil { model.state.lockedReason == nil }
+        XCTAssertEqual(model.notice, "检查通过，已解锁")
+        XCTAssertFalse(model.noticeIsError)
         XCTAssertEqual(try f.store.load().lastIP, nextIP)
         await model.refreshExit()
         XCTAssertEqual(model.auditReport.check(.egressIPChurn)?.status, .pass)
@@ -410,7 +457,7 @@ final class ProtectionGateTests: XCTestCase {
         try await waitUntil { !model.stopping }
         let lock = try XCTUnwrap(model.state.lockedReason)
         model.recover()
-        try await waitUntil("recovery reports the timeout") { model.notice.hasPrefix("尚不能解除锁定") }
+        try await waitUntil("recovery reports the timeout") { model.notice.hasPrefix("暂无法解锁") }
         XCTAssertEqual(model.state.lockedReason, lock)
         XCTAssertEqual(try fixture.store.load().lockedReason, lock)
     }
@@ -585,14 +632,14 @@ final class ProtectionGateTests: XCTestCase {
         try await waitUntil { f.pendingExit != nil }
         model.realStopTest()
         f.releaseExit()
-        try await waitUntil { model.notice.contains("尚不能解除") }
+        try await waitUntil { model.notice.contains("暂无法解锁") }
         XCTAssertNotNil(model.state.lockedReason)
         try FileManager.default.removeItem(at: f.store.url)
         try FileManager.default.createDirectory(at: f.store.url, withIntermediateDirectories: false)
         model.recover()
         try await waitUntil { model.savingError != nil }
         XCTAssertNotNil(model.state.lockedReason)
-        XCTAssertFalse(model.events.contains { $0.text.contains("已解除锁定") })
+        XCTAssertFalse(model.events.contains { $0.text.contains("已解锁") })
         let permit = await model.authorizeCLI(pid: getpid())
         XCTAssertNil(permit)
     }
@@ -691,7 +738,7 @@ final class ProtectionGateTests: XCTestCase {
         let model = f.model()
         XCTAssertFalse(model.saveCustomAPIKey("sk-test-123", for: "http://insecure.example/check"))
         XCTAssertFalse(model.notice.isEmpty)
-        model.notice = ""
+        model.clearNotice()
         XCTAssertTrue(model.saveCustomAPIKey("sk-test-123", for: "https://secure.example/check"))
         XCTAssertTrue(model.hasConfiguredAPIKey(for: "https://secure.example/check"))
     }

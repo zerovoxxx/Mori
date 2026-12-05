@@ -144,7 +144,7 @@ struct MoriMenuBarPopoverView: View {
             return MoriTextMasker.protectionMessage(reason, hideIP: model.hideIP)
         }
         if !model.state.enabled {
-            return "仅监测，不自动急停"
+            return "仅监测，不停止 Claude"
         }
         if model.hasConfirmedL2Block {
             let count = max(1, report.confirmedBlockingFailures.count)
@@ -153,7 +153,7 @@ struct MoriMenuBarPopoverView: View {
         if case .wait(let reason) = model.decision {
             return MoriTextMasker.maskText(reason, hideIP: model.hideIP)
         }
-        let tail = attentionItems.isEmpty ? " · 全部健康" : " · \(attentionItems.count) 项提醒"
+        let tail = attentionItems.isEmpty ? " · 一切正常" : " · \(attentionItems.count) 项提醒"
         return passes + tail
     }
 
@@ -164,7 +164,7 @@ struct MoriMenuBarPopoverView: View {
         case .systemHTTPS:
             return "HTTPS 代理"
         case nil:
-            return "路径待确认"
+            return "待检测"
         }
     }
 
@@ -298,8 +298,8 @@ struct MoriMenuBarPopoverView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!model.auditRunning && model.validating)
-                .help(model.auditRunning ? "取消检测" : "立即检测")
-                .accessibilityLabel(model.auditRunning ? "取消检测" : "立即检测")
+                .help(model.auditRunning ? "取消检测" : "重新检测")
+                .accessibilityLabel(model.auditRunning ? "取消检测" : "重新检测")
             }
         }
         .padding(.horizontal, 14)
@@ -355,18 +355,17 @@ struct MoriMenuBarPopoverView: View {
     }
 
     private func noticeBanner(palette: MoriPalette) -> some View {
-        let isError = model.notice.contains("尚不能") || model.notice.contains("失败")
-            || model.notice.contains("无法") || model.notice.contains("未通过") || model.notice.contains("触发保护")
+        let isError = model.noticeIsError
         let tone: MoriTone = isError ? .fail : .neutral
         return HStack(alignment: .top, spacing: 6) {
-            Text(MoriTextMasker.maskText(model.notice, hideIP: model.hideIP))
+            Text(MoriTextMasker.protectionMessage(model.notice, hideIP: model.hideIP))
                 .font(.system(size: 11.5))
                 .foregroundStyle(palette.foreground(for: tone))
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button {
-                model.notice = ""
+                model.clearNotice()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .semibold))
@@ -391,11 +390,11 @@ struct MoriMenuBarPopoverView: View {
         if locked {
             let isRestricted = report.check(.egressRestricted)?.status == .fail
             let message = isRestricted
-                ? "命中受限区，解锁前禁止启动。"
-                : "保护已锁定，解锁前禁止启动。"
+                ? "出口位于受限地区，解锁前不能启动"
+                : "保护已锁定，解锁前不能启动"
             gateBanner(
                 text: message,
-                actionTitle: "重新检查并解锁",
+                actionTitle: "检查并解锁",
                 tone: .fail,
                 disabled: !model.state.enabled || model.checking || model.stopping || model.validating,
                 palette: palette
@@ -404,8 +403,8 @@ struct MoriMenuBarPopoverView: View {
             }
         } else if !model.state.enabled {
             gateBanner(
-                text: "请先启用保护，再启动 Claude。",
-                actionTitle: "立即启用",
+                text: "启用保护后才能启动 Claude",
+                actionTitle: "启用保护",
                 tone: .warn,
                 disabled: false,
                 palette: palette
@@ -482,10 +481,10 @@ struct MoriMenuBarPopoverView: View {
 
     private func layer3EgressStrip(palette: MoriPalette) -> some View {
         let rawIP = report.claudeExit?.ip ?? report.exitIP ?? model.currentObservation?.ip
-        let ipText = rawIP.map { MoriTextMasker.maskIP($0, hideIP: model.hideIP) } ?? "等待出口"
+        let ipText = rawIP.map { MoriTextMasker.maskIP($0, hideIP: model.hideIP) } ?? "待检测"
         let geo = report.exitGeoSummary
             ?? model.currentObservation.map { "地区 \($0.country)" }
-            ?? "等待出口检测"
+            ?? "出口待检测"
         let ring = trustRingData
 
         return HStack(alignment: .center, spacing: 10) {
@@ -548,7 +547,7 @@ struct MoriMenuBarPopoverView: View {
             if report.nonBlockingIssueCount > 0 || report.unknownCount > 0 { return .warn }
             return .pass
         }()
-        let attentionLabel = attentionItems.isEmpty ? "需关注" : "需关注 (\(attentionItems.count))"
+        let attentionLabel = attentionItems.isEmpty ? "需关注" : "需关注（\(attentionItems.count)）"
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .center, spacing: 8) {
@@ -795,7 +794,7 @@ struct MoriMenuBarPopoverView: View {
                     onOpenGate(item.id)
                     dismiss()
                 } label: {
-                    Text("在主窗查看")
+                    Text("查看详情")
                         .font(.system(size: 12, weight: .bold))
                         .underline()
                         .foregroundStyle(palette.brand)
@@ -1033,7 +1032,7 @@ struct MoriMenuBarPopoverView: View {
                     dismiss()
                     onRequestQuit()
                 } label: {
-                    Text("退出并停止保护")
+                    Text("退出 Mori")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(quitHovered ? palette.fail : palette.ink3)
                         .padding(.horizontal, 4)

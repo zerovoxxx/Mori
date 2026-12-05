@@ -6,24 +6,26 @@ struct MoriDiagnosticsPreviewSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
+    private let pasteboard: NSPasteboard
+    private let chooseExportURL: @MainActor () -> URL?
     private let jsonText: String
     private let preview: DiagnosticsExporter.RedactedReport?
-    private let loadError: String?
     @State private var feedbackMessage: String?
     @State private var feedbackIsError = false
 
-    init(exportResult: Result<String, Error>) {
+    init(exportResult: Result<String, Error>, pasteboard: NSPasteboard = .general,
+         chooseExportURL: @escaping @MainActor () -> URL? = MoriDiagnosticsPreviewSheet.selectDestination) {
+        self.pasteboard = pasteboard
+        self.chooseExportURL = chooseExportURL
         do {
             let text = try exportResult.get()
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             preview = try decoder.decode(DiagnosticsExporter.RedactedReport.self, from: Data(text.utf8))
             jsonText = text
-            loadError = nil
         } catch {
             preview = nil
             jsonText = ""
-            loadError = error.localizedDescription
         }
     }
 
@@ -41,13 +43,13 @@ struct MoriDiagnosticsPreviewSheet: View {
                     Text("诊断报告预览")
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(palette.ink)
-                    Text("已自动隐藏公网 IP、密钥与敏感信息，可安全用于排查问题")
-                        .font(.system(size: 12))
-                        .foregroundStyle(palette.ink3)
+                    if preview != nil {
+                        Text("已隐藏公网 IP 和密钥，可直接分享给排查人员")
+                            .font(.system(size: 12))
+                            .foregroundStyle(palette.ink3)
+                    }
                 }
                 Spacer()
-                Button("关闭") { dismiss() }
-                    .buttonStyle(MoriButtonStyle(variant: .secondary, compact: true))
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
@@ -58,8 +60,8 @@ struct MoriDiagnosticsPreviewSheet: View {
                 .frame(height: 1)
 
             VStack(alignment: .leading, spacing: 12) {
-                if let loadError {
-                    Text("无法生成诊断报告（\(loadError)）")
+                if preview == nil {
+                    Text("生成诊断报告失败，请重新检测后再试")
                         .font(.system(size: 13))
                         .foregroundStyle(palette.fail)
                         .padding(14)
@@ -135,28 +137,29 @@ struct MoriDiagnosticsPreviewSheet: View {
     }
 
     private func copyToPasteboard() {
-        let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         let copied = pasteboard.setString(jsonText, forType: .string)
         feedbackIsError = !copied
-        feedbackMessage = copied ? "已复制诊断报告" : "无法复制诊断报告"
+        feedbackMessage = copied ? "已复制" : "复制失败，请重试"
     }
 
-    private func saveToDisk() {
-        guard !jsonText.isEmpty else { return }
-        let data = Data(jsonText.utf8)
+    @MainActor
+    private static func selectDestination() -> URL? {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "mori-redacted-diagnostics.json"
         panel.canCreateDirectories = true
-        if panel.runModal() == .OK, let destination = panel.url {
-            do {
-                try data.write(to: destination, options: .atomic)
-                feedbackIsError = false
-                feedbackMessage = "已导出至 \(destination.lastPathComponent)"
-            } catch {
-                feedbackIsError = true
-                feedbackMessage = "导出失败：\(error.localizedDescription)"
-            }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    private func saveToDisk() {
+        guard !jsonText.isEmpty, let destination = chooseExportURL() else { return }
+        do {
+            try Data(jsonText.utf8).write(to: destination, options: .atomic)
+            feedbackIsError = false
+            feedbackMessage = "已保存到 \(destination.lastPathComponent)"
+        } catch {
+            feedbackIsError = true
+            feedbackMessage = "保存失败，请检查文件夹权限后重试"
         }
     }
 }

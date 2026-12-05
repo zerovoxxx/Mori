@@ -115,7 +115,7 @@ public enum StateStoreError: LocalizedError {
     case missing, invalid(String)
     public var errorDescription: String? {
         switch self {
-        case .missing: return "已有保护记录，但缺少状态文件。"
+        case .missing: return "保护状态文件缺失，请打开 Mori 重新保存设置后检查并解锁。"
         case .invalid(let reason): return reason
         }
     }

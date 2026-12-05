@@ -20,10 +20,10 @@ enum CLIEntry {
                 let detectedKeys = HostEnvironmentInspector.detectAuthOverrideKeys(in: original)
                 if !detectedKeys.isEmpty {
                     if permit.cliEnvAction == .block {
-                        FileHandle.standardError.write(Data("终端设置覆盖了 Claude 的默认登录或连接方式，启动已拦截。\n".utf8))
+                        FileHandle.standardError.write(Data("检测到终端环境变量覆盖了 Claude 的默认登录或代理设置，启动已拦截。清除对应变量后再试。\n".utf8))
                         throw SessionGate.AdmissionError.terminalEnvironmentOverride
                     }
-                    FileHandle.standardError.write(Data("提醒：终端设置覆盖了 Claude 的默认登录或连接方式。\n".utf8))
+                    FileHandle.standardError.write(Data("提醒：终端环境变量覆盖了 Claude 的默认登录或代理设置。\n".utf8))
                 }
                 let environment = permit.transport.cliEnvironment(from: original)
                 let path = permit.target.executable.path
@@ -37,7 +37,7 @@ enum CLIEntry {
                 throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
         } catch {
-            FileHandle.standardError.write(Data("请在 Mori 主窗口检查保护状态和 Claude Code 安装位置后重试。\n".utf8))
+            FileHandle.standardError.write(Data("无法启动 Claude Code。请打开 Mori 查看拦截原因，处理后再试。\n".utf8))
             Darwin.exit(1)
         }
     }

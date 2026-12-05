@@ -62,6 +62,30 @@ final class UnifiedGateRuleTests: XCTestCase {
         return snap
     }
 
+    func testReportCopyAndMachineValuesRemainIndependent() throws {
+        var snapshot = healthySnapshot()
+        snapshot.stun = STUNObservation(mode: .autoTunnel, mappedIPs: ["1.1.1.1"], respondedServers: ["stun.cloudflare.com:3478"])
+        let report = AuditEvaluator.evaluate(settings: MoriSettings(), snapshot: snapshot)
+        XCTAssertEqual(report.check(.leakWebRTCUDP)?.detail, "测试服务器：Cloudflare")
+        XCTAssertEqual(report.check(.leakWebRTCUDP)?.metadata["respondedServers"], "stun.cloudflare.com:3478")
+        XCTAssertEqual(report.check(.ipRiskFlags)?.metadata["proxy"], "否")
+        XCTAssertTrue(report.riskFlags.contains { $0.label == "代理" })
+        XCTAssertTrue(try XCTUnwrap(report.check(.egressEcosystem)).detail.contains("可连接 · 110 ms"))
+        XCTAssertTrue(try XCTUnwrap(report.check(.ipTrustScore)).summary.contains("极佳"))
+        XCTAssertEqual(CheckFrequencyTier.allCases.map(\.rawValue), ["F1", "F2", "F3", "F4"])
+        for check in report.checks {
+            let copy = [check.id.title, check.id.explanation, check.id.cadenceLabel, check.id.blockingCondition,
+                        check.id.blockingToggleNotice?.message ?? "", check.summary, check.detail].joined(separator: "\n")
+            for retired in ["F1", "F2", "F3", "F4", "ASN", "权威", "采样", "画像", "指纹", "黑名单", "白名单",
+                            "离线 IP 表", "STUN", "Fake-IP", "负载均衡节点", "新基准", "HTTP 401", "2000::/3"] {
+                XCTAssertFalse(copy.contains(retired), "\(check.id): \(retired) in \(copy)")
+            }
+        }
+        let oldStop = "急停结果：已终止 2，已退出 0，身份变化 0，待核实 0，失败 1。"
+        XCTAssertEqual(MoriTextMasker.currentProtectionMessage(oldStop), "已停止 2 个 Claude 进程，1 个进程未能停止，请手动退出")
+        XCTAssertEqual(MoriTextMasker.currentProtectionMessage("本机规则阻断：极度纯净"), "网卡 DNS 异常：极佳")
+    }
+
     // MARK: - Required emergency-stop checks and configurable launch policies
 
     func testAC01_TwentyTwoChecksAndHardChecksCannotBeDowngradedOrSkipped() throws {
@@ -279,7 +303,7 @@ final class UnifiedGateRuleTests: XCTestCase {
             snapshot.blockingOnly = action == .block
             let report = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot)
             XCTAssertEqual(report.check(.ipNetworkType)?.status, .warn)
-            XCTAssertEqual(report.networkTypeLabel, "数据中心机房")
+            XCTAssertEqual(report.networkTypeLabel, "数据中心")
             XCTAssertEqual(report.l1Decision, .allow)
             XCTAssertTrue(report.l2Decision.mayLaunch)
         }
@@ -1121,5 +1145,33 @@ final class UnifiedGateRuleTests: XCTestCase {
         // Third run reuses the healthy cached ecosystem observation.
         _ = await runner.runFullL2(settings: settings, baseSnapshot: base)
         XCTAssertEqual(ecoCalls.value, 2)
+    }
+
+    func testGateStatePermitPrefersSavingErrorWhenWriterUnavailable() {
+        let settings = MoriSettings()
+
+        var storageErrorSnap = healthySnapshot()
+        storageErrorSnap.statePermit = AuditStatePermitObservation(
+            hasWriter: false,
+            savingError: "无法保存保护状态，请检查磁盘空间和目录权限后重试。"
+        )
+        let storageErrorResult = AuditEvaluator.evaluate(settings: settings, snapshot: storageErrorSnap)
+            .check(.gateStatePermit)
+        XCTAssertEqual(storageErrorResult?.status, .fail)
+        XCTAssertEqual(storageErrorResult?.summary, "无法保存保护状态，请检查磁盘空间和目录权限后重试。")
+
+        var anotherWindowSnap = healthySnapshot()
+        anotherWindowSnap.statePermit = AuditStatePermitObservation(hasWriter: false, savingError: nil)
+        let anotherWindowResult = AuditEvaluator.evaluate(settings: settings, snapshot: anotherWindowSnap)
+            .check(.gateStatePermit)
+        XCTAssertEqual(anotherWindowResult?.status, .fail)
+        XCTAssertEqual(anotherWindowResult?.summary, "无法保存保护状态，请使用已打开的 Mori 窗口。")
+
+        var emptyErrorSnap = healthySnapshot()
+        emptyErrorSnap.statePermit = AuditStatePermitObservation(hasWriter: false, savingError: "")
+        let emptyErrorResult = AuditEvaluator.evaluate(settings: settings, snapshot: emptyErrorSnap)
+            .check(.gateStatePermit)
+        XCTAssertEqual(emptyErrorResult?.status, .fail)
+        XCTAssertEqual(emptyErrorResult?.summary, "无法保存保护状态，请使用已打开的 Mori 窗口。")
     }
 }

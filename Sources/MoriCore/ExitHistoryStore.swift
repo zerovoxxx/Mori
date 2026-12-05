@@ -55,11 +55,11 @@ public struct ExitHistoryStore: Sendable {
                 return LoadResult(entries: [], migratedFromLegacy: false, error: nil)
             } catch {
                 return LoadResult(entries: [], migratedFromLegacy: false,
-                                  error: "旧出口历史文件无法读取，原件已保留。")
+                                  error: "旧出口记录无法读取，已保留原文件")
             }
         } catch {
             return LoadResult(entries: [], migratedFromLegacy: false,
-                              error: "无法读取出口历史，原有记录已保留。可用「清除历史」重新开始记录。")
+                              error: "无法读取出口记录，已保留原文件。可用「清空记录」重新开始记录。")
         }
     }
 

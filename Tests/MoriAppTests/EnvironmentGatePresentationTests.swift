@@ -5,6 +5,22 @@ import XCTest
 @testable import MoriCore
 @testable import MoriApp
 
+func assertCleanMoriCopy(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
+    let compact = text.filter { !$0.isWhitespace }
+    let retired = [
+        "已掩码", "重检", "外联", "ASN", "权威DNS", "权威侧", "解析器", "采样", "负载均衡节点", "新基准",
+        "许可指纹漂移", "指纹不一致", "离线IP表", "离线中国大陆IP表", "映射表", "字段", "接口", "画像", "旁路",
+        "2000::/3", "Fake-IP", "STUN", "主实例", "写入权", "身份变化", "待核实", "脚本", "渲染指纹", "白名单",
+        "黑名单", "在主窗查看", "尚不能", "极度纯净", "全部健康", "立即启用", "禁止启动", "物理网卡", "等待出口检测",
+        "查看当前保护状态并安全启动", "检查代理、出口IP、防泄露与本机环境", "设置目标地区、出口IP与保护对象",
+        "模拟异常触发流程", "查看保护状态变化、拦截与恢复记录", "确认急停并锁定", "真实测试会关闭Claude",
+    ]
+    let matches = retired.filter { compact.localizedCaseInsensitiveContains($0) }
+    XCTAssertTrue(matches.isEmpty, "Retired copy \(matches):\n\(text)", file: file, line: line)
+    XCTAssertNil(compact.range(of: #"F[1-4]|PX(?:1[0-2]|[1-9])|HTTP[1-5][0-9]{2}|主窗(?!口)"#,
+                               options: [.regularExpression, .caseInsensitive]), text, file: file, line: line)
+}
+
 private final class PresentationCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var valueStorage = 0
@@ -16,7 +32,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
     @MainActor
     private func makeFixtureModel(transport: NetworkTransport = .systemHTTPS(ProxyEndpoint(host: "127.0.0.1", port: 7890)!),
                                   nicDNSFailing: Bool = false,
-                                  trustScore: Double = 92,
+                                  trustScore: Double = 92, targets: [ProcessIdentity] = [],
                                   onTrustScoreQuery: (@Sendable () -> Void)? = nil,
                                   onExitProbe: (@Sendable () -> Void)? = nil) throws -> (MoriModel, URL) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -33,7 +49,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         probes.processes = { _, _ in
             let url = URL(fileURLWithPath: "/bin/echo")
             let installs = ClaudeInstallations(cliCommands: [url], nativeExecutables: [InstallationDiscovery.canonical(url.path)])
-            return (installs, ProcessInspection(targets: []), LaunchTarget.select(installs))
+            return (installs, ProcessInspection(targets: targets), LaunchTarget.select(installs))
         }
         probes.auditProbes = GateAuditRunner.Probes(
             consistency: { _ in
@@ -159,11 +175,16 @@ final class EnvironmentGatePresentationTests: XCTestCase {
     }
 
     @MainActor
-    private func windowImage(_ window: NSWindow) throws -> CGImage {
+    private func windowImage(_ window: NSWindow, scale: CGFloat = 3) throws -> CGImage {
         let host = try XCTUnwrap(window.contentView)
         host.layoutSubtreeIfNeeded()
         window.display()
-        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(host.bounds.width * scale), pixelsHigh: Int(host.bounds.height * scale),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        bitmap.size = host.bounds.size
         host.cacheDisplay(in: host.bounds, to: bitmap)
         return try XCTUnwrap(bitmap.cgImage)
     }
@@ -178,14 +199,16 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             request.recognitionLanguages = ["zh-Hans", "en-US"]
             request.customWords = [
                 "保护概览", "环境检测", "出口与规则", "保护测试", "事件记录", "Claude 网络保护",
-                "立即检测", "隐藏 IP", "打开 Net.Coffee", "导出诊断报告", "手动测试 UDP",
+                "重新检测", "隐藏 IP", "打开 Net.Coffee", "导出诊断报告", "手动测试 UDP",
                 "Cloudflare 出口", "Claude 出口", "环境检测总览", "当前生效 DNS",
-                "急停", "均衡模式", "严格模式", "连接状态", "Wi-Fi", "USB LAN", "Net.Coffee",
+                "启动 Claude Desktop", "启动 Claude Code", "触发阻断", "设为阻断后", "网卡 DNS", "保护未开启", "保护已开启", "急停", "均衡模式", "严格模式", "连接状态", "Wi-Fi", "USB LAN", "Net.Coffee",
             ]
             try VNImageRequestHandler(cgImage: band).perform([request])
             lines += (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
         }
-        return lines.joined(separator: "\n")
+        let text = lines.joined(separator: "\n")
+        assertCleanMoriCopy(text)
+        return text
     }
 
     private func meanLuminance(_ image: CGImage) -> Double {
@@ -223,6 +246,17 @@ final class EnvironmentGatePresentationTests: XCTestCase {
 
     private func assertContains(_ text: String, _ needle: String, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(norm(text).contains(norm(needle)), "Missing rendered text: \(needle)\n--- OCR ---\n\(text)", file: file, line: line)
+    }
+
+    @MainActor
+    private func assertWindowPhrase(_ phrase: String, firstCapture: String, in window: NSWindow,
+                                    file: StaticString = #filePath, line: UInt = #line) throws {
+        // Small Chinese glyphs can resolve differently across raster sizes. Check the same window at each size.
+        var samples = [firstCapture]
+        for scale: CGFloat in [2, 4, 5] where !samples.contains(where: { norm($0).contains(norm(phrase)) }) {
+            samples.append(try ocrImage(windowImage(window, scale: scale)))
+        }
+        assertContains(samples.joined(separator: "\n"), phrase, file: file, line: line)
     }
 
     private func assertExcludes(_ text: String, _ needle: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -290,11 +324,12 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         request.recognitionLanguages = ["zh-Hans", "en-US"]
         request.customWords = [label]
         try VNImageRequestHandler(cgImage: windowImage(window)).perform([request])
-        let match = try XCTUnwrap(request.results?.first { result in
+        let candidates = (request.results ?? []).filter { result in
             (!sidebar || result.boundingBox.midX * host.bounds.width < 214) &&
                 (1 - result.boundingBox.midY) * host.bounds.height > minimumY &&
                 result.topCandidates(1).first.map { norm($0.string).contains(norm(label)) } == true
-        }, "Visible label \(label); observed \(request.results?.compactMap { $0.topCandidates(1).first?.string } ?? [])")
+        }
+        let match = try XCTUnwrap(candidates.first { $0.topCandidates(1).first.map { norm($0.string) == norm(label) } == true } ?? candidates.first, "Visible label \(label); observed \(request.results?.compactMap { $0.topCandidates(1).first?.string } ?? [])")
         return CGPoint(x: match.boundingBox.midX * host.bounds.width,
                        y: (1 - match.boundingBox.midY) * host.bounds.height)
     }
@@ -306,13 +341,49 @@ final class EnvironmentGatePresentationTests: XCTestCase {
     }
 
     @MainActor
-    private func pressAlertButton(_ title: String, in window: NSWindow) throws {
-        func button(in view: NSView) -> NSButton? {
-            if let button = view as? NSButton, button.title == title { return button }
-            return view.subviews.lazy.compactMap { button(in: $0) }.first
-        }
+    private func nativeControls<T: NSView>(_ type: T.Type, in root: NSView) -> [T] {
+        guard !root.isHidden else { return [] }
+        if let control = root as? T { return [control] }
+        return root.subviews.flatMap { nativeControls(type, in: $0) }
+    }
+
+    @MainActor
+    private func sheetText(in window: NSWindow) async throws -> (ocr: String, labels: [String], buttons: [String]) {
+        try await waitUntil { window.attachedSheet?.isVisible == true }
         let sheet = try XCTUnwrap(window.attachedSheet)
-        let control = try XCTUnwrap(button(in: XCTUnwrap(sheet.contentView)), "Missing alert button \(title)")
+        let root = try XCTUnwrap(sheet.contentView)
+        root.layoutSubtreeIfNeeded()
+        sheet.display()
+        // AppKit composites alert backgrounds separately. Draw the actual fields for Vision and read the native buttons.
+        let fields = nativeControls(NSTextField.self, in: root)
+        var lines: [String] = []
+        for field in fields where !field.bounds.isEmpty {
+            let pdf = try XCTUnwrap(NSPDFImageRep(data: field.dataWithPDF(inside: field.bounds)))
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(ceil(pdf.size.width * 3)), pixelsHigh: Int(ceil(pdf.size.height * 3)),
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            bitmap.size = pdf.size
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+            let bounds = NSRect(origin: .zero, size: pdf.size)
+            NSColor.white.setFill()
+            NSBezierPath.fill(bounds)
+            pdf.draw(in: bounds)
+            NSGraphicsContext.restoreGraphicsState()
+            lines.append(try ocrImage(XCTUnwrap(bitmap.cgImage)))
+        }
+        let labels = fields.map(\.stringValue)
+        let buttons = nativeControls(NSButton.self, in: root).map(\.title)
+        assertCleanMoriCopy((labels + buttons).joined(separator: "\n"))
+        return (lines.joined(separator: "\n"), labels, buttons)
+    }
+
+    @MainActor
+    private func pressAlertButton(_ title: String, in window: NSWindow) throws {
+        let root = try XCTUnwrap(window.attachedSheet?.contentView)
+        let control = try XCTUnwrap(nativeControls(NSButton.self, in: root).first { $0.title == title }, "Missing alert button \(title)")
         control.performClick(nil)
     }
 
@@ -349,7 +420,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(250))
         let (visible, _) = try capture(window)
         assertContains(visible, CheckID.gateCLIEnv.title)
-        assertContains(visible, "检查 Claude Code 是否有多份安装")
+        assertContains(visible, "检查 Claude Code 安装与终端登录、代理设置是否冲突")
     }
 
     @MainActor
@@ -421,6 +492,10 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         XCTAssertFalse(model.auditReport.check(.egressIPChurn)!.isBlockingStrategy)
         try click(window, x: viewport.maxX - 95, fromTop: row.y)
         try await waitUntil { window.attachedSheet != nil }
+        let confirmation = try await sheetText(in: window)
+        assertContains(confirmation.ocr, "将「出口 IP 变化」设为阻断")
+        XCTAssertTrue(confirmation.buttons.contains("设为阻断"))
+        assertContains(confirmation.ocr, "手动解锁后将以当前 IP 为准")
         try pressAlertButton("设为阻断", in: window)
         try await waitUntil { model.auditReport.check(.egressIPChurn)?.isBlockingStrategy == true }
         let (warnings, _) = try capture(window)
@@ -485,7 +560,8 @@ final class EnvironmentGatePresentationTests: XCTestCase {
     @MainActor
     func testAC04AndAC05_DualPaneShellLightDarkAndOverviewLayout() async throws {
         XCTAssertEqual(MoriPage.allCases.count, 5)
-        let (model, _) = try makeFixtureModel(transport: .tunnel(["utun4"]))
+        let process = ProcessIdentity(pid: Int32.max, uid: getuid(), started: "fixture", executable: "/bin/echo", kernelStart: 1)
+        let (model, _) = try makeFixtureModel(transport: .tunnel(["utun4"]), targets: [process])
         defer { model.cancelAudit() }
         model.enableProtection()
         try await waitUntil { model.state.enabled && !model.checking }
@@ -509,11 +585,14 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         assertContains(lightText, "环境检测总览")
         assertContains(lightText, "阻断项 11/12 通过")
         assertContains(lightText, "查看全部")
-        assertContains(lightText, "白点为核心阻断项（不可改为告警）")
+        assertContains(lightText, "白点为固定阻断项（不可改为告警）")
         for stateLabel in ["通过", "告警", "失败", "未知"] {
             assertContains(lightText, stateLabel)
         }
         assertContains(lightText, "当前出口与网络")
+        assertContains(lightText, "保护已开启")
+        assertContains(lightText, "重新检测")
+        assertContains(lightText, "1 个 Claude 进程运行中")
         assertContains(lightText, "受保护应用")
         assertContains(lightText, "网卡 DNS")
         for legacyCopy in ["统一环境门禁", "环境门禁检测", "旧门禁缓存已作废", "缓存有效", "L1", "L2", "硬门禁",
@@ -533,6 +612,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         assertContains(darkText, "保护概览")
         assertContains(darkText, "环境检测总览")
         assertContains(darkText, "上次检测")
+        assertContains(darkText, "保护已开启")
 
         // Verify genuine Light vs Dark palette adaptation (cool porcelain light vs deep pine charcoal dark)
         let lightLum = meanLuminance(lightImg)
@@ -548,7 +628,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             width: 1080, height: 800, scheme: .light
         )
         assertContains(lockedText, "保护已锁定")
-        assertContains(lockedText, "重新检查并解锁")
+        assertContains(lockedText, "检查并解锁")
     }
 
     @MainActor
@@ -612,7 +692,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             MoriView(model: model, initialPage: .environmentGate),
             width: 1080, height: 800, scheme: .light
         )
-        for headerItem in ["环境检测", "隐藏 IP", "打开 Net.Coffee", "导出诊断报告", "立即检测"] {
+        for headerItem in ["环境检测", "隐藏 IP", "打开 Net.Coffee", "导出诊断报告", "重新检测"] {
             assertContains(winGateText, headerItem)
         }
         assertExcludes(winGateText, "异常项置顶")
@@ -624,13 +704,14 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         )
         for expected in [
             "国内出口", "Cloudflare 出口", "Claude 出口", "IP 信任分", "Net.Coffee",
-            "VPN", "Proxy", "Tor", "爬虫", "滥用",
-            "环境检测总览", "全部（22）", "需关注", "阻断策略（12）", "告警策略（10）", "复检频率", "60 秒", "重检", "外联",
+            "VPN", "代理", "Tor", "爬虫", "滥用",
+            "环境检测总览", "全部（22）", "需关注", "阻断策略（12）", "告警策略（10）", "自动检查", "60 秒", "较耗时", "需联网",
             "网卡", "连接状态", "静态 DNS", "当前生效 DNS", "结果", "已停用",
             "Wi-Fi", "USB LAN", "8.8.4.4", "最近出口记录",
         ] {
             assertContains(fullText, expected)
         }
+        for id in CheckID.allCases { assertContains(fullText, id.title) }
         for removed in ["异常项置顶", "按 6 大域固定顺序排列", "硬门禁", "跳过", "规则 ID", "采样周期",
                         "scutil scoped", "systemHTTPS", "绑定缓存", "resolverCount", "L1", "L2"] {
             assertExcludes(fullText, removed)
@@ -638,7 +719,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
 
         // Verify all 6 domains appear strictly in canonical fixed order!
         let normalizedFull = norm(fullText)
-        let domainMarkers = ["代理与网络连接", "出口地区与连通性", "IP 质量与风控", "防泄露检测", "系统与环境指纹", "应用与终端环境"]
+        let domainMarkers = ["代理与网络连接", "出口地区与连通性", "IP 质量与风险", "防泄露检测", "时区、语言与设备", "应用与保护状态"]
         var previousIndex = normalizedFull.startIndex
         for marker in domainMarkers {
             let needle = norm(marker)
@@ -660,6 +741,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             width: 900, scheme: .dark
         )
         assertContains(udpText, "手动测试 UDP")
+        assertContains(udpText, "检查方式：仅手动检测")
         assertExcludes(udpText, ".systemHTTPS")
 
         // 4. Toggle hideIP = true -> public IPs masked as ••••••••
@@ -686,8 +768,10 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             width: 660, height: 500, scheme: .light
         )
         assertContains(sheetText, "诊断报告预览")
-        assertContains(sheetText, "已自动隐藏公网 IP、密钥与敏感信息")
+        assertContains(sheetText, "已隐藏公网 IP 和密钥，可直接分享给排查人员")
         assertContains(sheetText, "复制报告")
+        assertContains(sheetText, "完成")
+        assertExcludes(sheetText, "关闭")
         assertContains(sheetText, "导出文件")
         assertExcludes(sheetText, "8.8.4.4")
         assertExcludes(sheetText, "sk-super-secret-999")
@@ -719,7 +803,8 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         model.realStopTest()
         XCTAssertNotNil(model.state.lockedReason)
         model.recover()
-        try await waitUntil { model.notice.contains("尚不能解除锁定") }
+        try await waitUntil { model.notice.contains("暂无法解锁") }
+        XCTAssertTrue(model.noticeIsError)
         XCTAssertTrue(model.notice.contains(CheckID.leakNICDNS.title), "Notice should cite the blocking check: \(model.notice)")
         XCTAssertNotNil(model.state.lockedReason)
     }
@@ -746,10 +831,10 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         for expected in [
             "目标地区与受限地区",
             "菜单栏显示",
-            "IP 信誉数据源", "Net.Coffee", "自定义 IP 信誉服务", "本地 IP 信誉库", "关闭信誉源",
-            "HTTPS 服务地址", "服务密钥", "风险阈值", "评分保留", "允许补查网络类型",
+            "IP 信誉服务", "Net.Coffee", "自定义服务", "本地信誉库", "关闭",
+            "HTTPS 服务地址", "服务密钥", "风险阈值", "评分保留", "自动补查网络类型",
             "指定出口 IP", "保护对象与安装位置", "Claude Desktop 路径", "Claude Code 路径",
-            "保存并重新检测", "保存后将按新规则重新检测"
+            "目标地区", "锁定为指定出口 IP", "填入当前 IP", "保存并重新检测", "保存后自动重新检测"
         ] {
             assertContains(settingsText, expected)
         }
@@ -898,7 +983,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         var settings = model.state.settings
         settings.country = "XK"
         XCTAssertTrue(model.saveSettings(settings))
-        model.notice = ""
+        model.clearNotice()
         let window = try await hostInWindow(
             MoriView(model: model, initialPage: .settings), width: 1080, height: 1060
         )
@@ -916,7 +1001,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
 
         try clickLabel("保护 Claude Desktop", in: window)
         try clickLabel("保护 Claude Code", in: window)
-        let error = try textPoint("至少选择一个保护对象", in: window)
+        let error = try textPoint("至少选择 1 个保护对象", in: window)
         let field = try textPoint("保护 Claude Desktop", in: window)
         XCTAssertGreaterThan(error.y, field.y)
         XCTAssertLessThan(error.y - field.y, 70)
@@ -927,7 +1012,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         assertContains(try capture(window).0, "有未保存项")
 
         try clickLabel("保护 Claude Desktop", in: window)
-        assertExcludes(try capture(window).0, "至少选择一个保护对象")
+        assertExcludes(try capture(window).0, "至少选择 1 个保护对象")
         try clickLabel("保存并重新检测", in: window)
         try await waitUntil("corrected settings save") { !model.state.settings.protectCLI }
         XCTAssertEqual(model.state.settings.country, "XK")
@@ -944,7 +1029,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         settings.auditPolicy.customReputationURL = savedURL
         XCTAssertTrue(model.saveSettings(settings))
         XCTAssertTrue(model.saveCustomAPIKey(savedKey, for: savedURL))
-        model.notice = ""
+        model.clearNotice()
         let window = try await hostInWindow(
             MoriView(model: model, initialPage: .settings), width: 1080, height: 800
         )
@@ -995,21 +1080,23 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         let (model, _) = try makeFixtureModel(transport: .tunnel(["utun4"]))
         defer { model.cancelAudit() }
 
-        model.simulate("本机规则阻断")
-        let (testsText, _) = try await renderInWindow(
-            MoriView(model: model, initialPage: .tests),
-            width: 1080, height: 800, scheme: .light
-        )
-        for drill in ["网络超时", "多站点出口不一致", "出口位于受限地区", "IP 不匹配", "代理中断", "本机规则阻断"] {
+        let window = try await hostInWindow(MoriView(model: model, initialPage: .tests), width: 1080, height: 800)
+        defer { window.close() }
+        assertContains(try capture(window).0, "选择上方场景查看模拟结果")
+        try clickLabel("网卡 DNS 异常", in: window)
+        let (testsText, _) = try capture(window)
+        assertContains(testsText, "场景：网卡 DNS 异常")
+        try assertWindowPhrase("运行中：停止 Claude 并锁定", firstCapture: testsText, in: window)
+        for drill in ["网络超时", "多站点出口不一致", "出口位于受限地区", "出口 IP 不匹配", "代理中断", "网卡 DNS 异常"] {
             assertContains(testsText, drill)
         }
-        assertContains(testsText, "测试真实急停")
+        assertContains(testsText, "执行急停测试")
         assertContains(testsText, "已解锁")
         for removed in ["L1", "L2", "Decision.", "fail-closed", "ECONNREFUSED"] {
             assertExcludes(testsText, removed)
         }
-        model.simulate("多站点出口不一致")
-        XCTAssertTrue(model.simulationOutput.contains { $0.contains("触发急停") })
+        model.simulate(.multiTargetMismatch)
+        XCTAssertTrue(model.simulationOutput.contains { $0.contains("停止 Claude 并锁定") })
 
         // Events page: 5 filter pills + real category filtering + IP masking
         model.record("检测到出口 8.8.4.4 切换测试", category: .gate, level: .warn)
@@ -1027,6 +1114,166 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         assertExcludes(eventsText, "策略更新条目仅在策略分类可见")
         assertExcludes(eventsText, "审计基线条目仅在审计分类可见")
         assertExcludes(eventsText, "8.8.4.4")
+    }
+
+    @MainActor
+    func testFourCadencesAndManualChecksInMainWindow() async throws {
+        let (model, _) = try makeFixtureModel()
+        let window = try await hostInWindow(MoriView(model: model, initialPage: .environmentGate), width: 1080, height: 800)
+        defer { window.close() }
+        let top = try capture(window).0
+        for title in ["国内出口", "本地参考", "Cloudflare 出口", "Claude 出口", "待检测"] { assertContains(top, title) }
+        assertExcludes(top, "等待检测")
+
+        let cases: [(CheckID, String)] = [
+            (.netTransport, "每 2 秒"), (.egressCountry, "每 10 秒检查"),
+            (.leakNICDNS, "每 60 秒，切换网络或唤醒时复检"), (.ipTrustScore, "每 10 分钟，切换网络或换 IP 时复检"),
+        ]
+        for (id, cadence) in cases {
+            model.navigateToGate(checkID: id)
+            try await Task.sleep(for: .milliseconds(350))
+            let text = try capture(window).0
+            assertContains(text, id.title)
+            if id == .ipTrustScore {
+                assertContains(text, "检查方式：仅手动检测")
+                assertContains(text, "当前仅提醒")
+                assertContains(text, cadence)
+                try assertWindowPhrase("设为阻断后（\(cadence)）", firstCapture: text, in: window)
+                assertExcludes(text, "自动检查")
+                model.updateCheckAction(.block, for: id)
+                let switched = try capture(window).0
+                assertContains(switched, "自动检查：\(cadence)")
+                assertExcludes(switched, "仅手动检测")
+            } else {
+                assertContains(text, "自动检查：\(cadence)")
+                try assertWindowPhrase("触发阻断", firstCapture: text, in: window)
+                assertContains(text, "停止 Claude 并锁定")
+                assertExcludes(text, "仅手动检测")
+            }
+        }
+        model.startFullAudit(forceRefresh: true)
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+        model.navigateToGate(checkID: .leakNICDNS)
+        try await Task.sleep(for: .milliseconds(350))
+        let nic = try capture(window).0
+        for label in ["静态 DNS", "当前生效 DNS", "Wi-Fi", "USB LAN", "已停用"] { assertContains(nic, label) }
+        model.clearExitHistory()
+        let scroll = try XCTUnwrap(scrollView(in: XCTUnwrap(window.contentView)))
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: try XCTUnwrap(scroll.documentView).bounds.height - scroll.documentVisibleRect.height))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let bottom = try capture(window).0
+        for expected in ["最近出口记录", "清空记录", "还没有出口记录"] { assertContains(bottom, expected) }
+    }
+
+    @MainActor
+    func testOverviewActionsAndConfirmationSheets() async throws {
+        let (model, _) = try makeFixtureModel()
+        let window = try await hostInWindow(MoriView(model: model), width: 1080, height: 900)
+        defer { window.close() }
+        let overview = try capture(window).0
+        for label in ["保护未开启", "未获取", "重新检测"] { assertContains(overview, label) }
+        try clickLabel("隐藏 IP", in: window)
+        assertContains(try capture(window).0, "已隐藏 IP")
+
+        func confirm(_ title: String, action: String, consequence: String, submit: Bool = false) async throws {
+            try await waitUntil { window.attachedSheet != nil }
+            let text = try await sheetText(in: window)
+            assertContains(text.ocr, title)
+            assertContains(text.ocr, String(consequence.prefix(8)))
+            XCTAssertTrue(text.labels.contains(title), text.labels.description)
+            XCTAssertTrue(text.labels.contains { $0.contains(consequence) }, text.labels.description)
+            XCTAssertEqual(Set(text.buttons.filter { !$0.isEmpty }), ["取消", action])
+            try pressAlertButton(submit ? action : "取消", in: window)
+            try await waitUntil { window.attachedSheet == nil }
+        }
+
+        try clickLabel("启用保护", in: window)
+        try await confirm("启用保护？", action: "启用保护", consequence: "网络超时不会关闭已运行的窗口", submit: true)
+        XCTAssertTrue(model.state.enabled)
+        try clickLabel("暂停保护", in: window)
+        try await confirm("暂停保护？", action: "暂停保护", consequence: "已有锁定仍会保留")
+        try clickLabel("保护测试", in: window, sidebar: true)
+        try clickLabel("执行急停测试", in: window)
+        try await confirm("执行真实急停测试？", action: "执行测试", consequence: "请先保存工作")
+
+        let quit = MoriApp.quitAlert()
+        quit.beginSheetModal(for: window, completionHandler: { _ in })
+        try await confirm("退出 Mori？", action: "退出", consequence: "退出后将停止监控与保护")
+        XCTAssertNil(model.state.lockedReason)
+    }
+
+    @MainActor
+    func testDiagnosticsPreviewCopyAndExportFailure() async throws {
+        let (model, directory) = try makeFixtureModel()
+        let json = try model.exportDiagnosticsJSON(appVersion: "1")
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let sheet = MoriDiagnosticsPreviewSheet(exportResult: .success(json), pasteboard: board,
+                                                chooseExportURL: { directory })
+        let window = try await hostInWindow(sheet, width: 660, height: 500)
+        defer { window.close() }
+        try clickLabel("复制报告", in: window)
+        assertContains(try capture(window).0, "已复制")
+        XCTAssertEqual(board.string(forType: .string), json)
+        try clickLabel("导出文件", in: window)
+        assertContains(try capture(window).0, "保存失败，请检查文件夹权限后重试")
+
+        let broken = MoriDiagnosticsPreviewSheet(exportResult: .failure(POSIXError(.EIO)))
+        let text = try await renderInWindow(broken, width: 660, height: 320).0
+        assertContains(text, "生成诊断报告失败，请重新检测后再试")
+        assertExcludes(text, "Input/output error")
+        assertExcludes(text, "已隐藏公网 IP 和密钥")
+    }
+
+    @MainActor
+    func testInvalidRegionAndPinnedIPMessagesInSettings() async throws {
+        let (model, _) = try makeFixtureModel()
+        var settings = model.state.settings
+        settings.pinEnabled = true
+        settings.pinnedIP = "8.8.4.4"
+        XCTAssertTrue(model.saveSettings(settings))
+        model.clearNotice()
+        let window = try await hostInWindow(MoriView(model: model, initialPage: .settings), width: 1080, height: 1220)
+        defer { window.close() }
+        window.makeKey()
+        try clickLabel("8.8.4.4", in: window)
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.insertText("127.0.0.1", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        assertContains(try capture(window).0, "请填写公网 IP，不能使用本机、局域网或代理虚拟地址")
+        XCTAssertEqual(model.state.settings.pinnedIP, "8.8.4.4")
+
+        // The picker already excludes restricted regions. Exercise validation at the save boundary as well.
+        settings.country = "HK"
+        XCTAssertFalse(model.saveSettings(settings))
+        try await waitUntil { window.attachedSheet != nil }
+        assertContains(try await sheetText(in: window).ocr, "香港（HK）为受限地区，请选择其他地区")
+        try pressAlertButton("知道了", in: window)
+    }
+
+    @MainActor
+    func testSavedEventsAndEmptyCategoriesInWindow() async throws {
+        let (model, directory) = try makeFixtureModel()
+        let oldMessage = "尚不能解除锁定：启动许可与当前保护规则的指纹不一致"
+        let oldEvent = MoriEvent(text: oldMessage, category: .gate, level: .fail)
+        let stored = try JSONEncoder().encode([oldEvent])
+        let historyDirectory = directory.appendingPathComponent("legacy")
+        try FileManager.default.createDirectory(at: historyDirectory, withIntermediateDirectories: false)
+        let historyURL = historyDirectory.appendingPathComponent("events.json")
+        try stored.write(to: historyURL)
+        let savedModel = MoriModel(store: StateStore(directory: historyDirectory), startMonitoring: false)
+        let (history, _) = try await renderInWindow(MoriView(model: savedModel, initialPage: .activity, initialEventFilter: .gate))
+        assertContains(history, "暂无法解锁：保护规则已变更")
+        XCTAssertEqual(savedModel.events.first { $0.id == oldEvent.id }?.text, oldMessage)
+        let persisted = try JSONDecoder().decode([MoriEvent].self, from: Data(contentsOf: historyURL))
+        XCTAssertEqual(persisted.first { $0.id == oldEvent.id }?.text, oldMessage)
+
+        let window = try await hostInWindow(MoriView(model: model, initialPage: .activity, initialEventFilter: .process),
+                                            width: 980, height: 720)
+        defer { window.close() }
+        assertContains(try capture(window).0, "当前分类下还没有记录")
+        model.events = []
+        try clickLabel("全部", in: window)
+        assertContains(try capture(window).0, "还没有事件记录")
     }
 
     @MainActor
@@ -1059,8 +1306,8 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         )
         assertContains(blockedText, "阻断项 \(model.auditReport.blockingPassCount)/\(model.auditReport.blockingTotalCount) 通过")
         assertContains(blockedText, "已锁定")
-        assertContains(blockedText, "本机网卡 DNS")
-        assertContains(blockedText, "重新检查并解锁")
+        assertContains(blockedText, "网卡 DNS")
+        assertContains(blockedText, "检查并解锁")
         assertExcludes(blockedText, "多站点出口一致性")
     }
 }
