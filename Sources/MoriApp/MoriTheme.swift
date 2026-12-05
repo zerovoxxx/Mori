@@ -76,6 +76,8 @@ struct MoriPalette {
     let passBorder: Color
 
     let warn: Color
+    let warnSolid: Color
+    let warnHover: Color
     let warnBg: Color
     let warnBorder: Color
 
@@ -84,6 +86,14 @@ struct MoriPalette {
     let failHover: Color
     let failBg: Color
     let failBorder: Color
+
+    let dialogBg: Color
+    let dialogFooterBg: Color
+    let dialogBorder: Color
+    let dialogScrim: Color
+    let dialogTopHighlight: Color
+    let calloutFailText: Color
+    let calloutWarnText: Color
 
     let unknown: Color
     let unknownBg: Color
@@ -148,6 +158,8 @@ struct MoriPalette {
         passBg: moriHex(0xE7F6F0),
         passBorder: moriHex(0xBFE5D6),
         warn: moriHex(0x9F5B00),
+        warnSolid: moriHex(0x9F5B00),
+        warnHover: moriHex(0x854B00),
         warnBg: moriHex(0xFEF4E4),
         warnBorder: moriHex(0xF3D5A5),
         fail: moriHex(0xBF262D),
@@ -155,6 +167,13 @@ struct MoriPalette {
         failHover: moriHex(0xA81F25),
         failBg: moriHex(0xFDECED),
         failBorder: moriHex(0xF4BEC1),
+        dialogBg: moriHex(0xFFFFFF),
+        dialogFooterBg: moriHex(0xF8FAF9),
+        dialogBorder: moriHex(0xD5DFDC),
+        dialogScrim: moriRGBA(18, 32, 28, 0.22),
+        dialogTopHighlight: Color.clear,
+        calloutFailText: moriHex(0xBF262D),
+        calloutWarnText: moriHex(0x985600),
         unknown: moriHex(0x5F43A8),
         unknownBg: moriHex(0xF2EEFC),
         unknownBorder: moriHex(0xD5C9F3),
@@ -215,6 +234,8 @@ struct MoriPalette {
         passBg: moriRGBA(56, 202, 152, 0.15),
         passBorder: moriRGBA(56, 202, 152, 0.30),
         warn: moriHex(0xF2AE42),
+        warnSolid: moriHex(0xA66408),
+        warnHover: moriHex(0x8E5406),
         warnBg: moriRGBA(242, 174, 66, 0.16),
         warnBorder: moriRGBA(242, 174, 66, 0.32),
         fail: moriHex(0xF46C71),
@@ -222,6 +243,13 @@ struct MoriPalette {
         failHover: moriHex(0xB22930),
         failBg: moriRGBA(244, 108, 113, 0.16),
         failBorder: moriRGBA(244, 108, 113, 0.34),
+        dialogBg: moriHex(0x232E2A),
+        dialogFooterBg: moriHex(0x1B2421),
+        dialogBorder: moriHex(0x33433D),
+        dialogScrim: moriRGBA(6, 10, 9, 0.56),
+        dialogTopHighlight: moriRGBA(234, 241, 238, 0.06),
+        calloutFailText: moriHex(0xFCA5A8),
+        calloutWarnText: moriHex(0xF9C978),
         unknown: moriHex(0xB299F8),
         unknownBg: moriRGBA(178, 153, 248, 0.16),
         unknownBorder: moriRGBA(178, 153, 248, 0.34),
@@ -418,9 +446,10 @@ struct MoriPulseDot: View {
     }
 }
 
-enum MoriButtonVariant {
+enum MoriButtonVariant: Equatable, Sendable {
     case secondary
     case primary
+    case warnSolid
     case danger
     case dangerGhost
     case activeToggle
@@ -432,6 +461,7 @@ struct MoriButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
     let variant: MoriButtonVariant
     var compact: Bool = false
+    var minWidth: CGFloat? = nil
 
     func makeBody(configuration: Configuration) -> some View {
         let palette = MoriPalette.resolved(for: colorScheme)
@@ -440,8 +470,8 @@ struct MoriButtonStyle: ButtonStyle {
             .font(.system(size: compact ? 12 : 13, weight: .semibold))
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, compact ? 10 : 13)
-            .frame(height: compact ? 28 : 34)
+            .padding(.horizontal, compact ? 10 : 14)
+            .frame(minWidth: minWidth, minHeight: compact ? 28 : 34, maxHeight: compact ? 28 : 34)
             .foregroundStyle(style.fg)
             .background(style.bg, in: RoundedRectangle(cornerRadius: compact ? 7 : 8))
             .overlay(
@@ -459,6 +489,8 @@ struct MoriButtonStyle: ButtonStyle {
             return (palette.ink, pressed ? palette.sheetBg : palette.btnBg, pressed ? palette.btnHoverBorder : palette.border)
         case .primary:
             return (.white, pressed ? palette.brandHover : palette.brandSolid, pressed ? palette.brandHover : palette.brandSolid)
+        case .warnSolid:
+            return (.white, pressed ? palette.warnHover : palette.warnSolid, pressed ? palette.warnHover : palette.warnSolid)
         case .danger:
             return (.white, pressed ? palette.failHover : palette.failSolid, pressed ? palette.failHover : palette.failSolid)
         case .dangerGhost:
@@ -500,7 +532,7 @@ struct MoriSwitchToggleStyle: ToggleStyle {
 
 struct MoriCheckPolicyControl: View {
     @Environment(\.colorScheme) private var colorScheme
-    @State private var confirmingBlock = false
+    @Environment(\.moriDialogPresenter) private var dialogPresenter
     let item: AuditCheckResult
     var compact = false
     let onChange: (ConfigurableAction) -> Void
@@ -527,7 +559,16 @@ struct MoriCheckPolicyControl: View {
                     Button {
                         if current != action {
                             if action == .block && item.id.blockingToggleNotice != nil {
-                                confirmingBlock = true
+                                let dialog = MoriDialogContent.blockCheck(item: item)
+                                if let dialogPresenter {
+                                    dialogPresenter(dialog) { onChange(.block) }
+                                } else {
+                                    DispatchQueue.main.async {
+                                        if MoriDialogPanelPresenter.runModal(content: dialog) == .primary {
+                                            onChange(.block)
+                                        }
+                                    }
+                                }
                             } else {
                                 onChange(action)
                             }
@@ -554,12 +595,6 @@ struct MoriCheckPolicyControl: View {
             .padding(compact ? 1.5 : 2)
             .background(palette.sheetBg, in: outline)
             .overlay(outline.stroke(palette.border, lineWidth: 1))
-            .alert("将「\(item.id.title)」设为阻断？", isPresented: $confirmingBlock) {
-                Button("取消", role: .cancel) {}
-                Button("设为阻断") { onChange(.block) }
-            } message: {
-                Text(item.id.blockingToggleNotice?.message ?? "")
-            }
         }
     }
 }

@@ -39,13 +39,14 @@ struct MoriDiagnosticsPreviewSheet: View {
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 12) {
+                MoriDialogIconBadge(tone: .neutral, icon: .document)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("诊断报告预览")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 15.5, weight: .bold))
                         .foregroundStyle(palette.ink)
                     if preview != nil {
-                        Text("已隐藏公网 IP 和密钥，可直接分享给排查人员")
-                            .font(.system(size: 12))
+                        Text("已隐藏公网 IP 和密钥，可直接分享")
+                            .font(.system(size: 12.5))
                             .foregroundStyle(palette.ink3)
                     }
                 }
@@ -53,7 +54,7 @@ struct MoriDiagnosticsPreviewSheet: View {
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
-            .background(palette.cardBg)
+            .background(palette.dialogBg)
 
             Rectangle()
                 .fill(palette.borderSoft)
@@ -99,7 +100,7 @@ struct MoriDiagnosticsPreviewSheet: View {
                 }
             }
             .padding(20)
-            .background(palette.cardBg)
+            .background(palette.dialogBg)
 
             Rectangle()
                 .fill(palette.borderSoft)
@@ -108,7 +109,7 @@ struct MoriDiagnosticsPreviewSheet: View {
             HStack(alignment: .center, spacing: 8) {
                 if let feedbackMessage {
                     Text(feedbackMessage)
-                        .font(.system(size: 12))
+                        .font(.system(size: 12.5))
                         .foregroundStyle(feedbackIsError ? palette.fail : palette.brand)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -116,24 +117,34 @@ struct MoriDiagnosticsPreviewSheet: View {
                 Button("复制报告") {
                     copyToPasteboard()
                 }
-                .buttonStyle(MoriButtonStyle(variant: .secondary))
+                .buttonStyle(MoriButtonStyle(variant: .secondary, minWidth: 76))
                 .disabled(jsonText.isEmpty)
 
                 Button("导出文件…") {
                     saveToDisk()
                 }
-                .buttonStyle(MoriButtonStyle(variant: .secondary))
+                .buttonStyle(MoriButtonStyle(variant: .secondary, minWidth: 76))
                 .disabled(jsonText.isEmpty)
 
                 Button("完成") { dismiss() }
-                    .buttonStyle(MoriButtonStyle(variant: .primary))
+                    .buttonStyle(MoriButtonStyle(variant: .primary, minWidth: 76))
+                    .keyboardShortcut(.defaultAction)
+            }
+            .background {
+                Button("") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .focusable(false)
+                    .frame(width: 0, height: 0)
+                    .opacity(0)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
-            .background(palette.headerBg)
+            .background(palette.dialogFooterBg)
         }
         .frame(width: 660)
-        .background(palette.cardBg)
+        .background(palette.dialogBg)
+        .onExitCommand { dismiss() }
     }
 
     private func copyToPasteboard() {

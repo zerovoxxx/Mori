@@ -46,9 +46,7 @@ struct MoriView: View {
     @State private var eventFilter: MoriEventFilter
     @State private var selectedDrill: MoriSimulationScenario?
     @State private var diagnosticsSnapshot: MoriDiagnosticsSnapshot?
-    @State private var confirmEnable = false
-    @State private var confirmPause = false
-    @State private var confirmRealTest = false
+    @State private var activeConfirmation: MoriDialogRequest?
 
     private static let appVersion: String? = {
         let key = "CFBundleShortVersionString"
@@ -124,82 +122,142 @@ struct MoriView: View {
     var body: some View {
         let palette = MoriPalette.resolved(for: colorScheme)
 
-        HStack(spacing: 0) {
-            sidebar(palette: palette)
+        let hasDialog = activeConfirmation != nil || model.noticeDialog != nil
 
-            Rectangle()
-                .fill(palette.border)
-                .frame(width: 1)
-
-            VStack(alignment: .leading, spacing: 0) {
-                pageHeader(palette: palette)
+        ZStack {
+            HStack(spacing: 0) {
+                sidebar(palette: palette)
 
                 Rectangle()
-                    .fill(palette.borderSoft)
-                    .frame(height: 1)
+                    .fill(palette.border)
+                    .frame(width: 1)
 
-                ScrollViewReader { scrollProxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 14) {
-                            if let error = model.savingError {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "exclamationmark.triangle.fill")
-                                    Text(error)
-                                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 0) {
+                    pageHeader(palette: palette)
+
+                    Rectangle()
+                        .fill(palette.borderSoft)
+                        .frame(height: 1)
+
+                    ScrollViewReader { scrollProxy in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 14) {
+                                if let error = model.savingError {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "exclamationmark.triangle.fill")
+                                        Text(error)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(palette.fail)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(palette.failBg, in: RoundedRectangle(cornerRadius: 9))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 9)
+                                            .stroke(palette.failBorder, lineWidth: 1)
+                                    )
                                 }
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(palette.fail)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 10)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(palette.failBg, in: RoundedRectangle(cornerRadius: 9))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 9)
-                                        .stroke(palette.failBorder, lineWidth: 1)
-                                )
-                            }
 
-                            switch model.activePage {
-                            case .overview:
-                                overviewPage(palette: palette)
-                            case .environmentGate:
-                                EnvironmentGateView(
-                                    model: model,
-                                    onSelectScrollTarget: { anchor in
-                                        DispatchQueue.main.async {
-                                            guard model.activePage == .environmentGate else { return }
-                                            withAnimation(NSApp?.isActive == true ? .easeOut(duration: 0.22) : nil) {
-                                                scrollProxy.scrollTo(anchor, anchor: .center)
+                                switch model.activePage {
+                                case .overview:
+                                    overviewPage(palette: palette)
+                                case .environmentGate:
+                                    EnvironmentGateView(
+                                        model: model,
+                                        onSelectScrollTarget: { anchor in
+                                            DispatchQueue.main.async {
+                                                guard model.activePage == .environmentGate else { return }
+                                                withAnimation(NSApp?.isActive == true ? .easeOut(duration: 0.22) : nil) {
+                                                    scrollProxy.scrollTo(anchor, anchor: .center)
+                                                }
                                             }
                                         }
-                                    }
-                                )
-                            case .settings:
-                                settingsPage(palette: palette)
-                            case .tests:
-                                testsPage(palette: palette)
-                            case .activity:
-                                activityPage(palette: palette)
+                                    )
+                                case .settings:
+                                    settingsPage(palette: palette)
+                                case .tests:
+                                    testsPage(palette: palette)
+                                case .activity:
+                                    activityPage(palette: palette)
+                                }
+                            }
+                            .padding(.top, 16)
+                            .padding(.horizontal, 24)
+                            .padding(.bottom, 24)
+                        }
+                        .background(palette.windowBg)
+                    }
+                    .id(model.activePage)
+
+                    Rectangle()
+                        .fill(palette.borderSoft)
+                        .frame(height: 1)
+
+                    pageFooter(palette: palette)
+                }
+                .background(palette.windowBg)
+            }
+            .allowsHitTesting(!hasDialog)
+            .disabled(hasDialog)
+            .accessibilityHidden(hasDialog)
+
+            if let request = activeConfirmation {
+                MoriDialogOverlay(
+                    content: request.content,
+                    hideIP: model.hideIP,
+                    onCancel: {
+                        withAnimation(NSApp?.isActive == true ? .easeOut(duration: 0.14) : nil) {
+                            activeConfirmation = nil
+                        }
+                    },
+                    onSecondary: nil,
+                    onPrimary: {
+                        let handler = request.onConfirm
+                        withAnimation(NSApp?.isActive == true ? .easeOut(duration: 0.14) : nil) {
+                            activeConfirmation = nil
+                        }
+                        handler()
+                    }
+                )
+            } else if let noticeDialog = model.noticeDialog {
+                MoriDialogOverlay(
+                    content: noticeDialog,
+                    hideIP: model.hideIP,
+                    onCancel: nil,
+                    onSecondary: noticeDialog.jumpTarget.map { target in
+                        {
+                            model.clearNotice()
+                            switch target {
+                            case .overview:
+                                model.navigateToOverview()
+                            case .environmentGate:
+                                model.navigateToGate()
                             }
                         }
-                        .padding(.top, 16)
-                        .padding(.horizontal, 24)
-                        .padding(.bottom, 24)
+                    },
+                    onPrimary: {
+                        model.clearNotice()
                     }
-                    .background(palette.windowBg)
-                }
-                .id(model.activePage)
-
-                Rectangle()
-                    .fill(palette.borderSoft)
-                    .frame(height: 1)
-
-                pageFooter(palette: palette)
+                )
             }
-            .background(palette.windowBg)
         }
         .ignoresSafeArea(.container, edges: .top)
         .tint(palette.brand)
+        .onChange(of: hasDialog) { open in
+            if open {
+                for window in NSApplication.shared.windows where window.isVisible && window.canBecomeMain {
+                    window.makeFirstResponder(nil)
+                }
+            }
+        }
+        .environment(\.moriDialogPresenter) { content, onConfirm in
+            guard activeConfirmation == nil else { return }
+            withAnimation(NSApp?.isActive == true ? .easeOut(duration: 0.16) : nil) {
+                activeConfirmation = MoriDialogRequest(content: content, onConfirm: onConfirm)
+            }
+        }
         .onChange(of: model.activePage) { newPage in
             if newPage == .environmentGate {
                 model.enterEnvironmentGateTab()
@@ -207,29 +265,6 @@ struct MoriView: View {
         }
         .sheet(item: $diagnosticsSnapshot) { snapshot in
             MoriDiagnosticsPreviewSheet(exportResult: snapshot.result)
-        }
-        .alert("启用保护？", isPresented: $confirmEnable) {
-            Button("取消", role: .cancel) {}
-            Button("启用保护") { model.enableProtection() }
-        } message: {
-            Text("阻断项异常时，Mori 会停止 Claude 并锁定。网络超时不会关闭已运行的窗口。")
-        }
-        .alert("暂停保护？", isPresented: $confirmPause) {
-            Button("取消", role: .cancel) {}
-            Button("暂停保护", role: .destructive) { model.pauseProtection() }
-        } message: {
-            Text("暂停后仅监测网络，出现异常不再自动停止 Claude。已有锁定仍会保留。")
-        }
-        .alert("执行真实急停测试？", isPresented: $confirmRealTest) {
-            Button("取消", role: .cancel) {}
-            Button("执行测试", role: .destructive) { model.realStopTest() }
-        } message: {
-            Text("测试会立即关闭运行中的 Claude 并锁定，请先保存工作。")
-        }
-        .alert("Mori", isPresented: Binding(get: { !model.notice.isEmpty }, set: { if !$0 { model.clearNotice() } })) {
-            Button("知道了") { model.clearNotice() }
-        } message: {
-            Text(MoriTextMasker.protectionMessage(model.notice, hideIP: model.hideIP))
         }
     }
 
@@ -608,10 +643,22 @@ struct MoriView: View {
                             .disabled(model.auditRunning || model.validating)
                         }
                         if model.state.enabled {
-                            Button("暂停保护") { confirmPause = true }
+                            Button("暂停保护") {
+                                withAnimation(NSApp?.isActive == true ? .easeOut(duration: 0.16) : nil) {
+                                    activeConfirmation = MoriDialogRequest(content: .pauseProtection()) {
+                                        model.pauseProtection()
+                                    }
+                                }
+                            }
                                 .buttonStyle(MoriButtonStyle(variant: .secondary))
                         } else {
-                            Button("启用保护") { confirmEnable = true }
+                            Button("启用保护") {
+                                withAnimation(NSApp?.isActive == true ? .easeOut(duration: 0.16) : nil) {
+                                    activeConfirmation = MoriDialogRequest(content: .enableProtection()) {
+                                        model.enableProtection()
+                                    }
+                                }
+                            }
                                 .buttonStyle(MoriButtonStyle(variant: .primary))
                         }
                     }
@@ -1202,7 +1249,11 @@ struct MoriView: View {
 
                 HStack(spacing: 12) {
                     Button("执行急停测试…") {
-                        confirmRealTest = true
+                        withAnimation(NSApp?.isActive == true ? .easeOut(duration: 0.16) : nil) {
+                            activeConfirmation = MoriDialogRequest(content: .realStopTest()) {
+                                model.realStopTest()
+                            }
+                        }
                     }
                     .buttonStyle(MoriButtonStyle(variant: .danger))
                     .disabled(!model.state.enabled || model.stopping)

@@ -188,6 +188,7 @@ final class MoriModel: ObservableObject {
     @Published var events: [MoriEvent] = []
     @Published private(set) var notice = ""
     @Published private(set) var noticeIsError = false
+    @Published private(set) var noticeDialog: MoriDialogContent?
     @Published private(set) var checking = false
     @Published private(set) var stopping = false
     @Published private(set) var savingError: String?
@@ -347,7 +348,16 @@ final class MoriModel: ObservableObject {
             events = []
         } catch {
             canWriteEvents = false
-            showNotice("无法读取事件记录，原文件已保留。本次记录仅在窗口中显示。", isError: true)
+            showNotice(
+                "无法读取事件记录，原文件已保留。本次记录仅在窗口中显示。",
+                isError: true,
+                dialog: MoriDialogContent(
+                    tone: .fail,
+                    icon: .error,
+                    title: "无法读取事件记录",
+                    message: "原文件已保留，本次记录仅在窗口内显示。"
+                )
+            )
         }
 
         self.auditReport = AuditEvaluator.evaluate(settings: state.settings, snapshot: makeAuditBaseSnapshot())
@@ -364,7 +374,16 @@ final class MoriModel: ObservableObject {
                 await self?.authorizeCLI(pid: pid)
             }
         } catch {
-            showNotice("终端保护通道启动失败，重启 Mori 后再试。", isError: true)
+            showNotice(
+                "Claude Code 保护启动失败，重启应用后再试。",
+                isError: true,
+                dialog: MoriDialogContent(
+                    tone: .fail,
+                    icon: .error,
+                    title: "Claude Code 保护启动失败",
+                    message: "无法建立本地保护监听。请重启应用后再试。"
+                )
+            )
         }
         localTask = Task { [weak self] in
             while !Task.isCancelled && self != nil {
@@ -454,7 +473,17 @@ final class MoriModel: ObservableObject {
             record("已更新自定义 IP 信誉服务的密钥。", category: .policy, level: .info)
             return true
         } catch {
-            showNotice((error as? StateStoreError)?.errorDescription ?? "服务密钥保存失败，请检查目录权限后重试", isError: true)
+            let detail = (error as? StateStoreError)?.errorDescription ?? "请检查目录权限后重试。"
+            showNotice(
+                (error as? StateStoreError)?.errorDescription ?? "无法保存服务密钥，请检查目录权限后重试。",
+                isError: true,
+                dialog: MoriDialogContent(
+                    tone: .fail,
+                    icon: .error,
+                    title: "无法保存服务密钥",
+                    message: detail
+                )
+            )
             return false
         }
     }
@@ -465,7 +494,16 @@ final class MoriModel: ObservableObject {
             invalidateAuditCache()
             record("已清除自定义 IP 信誉服务的密钥。", category: .policy, level: .warn)
         } catch {
-            showNotice("服务密钥清除失败，请检查目录权限后重试", isError: true)
+            showNotice(
+                "无法清除服务密钥，请检查目录权限后重试。",
+                isError: true,
+                dialog: MoriDialogContent(
+                    tone: .fail,
+                    icon: .error,
+                    title: "无法清除服务密钥",
+                    message: "请检查目录权限后重试。"
+                )
+            )
         }
     }
 
@@ -646,13 +684,62 @@ final class MoriModel: ObservableObject {
         auditReport = updated
     }
 
-    func showNotice(_ message: String, isError: Bool = false) {
+    private static let lockTimeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm"
+        return formatter
+    }()
+
+    func showNotice(_ message: String, isError: Bool = false, dialog: MoriDialogContent? = nil) {
+        if message.isEmpty {
+            noticeDialog = nil
+        } else {
+            noticeDialog = dialog ?? Self.fallbackNoticeDialog(message: message, isError: isError)
+        }
         noticeIsError = isError
         notice = message
     }
 
     func clearNotice() {
         showNotice("")
+    }
+
+    private static func fallbackNoticeDialog(message: String, isError: Bool) -> MoriDialogContent {
+        if message == "设置已保存" {
+            return MoriDialogContent(
+                tone: .pass,
+                icon: .checkmark,
+                title: "设置已保存",
+                message: "正在重新检测出口。已有锁定仍需手动解锁。"
+            )
+        }
+        if message == "检查通过，已解锁" {
+            return MoriDialogContent(
+                tone: .pass,
+                icon: .checkmark,
+                title: "检查通过，已解锁",
+                message: "现在可以正常启动 Claude。"
+            )
+        }
+        if let separator = message.range(of: "：") {
+            let head = String(message[..<separator.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let tail = String(message[separator.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !head.isEmpty, !tail.isEmpty {
+                return MoriDialogContent(
+                    tone: isError ? .fail : .pass,
+                    icon: isError ? .error : .checkmark,
+                    title: head,
+                    message: tail
+                )
+            }
+        }
+        return MoriDialogContent(
+            tone: isError ? .fail : .pass,
+            icon: isError ? .error : .checkmark,
+            title: isError ? "操作未完成" : message,
+            message: isError ? message : ""
+        )
     }
 
     func record(_ text: String, category: MoriEventCategory = .audit, level: MoriEventLevel = .info) {
@@ -670,7 +757,16 @@ final class MoriModel: ObservableObject {
             revision += 1
             scheduleStop()
         }
-        showNotice(message, isError: true)
+        showNotice(
+            message,
+            isError: true,
+            dialog: MoriDialogContent(
+                tone: .fail,
+                icon: .error,
+                title: "无法保存保护状态",
+                message: message
+            )
+        )
         syncLiveAuditReport()
     }
 
@@ -1211,7 +1307,24 @@ final class MoriModel: ObservableObject {
         state.lockedReason = reason
         scheduleStop()
         saveObservation()
-        showNotice("保护已锁定：\(reason)", isError: true)
+        let lockNote = "\(Self.lockTimeFormatter.string(from: Date())) 锁定"
+        showNotice(
+            "保护已锁定：\(reason)",
+            isError: true,
+            dialog: MoriDialogContent(
+                tone: .fail,
+                icon: .lock,
+                title: "保护已锁定",
+                message: "已停止 Claude。请先切换代理，再点击「检查并解锁」。",
+                callout: reason,
+                calloutTone: .fail,
+                footerNote: lockNote,
+                primaryActionTitle: "知道了",
+                primaryActionVariant: .danger,
+                secondaryActionTitle: "查看详情",
+                jumpTarget: .environmentGate
+            )
+        )
         record(notice, category: .gate, level: .fail)
         NSSound.beep()
         syncLiveAuditReport()
@@ -1243,7 +1356,17 @@ final class MoriModel: ObservableObject {
 
     func enableProtection() {
         guard writer != nil, !needsRepair, savingError == nil, state.settings.validationError == nil else {
-            showNotice(savingError ?? state.settings.validationError ?? "请先修复并保存设置。", isError: true)
+            let detail = savingError ?? state.settings.validationError ?? "请先修复并保存设置。"
+            showNotice(
+                detail,
+                isError: true,
+                dialog: MoriDialogContent(
+                    tone: .fail,
+                    icon: .error,
+                    title: "暂无法启用保护",
+                    message: detail
+                )
+            )
             return
         }
         var candidate = state
@@ -1271,7 +1394,16 @@ final class MoriModel: ObservableObject {
     @discardableResult
     func saveSettings(_ settings: MoriSettings, customAPIKey: String? = nil) -> Bool {
         if let error = settings.validationError {
-            showNotice(error, isError: true)
+            showNotice(
+                error,
+                isError: true,
+                dialog: MoriDialogContent(
+                    tone: .fail,
+                    icon: .error,
+                    title: "无法保存设置",
+                    message: error
+                )
+            )
             return false
         }
         let old = state.settings
@@ -1293,7 +1425,15 @@ final class MoriModel: ObservableObject {
         processHealth = .unknown("设置已更新，正在重新检测进程")
         exit = .unknown("设置已更新，正在重新检测出口")
         invalidateAuditCache()
-        showNotice("设置已保存")
+        showNotice(
+            "设置已保存",
+            dialog: MoriDialogContent(
+                tone: .pass,
+                icon: .checkmark,
+                title: "设置已保存",
+                message: "正在重新检测出口。已有锁定仍需手动解锁。"
+            )
+        )
         record(notice, category: .policy, level: .info)
         recheck()
         return true
@@ -1304,9 +1444,18 @@ final class MoriModel: ObservableObject {
         func saveState() -> Bool {
             revokeStop()
             guard commit(candidate, repair: true) else {
-                let message = savingError ?? "无法保存设置，请检查目录权限后重试"
+                let message = savingError ?? "无法写入配置文件。请检查目录权限后重试。"
                 stateSaveError = message
-                showNotice(message, isError: true)
+                showNotice(
+                    message,
+                    isError: true,
+                    dialog: MoriDialogContent(
+                        tone: .fail,
+                        icon: .error,
+                        title: "无法保存设置",
+                        message: message
+                    )
+                )
                 scheduleStop()
                 return false
             }
@@ -1326,9 +1475,30 @@ final class MoriModel: ObservableObject {
             return saved
         } catch {
             if let stateSaveError {
-                showNotice("\(stateSaveError)\n原服务密钥恢复失败，请重新输入并保存。", isError: true)
+                showNotice(
+                    "\(stateSaveError)\n设置未保存，原服务密钥也未能恢复。请重新输入密钥后再保存。",
+                    isError: true,
+                    dialog: MoriDialogContent(
+                        tone: .fail,
+                        icon: .error,
+                        title: "无法保存服务密钥",
+                        message: "设置未保存，原服务密钥也未能恢复。请重新输入密钥后再保存。",
+                        callout: stateSaveError,
+                        calloutTone: .fail
+                    )
+                )
             } else {
-                showNotice((error as? StateStoreError)?.errorDescription ?? "服务密钥保存失败，请检查目录权限后重试", isError: true)
+                let detail = (error as? StateStoreError)?.errorDescription ?? "请检查目录权限后重试。"
+                showNotice(
+                    (error as? StateStoreError)?.errorDescription ?? "无法保存服务密钥，请检查目录权限后重试。",
+                    isError: true,
+                    dialog: MoriDialogContent(
+                        tone: .fail,
+                        icon: .error,
+                        title: "无法保存服务密钥",
+                        message: detail
+                    )
+                )
             }
             return false
         }
@@ -1483,12 +1653,34 @@ final class MoriModel: ObservableObject {
                 case .wait(let r), .trip(let r): detail = r
                 default: detail = "请确认网络、出口和应用进程已通过检测。"
                 }
-                showNotice("暂无法解锁：\(detail)", isError: true)
+                showNotice(
+                    "暂无法解锁：\(detail)",
+                    isError: true,
+                    dialog: MoriDialogContent(
+                        tone: .fail,
+                        icon: .error,
+                        title: "暂无法解锁",
+                        message: "还有阻断项未通过。修复后再点击「检查并解锁」。",
+                        callout: detail,
+                        calloutTone: .fail,
+                        secondaryActionTitle: "查看环境检测",
+                        jumpTarget: .environmentGate
+                    )
+                )
                 syncLiveAuditReport()
                 return
             }
             guard let confirmed = lastAuditSnapshot.consistency?.claude.value, confirmed.isFresh(at: Date()) else {
-                showNotice("暂无法解锁：请等待 Claude 出口重新检测。", isError: true)
+                showNotice(
+                    "暂无法解锁：正在重新检测 Claude 出口，请稍后再试。",
+                    isError: true,
+                    dialog: MoriDialogContent(
+                        tone: .fail,
+                        icon: .error,
+                        title: "暂无法解锁",
+                        message: "正在重新检测 Claude 出口，请稍后再试。"
+                    )
+                )
                 return
             }
             candidate.lastIP = confirmed.ip
@@ -1496,7 +1688,15 @@ final class MoriModel: ObservableObject {
             revision += 1
             revokeStop()
             schedulePatrol()
-            showNotice("检查通过，已解锁")
+            showNotice(
+                "检查通过，已解锁",
+                dialog: MoriDialogContent(
+                    tone: .pass,
+                    icon: .checkmark,
+                    title: "检查通过，已解锁",
+                    message: "现在可以正常启动 Claude。"
+                )
+            )
             record(notice, category: .gate, level: .pass)
             syncLiveAuditReport()
         }
@@ -1504,7 +1704,18 @@ final class MoriModel: ObservableObject {
 
     func realStopTest() {
         guard state.enabled else {
-            showNotice("请先在保护概览启用保护", isError: true)
+            showNotice(
+                "请先在「保护概览」启用保护，再执行测试。",
+                isError: true,
+                dialog: MoriDialogContent(
+                    tone: .fail,
+                    icon: .error,
+                    title: "需要先启用保护",
+                    message: "请先在「保护概览」启用保护，再执行测试。",
+                    secondaryActionTitle: "去保护概览",
+                    jumpTarget: .overview
+                )
+            )
             return
         }
         revision += 1
@@ -1526,11 +1737,29 @@ final class MoriModel: ObservableObject {
                   await Task.detached(operation: { InstallationDiscovery.validatedDesktopApplication(desktop) }).value == desktop,
                   version == revision, path == pathRevision, mayLaunch(result) else {
                 let reason: String
+                let blockedByCheck: Bool
                 switch result {
-                case .wait(let r), .trip(let r): reason = r
-                default: reason = "请检查保护状态和安装位置。"
+                case .wait(let r), .trip(let r):
+                    reason = r
+                    blockedByCheck = true
+                default:
+                    reason = "请检查保护状态和安装位置。"
+                    blockedByCheck = false
                 }
-                showNotice("无法启动 Claude Desktop：\(reason)", isError: true)
+                showNotice(
+                    "无法启动 Claude Desktop：\(reason)",
+                    isError: true,
+                    dialog: MoriDialogContent(
+                        tone: .fail,
+                        icon: .error,
+                        title: "无法启动 Claude Desktop",
+                        message: blockedByCheck ? "有阻断项未通过。修复下方问题并重新检测后再启动。" : reason,
+                        callout: blockedByCheck ? reason : nil,
+                        calloutTone: blockedByCheck ? .fail : nil,
+                        secondaryActionTitle: blockedByCheck ? "查看环境检测" : nil,
+                        jumpTarget: blockedByCheck ? .environmentGate : nil
+                    )
+                )
                 record("启动拦截（Claude Desktop）：\(reason)", category: .gate, level: .fail)
                 return
             }
@@ -1538,7 +1767,16 @@ final class MoriModel: ObservableObject {
                 _ = try await NSWorkspace.shared.openApplication(at: desktop, configuration: NSWorkspace.OpenConfiguration())
                 record("启动检查通过，已打开 Claude Desktop。", category: .gate, level: .pass)
             } catch {
-                showNotice("无法打开 Claude Desktop，请检查安装位置后重试。", isError: true)
+                showNotice(
+                    "无法打开 Claude Desktop，请检查安装位置后重试。",
+                    isError: true,
+                    dialog: MoriDialogContent(
+                        tone: .fail,
+                        icon: .error,
+                        title: "无法打开 Claude Desktop",
+                        message: "请检查安装位置后重试。"
+                    )
+                )
             }
         }
     }
@@ -1551,11 +1789,29 @@ final class MoriModel: ObservableObject {
                   let cli, let executable = Bundle.main.executableURL,
                   let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
                 let reason: String
+                let blockedByCheck: Bool
                 switch result {
-                case .wait(let r), .trip(let r): reason = r
-                default: reason = "请检查保护状态和 Claude Code 的安装位置。"
+                case .wait(let r), .trip(let r):
+                    reason = r
+                    blockedByCheck = true
+                default:
+                    reason = "请检查保护状态和 Claude Code 的安装位置。"
+                    blockedByCheck = false
                 }
-                showNotice("无法启动 Claude Code：\(reason)", isError: true)
+                showNotice(
+                    "无法启动 Claude Code：\(reason)",
+                    isError: true,
+                    dialog: MoriDialogContent(
+                        tone: .fail,
+                        icon: .error,
+                        title: "无法启动 Claude Code",
+                        message: blockedByCheck ? "有阻断项未通过。修复下方问题并重新检测后再启动。" : reason,
+                        callout: blockedByCheck ? reason : nil,
+                        calloutTone: blockedByCheck ? .fail : nil,
+                        secondaryActionTitle: blockedByCheck ? "查看环境检测" : nil,
+                        jumpTarget: blockedByCheck ? .environmentGate : nil
+                    )
+                )
                 record("启动拦截（Claude Code）：\(reason)", category: .gate, level: .fail)
                 return
             }
@@ -1569,7 +1825,16 @@ final class MoriModel: ObservableObject {
                 _ = try await NSWorkspace.shared.open([script], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
                 record("已打开终端，启动 Claude Code 前将再次检查保护状态。", category: .gate, level: .pass)
             } catch {
-                showNotice("无法打开终端，请检查系统「终端」应用是否可用。", isError: true)
+                showNotice(
+                    "无法打开终端，请检查 macOS「终端」应用是否可用。",
+                    isError: true,
+                    dialog: MoriDialogContent(
+                        tone: .fail,
+                        icon: .error,
+                        title: "无法打开终端",
+                        message: "请检查 macOS「终端」应用是否可用。"
+                    )
+                )
             }
         }
     }

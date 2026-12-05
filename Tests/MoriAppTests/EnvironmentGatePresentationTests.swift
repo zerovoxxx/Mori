@@ -350,43 +350,71 @@ final class EnvironmentGatePresentationTests: XCTestCase {
     }
 
     @MainActor
-    private func sheetText(in window: NSWindow) async throws -> (ocr: String, labels: [String], buttons: [String]) {
-        try await waitUntil { window.attachedSheet?.isVisible == true }
-        let sheet = try XCTUnwrap(window.attachedSheet)
-        let root = try XCTUnwrap(sheet.contentView)
-        root.layoutSubtreeIfNeeded()
-        sheet.display()
-        // AppKit composites alert backgrounds separately. Draw the actual fields for Vision and read the native buttons.
-        let fields = nativeControls(NSTextField.self, in: root)
-        var lines: [String] = []
-        for field in fields where !field.bounds.isEmpty {
-            let pdf = try XCTUnwrap(NSPDFImageRep(data: field.dataWithPDF(inside: field.bounds)))
-            let bitmap = try XCTUnwrap(NSBitmapImageRep(
-                bitmapDataPlanes: nil, pixelsWide: Int(ceil(pdf.size.width * 3)), pixelsHigh: Int(ceil(pdf.size.height * 3)),
-                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-            ))
-            bitmap.size = pdf.size
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-            let bounds = NSRect(origin: .zero, size: pdf.size)
-            NSColor.white.setFill()
-            NSBezierPath.fill(bounds)
-            pdf.draw(in: bounds)
-            NSGraphicsContext.restoreGraphicsState()
-            lines.append(try ocrImage(XCTUnwrap(bitmap.cgImage)))
-        }
-        let labels = fields.map(\.stringValue)
-        let buttons = nativeControls(NSButton.self, in: root).map(\.title)
-        assertCleanMoriCopy((labels + buttons).joined(separator: "\n"))
-        return (lines.joined(separator: "\n"), labels, buttons)
+    private func dialogCropRect(in window: NSWindow, size: CGSize = CGSize(width: 420, height: 280)) throws -> (crop: CGRect, originPt: CGPoint, scale: CGFloat) {
+        let host = try XCTUnwrap(window.contentView)
+        let image = try windowImage(window)
+        let scale = CGFloat(image.width) / host.bounds.width
+        let width = min(host.bounds.width, size.width)
+        let height = min(host.bounds.height, size.height)
+        let originPt = CGPoint(x: (host.bounds.width - width) / 2, y: (host.bounds.height - height) / 2)
+        let crop = CGRect(x: originPt.x * scale, y: originPt.y * scale, width: width * scale, height: height * scale)
+        return (crop, originPt, scale)
     }
 
     @MainActor
-    private func pressAlertButton(_ title: String, in window: NSWindow) throws {
-        let root = try XCTUnwrap(window.attachedSheet?.contentView)
-        let control = try XCTUnwrap(nativeControls(NSButton.self, in: root).first { $0.title == title }, "Missing alert button \(title)")
-        control.performClick(nil)
+    private func dialogText(in window: NSWindow, boxSize: CGSize = CGSize(width: 420, height: 280)) throws -> String {
+        XCTAssertNil(window.attachedSheet, "Unified Mori dialogs must render in-window rather than via native NSAlert sheets")
+        let image = try windowImage(window)
+        let (crop, _, _) = try dialogCropRect(in: window, size: boxSize)
+        let cropped = try XCTUnwrap(image.cropping(to: crop))
+        let ocr = try ocrImage(cropped)
+        assertCleanMoriCopy(ocr)
+        return ocr
+    }
+
+    @MainActor
+    private func waitUntilDialogContains(_ expected: String, in window: NSWindow, timeout: TimeInterval = 3) async throws -> String {
+        var lastOCR = ""
+        try await waitUntil("dialog contains \(expected)", timeout: timeout) {
+            let ocr = (try? self.dialogText(in: window)) ?? ""
+            lastOCR = ocr
+            return self.norm(ocr).contains(self.norm(expected))
+        }
+        return lastOCR
+    }
+
+    @MainActor
+    private func waitUntilDialogDismissed(_ excluded: String, in window: NSWindow, timeout: TimeInterval = 3) async throws {
+        try await waitUntil("dialog dismissed (\(excluded))", timeout: timeout) {
+            guard let ocr = try? self.dialogText(in: window) else { return false }
+            return !self.norm(ocr).contains(self.norm(excluded))
+        }
+    }
+
+    @MainActor
+    private func clickDialogButton(_ title: String, in window: NSWindow, boxSize: CGSize = CGSize(width: 420, height: 280)) throws {
+        let image = try windowImage(window)
+        let (crop, originPt, scale) = try dialogCropRect(in: window, size: boxSize)
+        let cropped = try XCTUnwrap(image.cropping(to: crop))
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        request.customWords = [title]
+        try VNImageRequestHandler(cgImage: cropped).perform([request])
+        let cropWidthPt = crop.width / scale
+        let cropHeightPt = crop.height / scale
+        let candidates = (request.results ?? []).filter { result in
+            result.topCandidates(1).first.map { norm($0.string).contains(norm(title)) } == true
+        }
+        // Prefer exact match in the lower action bar of the dialog card (largest y from top).
+        let exact = candidates.filter { $0.topCandidates(1).first.map { norm($0.string) == norm(title) } == true }
+        let pool = exact.isEmpty ? candidates : exact
+        let match = try XCTUnwrap(
+            pool.min(by: { $0.boundingBox.midY < $1.boundingBox.midY }),
+            "Missing dialog button \(title); observed \(request.results?.compactMap { $0.topCandidates(1).first?.string } ?? [])"
+        )
+        let x = originPt.x + match.boundingBox.midX * cropWidthPt
+        let y = originPt.y + (1 - match.boundingBox.midY) * cropHeightPt
+        try click(window, x: x, fromTop: y)
     }
 
     @MainActor
@@ -487,18 +515,19 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(90))
         let row = try textPoint(CheckID.egressIPChurn.title, in: window)
         try click(window, x: viewport.maxX - 95, fromTop: row.y)
-        try await waitUntil("confirmation sheet") { window.attachedSheet != nil }
+        let firstConfirm = try await waitUntilDialogContains("将「出口 IP 变化」设为阻断", in: window)
+        assertContains(firstConfirm, "将「出口 IP 变化」设为阻断")
         XCTAssertFalse(model.auditReport.check(.egressIPChurn)!.isBlockingStrategy)
-        try pressAlertButton("取消", in: window)
-        try await waitUntil { window.attachedSheet == nil }
+        try clickDialogButton("取消", in: window)
+        try await waitUntilDialogDismissed("将「出口 IP 变化」设为阻断", in: window)
         XCTAssertFalse(model.auditReport.check(.egressIPChurn)!.isBlockingStrategy)
         try click(window, x: viewport.maxX - 95, fromTop: row.y)
-        try await waitUntil { window.attachedSheet != nil }
-        let confirmation = try await sheetText(in: window)
-        assertContains(confirmation.ocr, "将「出口 IP 变化」设为阻断")
-        XCTAssertTrue(confirmation.buttons.contains("设为阻断"))
-        assertContains(confirmation.ocr, "手动解锁后将以当前 IP 为准")
-        try pressAlertButton("设为阻断", in: window)
+        let confirmation = try await waitUntilDialogContains("将「出口 IP 变化」设为阻断", in: window)
+        assertContains(confirmation, "设为阻断")
+        assertContains(confirmation, "手动解锁后将以当前 IP 为准")
+        assertContains(confirmation, "建议保持「告警」")
+        assertExcludes(confirmation, "Mori")
+        try clickDialogButton("设为阻断", in: window)
         try await waitUntil { model.auditReport.check(.egressIPChurn)?.isBlockingStrategy == true }
         let (warnings, _) = try capture(window)
         assertContains(warnings, "阻断策略（13）")
@@ -771,7 +800,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             width: 660, height: 500, scheme: .light
         )
         assertContains(sheetText, "诊断报告预览")
-        assertContains(sheetText, "已隐藏公网 IP 和密钥，可直接分享给排查人员")
+        assertContains(sheetText, "已隐藏公网 IP 和密钥，可直接分享")
         assertContains(sheetText, "复制报告")
         assertContains(sheetText, "完成")
         assertExcludes(sheetText, "关闭")
@@ -825,6 +854,8 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         settings.auditPolicy.customReputationURL = "https://reputation.example/check"
         settings.auditPolicy.setAction(.block, for: .leakNICDNS)
         model.saveSettings(settings)
+        XCTAssertEqual(model.noticeDialog?.title, "设置已保存")
+        model.clearNotice()
         try await waitUntil { !model.checking }
 
         let (settingsText, _) = try await renderInWindow(
@@ -967,10 +998,12 @@ final class EnvironmentGatePresentationTests: XCTestCase {
 
         let restoreStateFile = try blockStateWrites(in: dir)
         try clickLabel(save, in: window)
-        try await waitUntil("save reports a write failure") { model.savingError != nil }
-        try await waitUntil { window.attachedSheet != nil }
-        try pressAlertButton("知道了", in: window)
-        try await waitUntil { window.attachedSheet == nil }
+        try await waitUntil("save reports a write failure") { model.savingError != nil && model.noticeDialog != nil }
+        let failDialog = try dialogText(in: window)
+        assertContains(failDialog, "无法保存设置")
+        assertExcludes(failDialog, "Mori")
+        try clickDialogButton("知道了", in: window)
+        try await waitUntil { model.noticeDialog == nil }
         assertContains(try capture(window).0, "有未保存项")
         XCTAssertEqual(model.state.settings.country, "JP")
 
@@ -979,9 +1012,13 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         try clickLabel(save, in: window)
         try await waitUntil("retry persists the draft") { model.state.settings.country == "SG" }
         try await waitUntil("successful save triggers another exit check") { exitProbes.value > previousProbeCount }
-        try await waitUntil { window.attachedSheet != nil }
-        try pressAlertButton("知道了", in: window)
-        try await waitUntil { window.attachedSheet == nil }
+        try await waitUntil { model.noticeDialog != nil }
+        let savedDialog = try dialogText(in: window)
+        assertContains(savedDialog, "设置已保存")
+        assertContains(savedDialog, "正在重新检测出口")
+        assertExcludes(savedDialog, "Mori")
+        try clickDialogButton("知道了", in: window)
+        try await waitUntil { model.noticeDialog == nil }
         XCTAssertEqual(try StateStore(directory: dir).load().settings.country, "SG")
         XCTAssertEqual(model.state.settings.auditPolicy.configurableAction(for: check), action)
         assertExcludes(try capture(window).0, "有未保存项")
@@ -1066,10 +1103,9 @@ final class EnvironmentGatePresentationTests: XCTestCase {
 
         let restoreStateFile = try blockStateWrites(in: dir)
         try clickLabel("保存并重新检测", in: window)
-        try await waitUntil("save reports a write failure") { model.savingError != nil }
-        try await waitUntil { window.attachedSheet != nil }
-        try pressAlertButton("知道了", in: window)
-        try await waitUntil { window.attachedSheet == nil }
+        try await waitUntil("save reports a write failure") { model.savingError != nil && model.noticeDialog != nil }
+        try clickDialogButton("知道了", in: window)
+        try await waitUntil { model.noticeDialog == nil }
         XCTAssertEqual(model.state.settings.auditPolicy.customReputationURL, savedURL)
         XCTAssertEqual(secretStore.loadKey(for: savedURL), savedKey)
         XCTAssertNil(secretStore.loadKey(for: newURL))
@@ -1186,19 +1222,18 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         assertContains(try capture(window).0, "已隐藏 IP")
 
         func confirm(_ title: String, action: String, consequence: String, submit: Bool = false) async throws {
-            try await waitUntil { window.attachedSheet != nil }
-            let text = try await sheetText(in: window)
-            assertContains(text.ocr, title)
-            assertContains(text.ocr, String(consequence.prefix(8)))
-            XCTAssertTrue(text.labels.contains(title), text.labels.description)
-            XCTAssertTrue(text.labels.contains { $0.contains(consequence) }, text.labels.description)
-            XCTAssertEqual(Set(text.buttons.filter { !$0.isEmpty }), ["取消", action])
-            try pressAlertButton(submit ? action : "取消", in: window)
-            try await waitUntil { window.attachedSheet == nil }
+            let ocr = try await waitUntilDialogContains(title, in: window)
+            assertContains(ocr, title)
+            assertContains(ocr, String(consequence.prefix(8)))
+            assertContains(ocr, "取消")
+            assertContains(ocr, action)
+            assertExcludes(ocr, "Mori")
+            try clickDialogButton(submit ? action : "取消", in: window)
+            try await waitUntilDialogDismissed(title, in: window)
         }
 
         try clickLabel("启用保护", in: window)
-        try await confirm("启用保护？", action: "启用保护", consequence: "网络超时不会关闭已运行的窗口", submit: true)
+        try await confirm("启用保护？", action: "启用保护", consequence: "网络超时不会关闭已打开的窗口", submit: true)
         XCTAssertTrue(model.state.enabled)
         try clickLabel("暂停保护", in: window)
         try await confirm("暂停保护？", action: "暂停保护", consequence: "已有锁定仍会保留")
@@ -1206,10 +1241,136 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         try clickLabel("执行急停测试", in: window)
         try await confirm("执行真实急停测试？", action: "执行测试", consequence: "请先保存工作")
 
-        let quit = MoriApp.quitAlert()
-        quit.beginSheetModal(for: window, completionHandler: { _ in })
-        try await confirm("退出 Mori？", action: "退出", consequence: "退出后将停止监控与保护")
+        let quitContent = MoriApp.quitDialogContent()
+        XCTAssertEqual(quitContent.title, "退出应用？")
+        XCTAssertFalse(quitContent.title.contains("Mori"))
+        XCTAssertTrue(quitContent.isDestructive)
+        let quitText = try await renderInWindow(
+            MoriDialogCard(content: quitContent, onCancel: {}, onPrimary: {}),
+            width: 480, height: 240
+        ).0
+        assertContains(quitText, "退出应用？")
+        assertContains(quitText, "退出后将停止保护")
+        assertContains(quitText, "取消")
+        assertContains(quitText, "退出")
+        assertExcludes(quitText, "Mori")
         XCTAssertNil(model.state.lockedReason)
+    }
+
+    @MainActor
+    func testUnifiedGlobalDialogCopyMaskingJumpAndPanelShortcuts() async throws {
+        let (model, _) = try makeFixtureModel()
+        model.hideIP = true
+        let window = try await hostInWindow(MoriView(model: model, initialPage: .overview), width: 1080, height: 800)
+        defer { window.close() }
+
+        // 1. Real model-generated locked notice dialog (via fallback & explicit structured notice):
+        //    no "Mori" title, masks public IP in callout & title, jump button opens Environment Gate.
+        model.showNotice("出口 198.51.100.24 已更新", isError: false)
+        XCTAssertEqual(model.noticeDialog?.title, "出口 198.51.100.24 已更新")
+        let maskedTitleOCR = try await waitUntilDialogContains("已更新", in: window)
+        assertExcludes(maskedTitleOCR, "198.51.100.24")
+        assertExcludes(maskedTitleOCR, "Mori")
+        model.clearNotice()
+
+        model.showNotice(
+            "保护已锁定：出口 198.51.100.24 位于受限地区（CN），与目标地区 SG 不一致",
+            isError: true,
+            dialog: MoriDialogContent(
+                tone: .fail,
+                icon: .lock,
+                title: "保护已锁定",
+                message: "已停止 Claude。请先切换代理，再点击「检查并解锁」。",
+                callout: "出口 198.51.100.24 位于受限地区（CN），与目标地区 SG 不一致",
+                calloutTone: .fail,
+                footerNote: "10:34 锁定",
+                primaryActionTitle: "知道了",
+                primaryActionVariant: .danger,
+                secondaryActionTitle: "查看详情",
+                jumpTarget: .environmentGate
+            )
+        )
+        let lockedOCR = try await waitUntilDialogContains("保护已锁定", in: window)
+        assertContains(lockedOCR, "保护已锁定")
+        assertContains(lockedOCR, "请先切换代理")
+        assertContains(lockedOCR, "10:34 锁定")
+        assertContains(lockedOCR, "查看详情")
+        assertContains(lockedOCR, "知道了")
+        assertExcludes(lockedOCR, "Mori")
+        assertExcludes(lockedOCR, "198.51.100.24")
+
+        try clickDialogButton("查看详情", in: window)
+        try await waitUntil("jump button clears notice and opens environment gate") {
+            model.noticeDialog == nil && model.activePage == .environmentGate
+        }
+
+        // 2. Real MoriModel launchDesktop when installation is missing does not falsely claim blocking check failure.
+        model.launchDesktop()
+        try await waitUntil("launchDesktop reports notice") { model.noticeDialog != nil }
+        XCTAssertEqual(model.noticeDialog?.title, "无法启动 Claude Desktop")
+        XCTAssertFalse(model.noticeDialog?.title.contains("Mori") ?? true)
+        model.clearNotice()
+
+        // 3. Dark mode dialog card renders cleanly with zero "Mori" title.
+        let darkCard = MoriDialogCard(content: .quitApplication(), onCancel: {}, onPrimary: {})
+            .environment(\.colorScheme, .dark)
+        let darkWindow = try await hostInWindow(darkCard, width: 480, height: 240)
+        darkWindow.appearance = NSAppearance(named: .darkAqua)
+        defer { darkWindow.close() }
+        try await Task.sleep(for: .milliseconds(120))
+        let darkOCR = try capture(darkWindow).0
+        assertContains(darkOCR, "退出应用？")
+        assertContains(darkOCR, "退出")
+        assertExcludes(darkOCR, "Mori")
+
+        // 4. Standalone MoriDialogPanel level, real NSEvent keyboard safety, and re-entrancy guard.
+        func makeKeyEvent(keyCode: UInt16, characters: String) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: 0, context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                isARepeat: false, keyCode: keyCode
+            ))
+        }
+
+        var destructiveOutcome: MoriDialogResult?
+        let destructivePanel = MoriDialogPanelPresenter.makePanel(content: .quitApplication()) { outcome in
+            destructiveOutcome = outcome
+        }
+        defer { destructivePanel.close() }
+        XCTAssertEqual(destructivePanel.level, .modalPanel, "Standalone dialog must remain at .modalPanel level")
+        XCTAssertNil(destructivePanel.onReturn, "Destructive panel must not confirm on Return")
+        destructivePanel.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        destructivePanel.keyDown(with: try makeKeyEvent(keyCode: 76, characters: "\r"))
+        XCTAssertNil(destructiveOutcome, "Return / Keypad Enter must not trigger destructive quit")
+        destructivePanel.keyDown(with: try makeKeyEvent(keyCode: 53, characters: "\u{1b}"))
+        XCTAssertEqual(destructiveOutcome, .cancel)
+
+        var enableOutcome: MoriDialogResult?
+        let enablePanel = MoriDialogPanelPresenter.makePanel(content: .enableProtection()) { outcome in
+            enableOutcome = outcome
+        }
+        defer { enablePanel.close() }
+        XCTAssertEqual(enablePanel.level, .modalPanel)
+        enablePanel.keyDown(with: try makeKeyEvent(keyCode: 36, characters: "\r"))
+        XCTAssertEqual(enableOutcome, .primary)
+
+        var noticeOutcome: MoriDialogResult?
+        let noticePanel = MoriDialogPanelPresenter.makePanel(
+            content: MoriDialogContent(tone: .pass, icon: .checkmark, title: "设置已保存", message: "正在重新检测出口。")
+        ) { outcome in
+            noticeOutcome = outcome
+        }
+        defer { noticePanel.close() }
+        noticePanel.keyDown(with: try makeKeyEvent(keyCode: 53, characters: "\u{1b}"))
+        XCTAssertEqual(noticeOutcome, .primary)
+
+        // 5. Re-entrancy guard blocks nested runModal immediately while an active panel exists.
+        MoriDialogPanelPresenter.withSimulatedActivePanel(destructivePanel) {
+            XCTAssertTrue(MoriDialogPanelPresenter.isPresenting)
+            let nested = MoriDialogPanelPresenter.runModal(content: .pauseProtection())
+            XCTAssertEqual(nested, .cancel)
+        }
+        XCTAssertFalse(MoriDialogPanelPresenter.isPresenting)
     }
 
     @MainActor
@@ -1255,9 +1416,13 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         // The picker already excludes restricted regions. Exercise validation at the save boundary as well.
         settings.country = "HK"
         XCTAssertFalse(model.saveSettings(settings))
-        try await waitUntil { window.attachedSheet != nil }
-        assertContains(try await sheetText(in: window).ocr, "香港（HK）为受限地区，请选择其他地区")
-        try pressAlertButton("知道了", in: window)
+        let validationOCR = try await waitUntilDialogContains("无法保存设置", in: window)
+        XCTAssertFalse(window.firstResponder is NSTextView, "Opening modal dialog must resign background TextField focus")
+        assertContains(validationOCR, "无法保存设置")
+        assertContains(validationOCR, "香港（HK）为受限地区，请选择其他地区")
+        assertExcludes(validationOCR, "Mori")
+        try clickDialogButton("知道了", in: window)
+        try await waitUntil { model.noticeDialog == nil }
     }
 
     @MainActor

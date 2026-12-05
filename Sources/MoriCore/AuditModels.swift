@@ -212,7 +212,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
 
     public var blockingToggleNotice: BlockingToggleNotice? {
         switch self {
-        case .egressConsistency: return .dynamicIP("动态或共享线路可能同时有多个出口 IP。测到不一致时会停止 Claude 并锁定。")
+        case .egressConsistency: return .dynamicIP("共享或动态代理可能出现多个出口 IP，不一致时会停止 Claude 并锁定。")
         case .egressIPChurn: return .dynamicIP("出口 IP 变化时会立即停止 Claude 并锁定。手动解锁后将以当前 IP 为准。")
         case .egressEcosystem: return .heavy("需要连接 3 个服务站点和状态页，最长约 6 秒。运行中连续 2 次不可达时会停止 Claude 并锁定。")
         case .ipTrustScore, .ipRiskFlags: return .heavy("启动和换 IP 时需要等待信誉服务响应，最长约 10 秒。")
@@ -220,7 +220,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .leakDNS: return .heavy("需要测试实际处理域名请求的 DNS 服务器所在地区，约需 1.5–3 秒。")
         case .leakWebRTCUDP: return .heavy("需要测试 UDP 出口，如果代理禁用了 UDP，可能等待约 4 秒。")
         case .fpHostDevice: return .heavy("读取本机硬件和字体耗时稍长，检测到虚拟机或常见中文字体时会停止 Claude 并锁定。")
-        case .fpBrowserRender: return .heavy("需要启动内置浏览器环境进行测试，约需 1–8 秒。")
+        case .fpBrowserRender: return .heavy("启动和切换网络时会自动检测浏览器环境，每次约需 1–8 秒。")
         default: return nil
         }
     }

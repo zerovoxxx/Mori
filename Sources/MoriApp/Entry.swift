@@ -72,39 +72,22 @@ struct MoriApp: App {
     }
 
     private func confirmToggleProtection() {
-        NSApplication.shared.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
         if model.state.enabled {
-            alert.messageText = "暂停保护？"
-            alert.informativeText = "暂停后仅监测网络，出现异常不再自动停止 Claude。已有锁定仍会保留。"
-            alert.addButton(withTitle: "取消")
-            alert.addButton(withTitle: "暂停保护")
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            guard MoriDialogPanelPresenter.runModal(content: .pauseProtection(), hideIP: model.hideIP) == .primary else { return }
             model.pauseProtection()
         } else {
-            alert.messageText = "启用保护？"
-            alert.informativeText = "阻断项异常时，Mori 会停止 Claude 并锁定。网络超时不会关闭已运行的窗口。"
-            alert.addButton(withTitle: "取消")
-            alert.addButton(withTitle: "启用保护")
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            guard MoriDialogPanelPresenter.runModal(content: .enableProtection(), hideIP: model.hideIP) == .primary else { return }
             model.enableProtection()
         }
     }
 
-    static func quitAlert() -> NSAlert {
-        let alert = NSAlert()
-        alert.messageText = "退出 Mori？"
-        alert.informativeText = "退出后将停止监控与保护，已打开的 Claude 不受影响。已有锁定下次打开仍需手动解锁。"
-        alert.addButton(withTitle: "取消")
-        alert.addButton(withTitle: "退出")
-        return alert
+    static func quitDialogContent() -> MoriDialogContent {
+        .quitApplication()
     }
 
     private func confirmQuit() {
         if model.state.enabled {
-            NSApplication.shared.activate(ignoringOtherApps: true)
-            let alert = Self.quitAlert()
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            guard MoriDialogPanelPresenter.runModal(content: Self.quitDialogContent(), hideIP: model.hideIP) == .primary else { return }
         }
         model.cancelAudit()
         model.pauseProtection()
