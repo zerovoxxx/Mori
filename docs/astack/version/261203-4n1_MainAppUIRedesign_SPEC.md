@@ -9,12 +9,14 @@
 > | 文档状态 | 已完成 |
 > | 发布版本 | 未定 |
 > | 创建日期 | 2026-12-03 |
-> | 最后更新 | 2026-12-03 |
+> | 最后更新 | 2026-12-05 |
 > | 作者 | zerovoxxx |
 > | 关联文档 | 前置核心规则 SPEC：[261202-00g_UnifiedEnvironmentGate_SPEC.md](261202-00g_UnifiedEnvironmentGate_SPEC.md)；已采纳 1:1 设计稿：[dir-1.html](../../design/unified-environment-gate/design-demos/dir-1.html)；品牌与色彩规范：[brand-spec.md](../../design/unified-environment-gate/brand-spec.md)；方向确认：[direction-approved.md](../../design/unified-environment-gate/direction-approved.md)；配套状态栏 SPEC：[261203-xcm_MacOSMenuBarPopover_SPEC.md](261203-xcm_MacOSMenuBarPopover_SPEC.md) |
 > | 一句话目标 | 在保留 `261202-00g` 全部 2×2 统一门禁安全不变量的前提下，将 Mori macOS 主窗口 UI 与产品图标 1:1 复原为已定稿的「静守纸面（`dir-1.html`）」原生双栏浮卡设计，支持跟随 macOS 浅色/深色外观。 |
 
 ---
+
+2026-12-05 起，应用包和主窗口采用[「梅紫守望」应用图标](../../design/app-icon-redesign/polish-log.md#定稿)。下文记录主窗口改版时的图标设计和验收。
 
 ## 目标与非目标
 

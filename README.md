@@ -2,13 +2,13 @@
 
 [简体中文](README.md) · [English](README.en.md)
 
-<img src="assets/icon.png" width="128" alt="Mori 小锁卫士图标">
+<img src="assets/icon.png" width="128" alt="Mori 梅紫守望图标">
 
 一个面向 macOS、不绑定代理客户端的 Claude 代理守护桌面应用。包含启动前门禁、持续检测、进程急停、异常锁定和手动恢复。
 
 ## 功能
 
-- 原生 SwiftUI 主窗口与菜单栏，搭配简笔画小锁图标。
+- 原生 SwiftUI 主窗口与菜单栏。菜单栏图标的中心点显示当前保护状态。
 - 自动识别系统静态 HTTPS 代理或实际隧道路由。
 - 网络状态与进程检查状态独立展示、分别记录；进程读取失败不会覆盖网络结果，仍会阻止受管启动和解锁。
 - 出口地区匹配（硬禁 10 国受限地区 `CN/HK/MO/RU/KP/IR/SY/CU/BY/VE` 并内嵌离线 APNIC 中国大陆 IPv4 网段表），以及可选的手动指定出口 IP。

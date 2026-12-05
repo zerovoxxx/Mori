@@ -242,7 +242,7 @@ struct MoriView: View {
             // Safe breathing room for native macOS traffic lights under .hiddenTitleBar
             Spacer().frame(height: 36)
 
-            // Brand Lockup (New Forest Arch Lock Shield icon, zero legacy ACCOUNT eyebrow)
+            // Brand lockup
             HStack(spacing: 11) {
                 MoriAppIconView(size: 40)
                 VStack(alignment: .leading, spacing: 2) {
@@ -525,19 +525,7 @@ struct MoriView: View {
             // Hero Posture Card with Fronted Launch Controls
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .top, spacing: 16) {
-                    if locked {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 13)
-                                .fill(palette.failSolid)
-                                .frame(width: 54, height: 54)
-                                .shadow(color: palette.failSolid.opacity(0.30), radius: 8, y: 4)
-                            Image(systemName: "lock.fill")
-                                .font(.system(size: 24, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                    } else {
-                        MoriAppIconView(size: 54)
-                    }
+                    MoriAppIconView(size: 54, locked: locked)
 
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 9) {

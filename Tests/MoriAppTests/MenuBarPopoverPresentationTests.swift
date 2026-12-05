@@ -680,7 +680,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             XCTAssertGreaterThan(clSize.width, 55, "L1 locked compact badge must include mandatory '已锁定' label")
             assertContains(clText, "已锁定")
             XCTAssertTrue(hasColorPixel(in: clImg, predicate: { r, g, b in r > 165 && r > g + 70 && r > b + 60 }),
-                          "L1 locked badge must display high-contrast crimson arch & label (\(scheme))")
+                          "L1 locked badge must display a high-contrast crimson eye and label (\(scheme))")
 
             // With-status-text mode: verify all 5 accompanying labels
             let (lpText, _, _) = try renderStatusBarLabel(MoriStatusBarLabel(model: okModel, displayMode: .withStatusText), scheme: scheme)
@@ -1081,7 +1081,15 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
                 rect: CGRect(x: 0, y: 0, width: 22, height: 22),
                 predicate: { r, g, b in r > 200 && g > 200 && b > 200 }
             ),
-            "Arch outline must automatically draw bright strokes under .vibrantDark even when SwiftUI colorScheme is .light"
+            "The eye must automatically draw bright arcs under .vibrantDark even when SwiftUI colorScheme is .light"
+        )
+        XCTAssertTrue(
+            hasColorPixelInRegion(
+                image: vibrantCG,
+                rect: CGRect(x: 15, y: 15, width: 6, height: 6),
+                predicate: { r, g, b in g > r + 40 && g > b + 30 }
+            ),
+            "The protected status dot must sit in the center of the eye"
         )
 
         // 3. Finding #3: Closed-window inline notice strip renders & respects hideIP masking

@@ -9,12 +9,14 @@
 > | 文档状态 | 已完成 |
 > | 发布版本 | 未定 |
 > | 创建日期 | 2026-12-03 |
-> | 最后更新 | 2026-12-03 |
+> | 最后更新 | 2026-12-05 |
 > | 作者 | zerovoxxx |
 > | 关联文档 | 前置核心规则 SPEC：[261202-00g_UnifiedEnvironmentGate_SPEC.md](261202-00g_UnifiedEnvironmentGate_SPEC.md)；前置主窗口改版 SPEC：[261203-4n1_MainAppUIRedesign_SPEC.md](261203-4n1_MainAppUIRedesign_SPEC.md)；主窗口交互设计稿：[dir-1.html](../../design/unified-environment-gate/design-demos/dir-1.html)；状态栏与弹出菜单专题稿：[menubar-design.html](../../design/unified-environment-gate/design-demos/menubar-design.html)；打磨记录：[polish-log.md](../../design/unified-environment-gate/polish-log.md) |
 > | 一句话目标 | 在 macOS 顶部状态栏提供 5 态原生拱门图标与 364pt 卡片式 `MenuBarExtra`（`.window` 样式）弹出菜单，1:1 复原 `dir-1.html` 与 `menubar-design.html` 设计稿，让用户在关窗驻留态下点一下状态栏即可快速查看 22 项环境门禁检测并受管启动 Claude。 |
 
 ---
+
+2026-12-05 起，状态栏与弹出窗使用[「梅紫守望」图标](../../design/app-icon-redesign/polish-log.md#定稿)。状态栏用眼睛中心点显示保护、提醒、启动拦截和观察状态，锁定时显示带叉守望眼和「已锁定」。下文记录状态栏初版图标的设计和验收。
 
 ## 目标与非目标
 

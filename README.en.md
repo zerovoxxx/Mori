@@ -2,13 +2,13 @@
 
 [简体中文](README.md) · [English](README.en.md)
 
-<img src="assets/icon.png" width="128" alt="Mori friendly padlock icon">
+<img src="assets/icon.png" width="128" alt="Mori Apricot Watch icon">
 
 A native macOS desktop app that checks the proxy environment used by Claude without depending on a particular proxy client. It provides launch checks, continuous monitoring, process termination on confirmed faults, persistent lockout, and manual recovery.
 
 ## Features
 
-- Native SwiftUI window and menu bar, with a friendly illustrated padlock icon.
+- Native SwiftUI window and menu bar. The menu bar icon's center dot shows the current protection status.
 - Automatic detection of static system HTTPS proxies and actual tunnel routes.
 - Separate network and process-inspection status and event entries. Unavailable process inspection does not overwrite network results, but still blocks managed launching and recovery.
 - Exit-country validation (hard-blocking 10 restricted regions `CN/HK/MO/RU/KP/IR/SY/CU/BY/VE` plus an embedded offline APNIC mainland China IPv4 CIDR table) and optional manually pinned exit IP.

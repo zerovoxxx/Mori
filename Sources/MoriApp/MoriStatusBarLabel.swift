@@ -25,12 +25,8 @@ private struct MoriStatusBarCacheKey: Hashable {
     let fallbackIsDark: Bool
 }
 
-/// Renders appearance-aware vector status bar artwork for Mori's 5 runtime postures:
-/// - Uses AppKit `NSImage(size:flipped:drawingHandler:)` with `isTemplate = false` so the
-///   monochrome "Forest Arch Lock Shield" outline adapts automatically to each display's actual
-///   vibrant menu bar brightness (including Light Mode + dark wallpaper) while keeping crisp
-///   5.5pt colored semantic pips and caching the 10 static image instances across 2s polling ticks.
-/// - Renders a high-contrast crimson solid crossed arch + "已锁定" capsule for L1 Locked.
+/// Renders the Apricot Watch symbol with appearance-aware arcs and a colored status pupil.
+/// The locked posture uses a red crossed eye and keeps the "已锁定" label visible.
 enum MoriStatusBarIconRenderer {
     @MainActor
     private static var cache: [MoriStatusBarCacheKey: NSImage] = [:]
@@ -44,7 +40,7 @@ enum MoriStatusBarIconRenderer {
         }
         let image: NSImage = (kind == .l1Locked)
             ? makeLockedBadgeImage(fallbackIsDark: fallbackIsDark)
-            : makeArchIconImage(kind: kind, fallbackIsDark: fallbackIsDark)
+            : makeWatchIconImage(kind: kind, fallbackIsDark: fallbackIsDark)
         cache[key] = image
         return image
     }
@@ -60,89 +56,36 @@ enum MoriStatusBarIconRenderer {
         }
     }
 
-    private static func makeArchIconImage(kind: MoriStatusBarIconKind, fallbackIsDark: Bool) -> NSImage {
+    private static func makeWatchIconImage(kind: MoriStatusBarIconKind, fallbackIsDark: Bool) -> NSImage {
         let size = NSSize(width: 18, height: 18)
         let image = NSImage(size: size, flipped: true) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let isDark = resolveMenuBarIsDark(fallbackIsDark: fallbackIsDark)
-            let archRect = CGRect(x: 0.5, y: 1.0, width: 16.0, height: 16.0)
+            let symbol = MoriWatchSymbol(rect: CGRect(origin: .zero, size: size))
 
             ctx.saveGState()
             ctx.setAllowsAntialiasing(true)
             ctx.setShouldAntialias(true)
-            // Isolate cutout erasing inside a transparency layer so CGBlendMode.clear never affects
-            // the underlying NSStatusBarButton surface.
-            ctx.beginTransparencyLayer(auxiliaryInfo: nil)
 
             let alpha: CGFloat = kind == .observing ? 0.54 : 1.0
-            let strokeColor: CGColor = isDark
-                ? cgRGBA(237, 244, 241, 1.0)
-                : cgRGBA(18, 32, 28, 1.0)
-            if alpha < 1.0 {
-                ctx.saveGState()
-                ctx.setAlpha(alpha)
-                ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-                drawOutlineArch(in: archRect, color: strokeColor, ctx: ctx)
-                ctx.endTransparencyLayer()
-                ctx.restoreGState()
-            } else {
-                drawOutlineArch(in: archRect, color: strokeColor, ctx: ctx)
-            }
-
-            let pipCenter = CGPoint(x: 14.5, y: 14.5)
-            let pipRadius: CGFloat = 2.75 // 5.5pt diameter
-            let cutoutRadius: CGFloat = kind == .observing ? 3.55 : 4.05
-
-            ctx.saveGState()
-            ctx.setBlendMode(.clear)
-            ctx.fillEllipse(in: CGRect(
-                x: pipCenter.x - cutoutRadius,
-                y: pipCenter.y - cutoutRadius,
-                width: cutoutRadius * 2,
-                height: cutoutRadius * 2
-            ))
-            ctx.restoreGState()
+            drawArcs(symbol, color: cgHex(isDark ? 0xF3EFF5 : 0x211A27, alpha: alpha), ctx: ctx)
 
             switch kind {
             case .protected:
                 ctx.setFillColor(isDark ? cgHex(0x32D09D) : cgHex(0x1A936F))
-                ctx.fillEllipse(in: CGRect(
-                    x: pipCenter.x - pipRadius,
-                    y: pipCenter.y - pipRadius,
-                    width: pipRadius * 2,
-                    height: pipRadius * 2
-                ))
+                ctx.fillEllipse(in: symbol.pupil)
             case .warning:
                 ctx.setFillColor(isDark ? cgHex(0xF5B342) : cgHex(0xDF8D14))
-                ctx.fillEllipse(in: CGRect(
-                    x: pipCenter.x - pipRadius,
-                    y: pipCenter.y - pipRadius,
-                    width: pipRadius * 2,
-                    height: pipRadius * 2
-                ))
-            case .l2Blocked:
+                ctx.fillEllipse(in: symbol.pupil)
+            case .l2Blocked, .l1Locked:
                 ctx.setFillColor(isDark ? cgHex(0xF7646A) : cgHex(0xD42E35))
-                ctx.fillEllipse(in: CGRect(
-                    x: pipCenter.x - pipRadius,
-                    y: pipCenter.y - pipRadius,
-                    width: pipRadius * 2,
-                    height: pipRadius * 2
-                ))
+                ctx.fillEllipse(in: symbol.pupil)
             case .observing:
-                let ringRadius: CGFloat = 2.15
                 ctx.setStrokeColor(isDark ? cgHex(0x8EA19A) : cgHex(0x63756F))
                 ctx.setLineWidth(1.4)
-                ctx.strokeEllipse(in: CGRect(
-                    x: pipCenter.x - ringRadius,
-                    y: pipCenter.y - ringRadius,
-                    width: ringRadius * 2,
-                    height: ringRadius * 2
-                ))
-            case .l1Locked:
-                break
+                ctx.strokeEllipse(in: symbol.pupil.insetBy(dx: 0.7, dy: 0.7))
             }
 
-            ctx.endTransparencyLayer()
             ctx.restoreGState()
             return true
         }
@@ -180,11 +123,14 @@ enum MoriStatusBarIconRenderer {
             let pillRect = CGRect(x: 0, y: 0, width: width, height: height)
             let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 5, cornerHeight: 5, transform: nil)
             ctx.addPath(pillPath)
-            ctx.setFillColor(isDark ? cgRGBA(244, 108, 113, 0.22) : cgHex(0xFDECED))
+            ctx.setFillColor(isDark ? cgHex(0xF46C71, alpha: 0.22) : cgHex(0xFDECED))
             ctx.fillPath()
 
-            let archRect = CGRect(x: padX, y: (height - iconSize) / 2.0, width: iconSize, height: iconSize)
-            drawLockedArch(in: archRect, isDark: isDark, ctx: ctx)
+            let iconRect = CGRect(x: padX, y: (height - iconSize) / 2.0, width: iconSize, height: iconSize)
+            let symbol = MoriWatchSymbol(rect: iconRect)
+            drawArcs(symbol, color: cgHex(isDark ? 0xFF797E : 0xBF262D), ctx: ctx)
+            ctx.addPath(symbol.cross)
+            ctx.strokePath()
 
             let textOrigin = CGPoint(
                 x: padX + iconSize + gap,
@@ -198,85 +144,13 @@ enum MoriStatusBarIconRenderer {
         return image
     }
 
-    private static func drawOutlineArch(in rect: CGRect, color: CGColor, ctx: CGContext) {
-        let sx = rect.width / 24.0
-        let sy = rect.height / 24.0
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
-        }
-
-        ctx.saveGState()
+    private static func drawArcs(_ symbol: MoriWatchSymbol, color: CGColor, ctx: CGContext) {
         ctx.setStrokeColor(color)
-        ctx.setFillColor(color)
-        ctx.setLineWidth(2.1 * sx)
+        ctx.setLineWidth(symbol.strokeWidth)
         ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-
-        // Outer arch silhouette
-        ctx.beginPath()
-        ctx.move(to: pt(4.5, 19.5))
-        ctx.addLine(to: pt(4.5, 11.2))
-        ctx.addArc(center: pt(12.0, 11.2), radius: 7.5 * sx, startAngle: .pi, endAngle: 0, clockwise: false)
-        ctx.addLine(to: pt(19.5, 19.5))
-        ctx.closePath()
+        ctx.addPath(symbol.upperArc)
+        ctx.addPath(symbol.lowerArc)
         ctx.strokePath()
-
-        // Inner arch gateway
-        ctx.beginPath()
-        ctx.move(to: pt(8.8, 19.5))
-        ctx.addLine(to: pt(8.8, 12.3))
-        ctx.addArc(center: pt(12.0, 12.3), radius: 3.2 * sx, startAngle: .pi, endAngle: 0, clockwise: false)
-        ctx.addLine(to: pt(15.2, 19.5))
-        ctx.strokePath()
-
-        // Center dot
-        let dotRadius = 1.5 * sx
-        let dotCenter = pt(12.0, 11.8)
-        ctx.fillEllipse(in: CGRect(
-            x: dotCenter.x - dotRadius,
-            y: dotCenter.y - dotRadius,
-            width: dotRadius * 2,
-            height: dotRadius * 2
-        ))
-        ctx.restoreGState()
-    }
-
-    private static func drawLockedArch(in rect: CGRect, isDark: Bool, ctx: CGContext) {
-        let sx = rect.width / 24.0
-        let sy = rect.height / 24.0
-        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
-        }
-
-        let fillColor = isDark ? cgHex(0xE64B52) : cgHex(0xBF262D)
-
-        ctx.saveGState()
-        ctx.setFillColor(fillColor)
-        ctx.setStrokeColor(fillColor)
-        ctx.setLineWidth(1.4 * sx)
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-
-        // Solid crimson arch
-        ctx.beginPath()
-        ctx.move(to: pt(4.5, 19.5))
-        ctx.addLine(to: pt(4.5, 11.2))
-        ctx.addArc(center: pt(12.0, 11.2), radius: 7.5 * sx, startAngle: .pi, endAngle: 0, clockwise: false)
-        ctx.addLine(to: pt(19.5, 19.5))
-        ctx.closePath()
-        ctx.drawPath(using: .fillStroke)
-
-        // White warning cross inside arch
-        ctx.setStrokeColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
-        ctx.setLineWidth(2.1 * sx)
-        ctx.setLineCap(.round)
-        ctx.beginPath()
-        ctx.move(to: pt(9.4, 13.5))
-        ctx.addLine(to: pt(14.6, 18.7))
-        ctx.move(to: pt(14.6, 13.5))
-        ctx.addLine(to: pt(9.4, 18.7))
-        ctx.strokePath()
-        ctx.restoreGState()
     }
 
     private static func cgHex(_ rgb: UInt32, alpha: CGFloat = 1.0) -> CGColor {
@@ -287,13 +161,9 @@ enum MoriStatusBarIconRenderer {
             alpha: alpha
         )
     }
-
-    private static func cgRGBA(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat) -> CGColor {
-        CGColor(srgbRed: r / 255.0, green: g / 255.0, blue: b / 255.0, alpha: a)
-    }
 }
 
-/// 5-state macOS menu bar label matching `menubar-design.html` & SPEC 261203-xcm.
+/// macOS menu bar label for all five protection postures.
 struct MoriStatusBarLabel: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: MoriModel

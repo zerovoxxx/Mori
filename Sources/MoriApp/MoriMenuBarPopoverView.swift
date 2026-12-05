@@ -221,18 +221,7 @@ struct MoriMenuBarPopoverView: View {
 
     private func layer1Header(palette: MoriPalette) -> some View {
         HStack(alignment: .center, spacing: 10) {
-            if locked {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9)
-                        .fill(palette.failSolid)
-                        .frame(width: 34, height: 34)
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-            } else {
-                MoriAppIconView(size: 34)
-            }
+            MoriAppIconView(size: 34, locked: locked)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(headerTitle)

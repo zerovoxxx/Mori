@@ -635,7 +635,7 @@ struct MoriTrustRing: View {
     }
 }
 
-private func moriHex(_ rgb: UInt32) -> Color {
+func moriHex(_ rgb: UInt32) -> Color {
     Color(
         .sRGB,
         red: Double((rgb >> 16) & 0xFF) / 255.0,
