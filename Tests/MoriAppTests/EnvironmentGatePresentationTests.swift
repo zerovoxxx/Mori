@@ -1349,4 +1349,125 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         assertContains(overviewText, "机房 IP")
         assertExcludes(overviewText, "数据中心")
     }
+
+    @MainActor
+    func testCheckRowSummaryColumnAlignsAcrossHardAndConfigurableRows() async throws {
+        let (model, _) = try makeFixtureModel()
+        defer { model.cancelAudit() }
+        model.startFullAudit(forceRefresh: true)
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+
+        let hardItem = try XCTUnwrap(model.auditReport.check(.egressCountry))
+        let configurableItem = try XCTUnwrap(model.auditReport.check(.egressConsistency))
+        XCTAssertEqual(hardItem.enforcement, .hard)
+        guard case .configurable = configurableItem.enforcement else {
+            return XCTFail("Expected egressConsistency to be configurable")
+        }
+
+        // 1. Policy controls for both .hard and .configurable must fit inside the unified trailing column width.
+        let hardControlWidth = NSHostingView(rootView: MoriCheckPolicyControl(item: hardItem) { _ in }).fittingSize.width
+        let configurableControlWidth = NSHostingView(rootView: MoriCheckPolicyControl(item: configurableItem) { _ in }).fittingSize.width
+        XCTAssertLessThanOrEqual(hardControlWidth, EnvironmentGateView.policyColumnMinWidth)
+        XCTAssertLessThanOrEqual(configurableControlWidth, EnvironmentGateView.policyColumnMinWidth)
+
+        // 2. Every check's title plus its possible inline pills must fit within titleColumnWidth without truncation.
+        for checkID in CheckID.allCases {
+            let titleHost = NSHostingView(
+                rootView: HStack(spacing: 7) {
+                    Text(checkID.title)
+                        .font(.system(size: 14, weight: .bold))
+                        .lineLimit(1)
+                        .fixedSize()
+                    if case .heavy = checkID.blockingToggleNotice {
+                        MoriPill(text: checkID.domain == .fingerprint ? "较耗时" : "需联网", tone: .neutral, compact: true)
+                    }
+                    MoriPill(text: "正在阻断", tone: .fail, compact: true)
+                }
+            )
+            XCTAssertLessThanOrEqual(
+                titleHost.fittingSize.width,
+                EnvironmentGateView.titleColumnWidth,
+                "Title + pills for \(checkID.rawValue) (\(checkID.title)) exceeds titleColumnWidth"
+            )
+        }
+
+        // 3. Render full EnvironmentGateView and verify collapsed summary column leading alignment across hard & configurable rows.
+        _ = NSApplication.shared
+        let palette = MoriPalette.resolved(for: .light)
+        let scale = 2
+
+        func renderGate(width: CGFloat) throws -> (CGImage, NSBitmapImageRep, [Range<Int>]) {
+            let renderer = ImageRenderer(
+                content: EnvironmentGateView(model: model)
+                    .padding(20)
+                    .frame(width: width)
+                    .background(palette.windowBg)
+                    .environment(\.colorScheme, .light)
+            )
+            renderer.scale = CGFloat(scale)
+            let image = try XCTUnwrap(renderer.cgImage, "Failed to render EnvironmentGateView")
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            let iconCenterX = 38 * scale
+            let iconRuns = pixelRuns(in: image, atX: iconCenterX) { pixel in
+                pixel.redComponent < 0.95 || pixel.greenComponent < 0.95 || pixel.blueComponent < 0.95
+            }.filter { $0.count >= 34 && $0.count <= 46 }
+            XCTAssertGreaterThanOrEqual(iconRuns.count, 22, "Expected at least 22 status icon bands, found \(iconRuns.count)")
+            return (image, bitmap, Array(iconRuns.suffix(22)))
+        }
+
+        func isNonWhite(_ bitmap: NSBitmapImageRep, _ x: Int, _ y: Int) -> Bool {
+            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+            return color.redComponent < 0.96 || color.greenComponent < 0.96 || color.blueComponent < 0.96
+        }
+
+        func firstInkX(_ bitmap: NSBitmapImageRep, in rowBand: Range<Int>, range: Range<Int>) -> CGFloat? {
+            for x in (range.lowerBound * scale)..<(range.upperBound * scale) {
+                for y in rowBand {
+                    if isNonWhite(bitmap, x, y) {
+                        return CGFloat(x) / CGFloat(scale)
+                    }
+                }
+            }
+            return nil
+        }
+
+        func lastInkX(_ bitmap: NSBitmapImageRep, in rowBand: Range<Int>, range: Range<Int>) -> CGFloat? {
+            for x in stride(from: range.upperBound * scale - 1, through: range.lowerBound * scale, by: -1) {
+                for y in rowBand {
+                    if isNonWhite(bitmap, x, y) {
+                        return CGFloat(x) / CGFloat(scale)
+                    }
+                }
+            }
+            return nil
+        }
+
+        // At 840pt width, check leading X alignment across both hard and configurable rows in multiple domains.
+        let (_, wideBitmap, wideRows) = try renderGate(width: 840)
+        // Canonical indices: 0=.netTransport (hard), 2=.egressCountry (hard), 5=.egressConsistency (configurable),
+        // 19=.gateProcessIntegrity (hard), 21=.gateCLIEnv (configurable).
+        let expectedSummaryStart: CGFloat = 20 + 8 + 20 + 12 + EnvironmentGateView.titleColumnWidth + 12 // 322pt
+        for idx in [0, 2, 5, 19, 21] {
+            let x = try XCTUnwrap(firstInkX(wideBitmap, in: wideRows[idx], range: 295..<520), "No summary ink in row \(idx)")
+            XCTAssertEqual(x, expectedSummaryStart, accuracy: 2.0,
+                           "Row \(idx) summary leading X (\(x)pt) drifted from expected \(expectedSummaryStart)pt")
+        }
+        let hardEgressX = try XCTUnwrap(firstInkX(wideBitmap, in: wideRows[2], range: 295..<520))
+        let configEgressX = try XCTUnwrap(firstInkX(wideBitmap, in: wideRows[5], range: 295..<520))
+        XCTAssertEqual(hardEgressX, configEgressX, accuracy: 1.0,
+                       "Summary leading X misaligned between hard (\(hardEgressX)pt) and configurable (\(configEgressX)pt) rows")
+
+        // 4. At narrow 580pt width where both summaries truncate, the hard row summary must stop before the unified policy column
+        // instead of bleeding into the extra width left by the narrower lock badge.
+        let narrowWidth: CGFloat = 580
+        let (_, narrowBitmap, narrowRows) = try renderGate(width: narrowWidth)
+        let policySlotStart = Int(narrowWidth - 20 - 8 - EnvironmentGateView.policyColumnMinWidth) // 460pt
+        let summaryMaxAllowed = narrowWidth - 20 - 8 - EnvironmentGateView.policyColumnMinWidth - 12 // 448pt
+        let hardLastSummaryX = try XCTUnwrap(lastInkX(narrowBitmap, in: narrowRows[2], range: 320..<policySlotStart))
+        let configLastSummaryX = try XCTUnwrap(lastInkX(narrowBitmap, in: narrowRows[5], range: 320..<policySlotStart))
+        XCTAssertLessThanOrEqual(hardLastSummaryX, summaryMaxAllowed + 1.0,
+                                 "Hard row summary bled past unified policy slot: \(hardLastSummaryX)pt > \(summaryMaxAllowed)pt")
+        XCTAssertLessThanOrEqual(configLastSummaryX, summaryMaxAllowed + 1.0,
+                                 "Configurable row summary bled past unified policy slot: \(configLastSummaryX)pt > \(summaryMaxAllowed)pt")
+    }
 }

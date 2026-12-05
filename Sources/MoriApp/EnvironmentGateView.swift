@@ -13,6 +13,9 @@ struct MoriGateRowAnchor: Hashable {
 }
 
 struct EnvironmentGateView: View {
+    static let titleColumnWidth: CGFloat = 250
+    static let policyColumnMinWidth: CGFloat = 92
+
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: MoriModel
     var onSelectScrollTarget: ((MoriGateRowAnchor) -> Void)? = nil
@@ -364,7 +367,7 @@ struct EnvironmentGateView: View {
                         MoriPill(text: "正在阻断", tone: .fail, compact: true)
                     }
                 }
-                .frame(minWidth: 230, maxWidth: .infinity, alignment: .leading)
+                .frame(width: Self.titleColumnWidth, alignment: .leading)
 
                 // Summary (1-line ellipsis when collapsed; full multi-line wrap when expanded)
                 Text(MoriTextMasker.protectionMessage(item.summary, hideIP: model.hideIP))
@@ -380,6 +383,7 @@ struct EnvironmentGateView: View {
                     model.updateCheckAction(action, for: item.id)
                 }
                 .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: Self.policyColumnMinWidth, alignment: .trailing)
             }
             .padding(.horizontal, isExpanded ? 16 : 8)
             .padding(.top, isExpanded ? 14 : 11)
