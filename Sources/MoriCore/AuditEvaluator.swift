@@ -732,15 +732,18 @@ public enum AuditEvaluator {
         let orgLine = data.organization ?? data.isp ?? ""
 
         if data.isDatacenter == true {
+            meta["networkType"] = "datacenter"
             return AuditCheckResult(
                 id: .ipNetworkType, enforcement: enf, status: .warn,
-                summary: "数据中心" + (orgLine.isEmpty ? "" : "（\(orgLine)）"),
-                detail: "该出口被识别为数据中心。",
+                summary: "机房 IP" + (orgLine.isEmpty ? "" : "（\(orgLine)）"),
+                detail: "该出口被识别为机房 IP。",
                 metadata: meta, checkedAt: now, fromCache: cached
             )
         }
         if data.isResidential == true || data.isDatacenter == false {
-            let classification = data.isResidential == true ? "住宅宽带" : "非数据中心网络"
+            let isResidential = data.isResidential == true
+            meta["networkType"] = isResidential ? "residential" : "nonDatacenter"
+            let classification = isResidential ? "住宅 IP" : "非机房 IP"
             return AuditCheckResult(
                 id: .ipNetworkType, enforcement: enf, status: .pass,
                 summary: classification + (orgLine.isEmpty ? "" : "（\(orgLine)）"),

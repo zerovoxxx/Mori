@@ -13,7 +13,7 @@ enum MoriPage: String, CaseIterable, Sendable {
         switch self {
         case .overview: return "保护概览"
         case .environmentGate: return "环境检测"
-        case .settings: return "出口与规则"
+        case .settings: return "检测规则"
         case .tests: return "保护测试"
         case .activity: return "事件记录"
         }

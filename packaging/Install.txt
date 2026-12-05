@@ -10,7 +10,7 @@ Apple 芯片 Mac 选择 arm64，Intel Mac 选择 x86_64。universal 适用于两
 
 开始使用
 首次打开 Mori 会进入观察模式，仅监测网络，不会自动停止 Claude。
-在「出口与规则」确认目标地区和保护对象，然后到「保护概览」选择「启用保护」。
+在「检测规则」确认目标地区和保护对象，然后到「保护概览」选择「启用保护」。
 「环境检测」分为 6 组，共 22 项。7 项固定阻断，另有 15 项可切换为阻断或告警，其中 5 项默认阻断，10 项默认告警。
 保护开启后，确认阻断项异常时会停止 Claude 并锁定。网络超时会暂缓启动和解锁，运行中的 Claude 可以继续使用。
 告警项仅在手动检测时提醒。点「重新检测」查看全部结果，点「导出诊断报告」分享已隐藏公网 IP 和密钥的报告。
@@ -28,7 +28,7 @@ Use arm64 for Apple silicon, x86_64 for Intel, or universal for either. Requires
 
 Getting started
 Mori opens in observation mode. It monitors the network and leaves Claude running.
-Choose your target region and apps in 出口与规则, then select 启用保护 in 保护概览 to enable protection.
+Choose your target region and apps in 检测规则, then select 启用保护 in 保护概览 to enable protection.
 环境检测 shows 22 checks in 6 groups. Seven always block. Of the other 15, five block by default and ten warn. You can switch any of these 15 between blocking and warning.
 With protection enabled, a confirmed blocking failure stops Claude and locks new launches. A network timeout delays launch and unlock checks without closing a running app.
 Warning checks run manually. Select 重新检测 to run all checks, or 导出诊断报告 to share a report with public IPs and keys hidden.

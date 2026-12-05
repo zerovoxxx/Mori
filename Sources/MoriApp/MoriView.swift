@@ -754,7 +754,7 @@ struct MoriView: View {
         }
     }
 
-    // MARK: - Tab 3: Settings ("出口与规则")
+    // MARK: - Tab 3: Settings ("检测规则")
 
     private var settingsToSave: MoriSettings {
         var settings = draft
@@ -817,7 +817,7 @@ struct MoriView: View {
                     Text("目标地区")
                         .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(palette.ink)
-                        .frame(width: 150, alignment: .leading)
+                        .fixedSize(horizontal: true, vertical: false)
 
                     MoriRegionPicker(selection: $draft.country, savedRegion: model.state.settings.country)
                 }

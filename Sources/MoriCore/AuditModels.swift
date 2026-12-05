@@ -216,7 +216,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .egressIPChurn: return .dynamicIP("出口 IP 变化时会立即停止 Claude 并锁定。手动解锁后将以当前 IP 为准。")
         case .egressEcosystem: return .heavy("需要连接 3 个服务站点和状态页，最长约 6 秒。运行中连续 2 次不可达时会停止 Claude 并锁定。")
         case .ipTrustScore, .ipRiskFlags: return .heavy("启动和换 IP 时需要等待信誉服务响应，最长约 10 秒。")
-        case .ipNetworkType: return .heavy("启动时需要查询网络类型，可能耗时几秒。识别为数据中心时仅提醒，不阻断。")
+        case .ipNetworkType: return .heavy("启动时需要查询网络类型，可能耗时几秒。识别为机房 IP 时仅提醒，不阻断。")
         case .leakDNS: return .heavy("需要测试实际处理域名请求的 DNS 服务器所在地区，约需 1.5–3 秒。")
         case .leakWebRTCUDP: return .heavy("需要测试 UDP 出口，如果代理禁用了 UDP，可能等待约 4 秒。")
         case .fpHostDevice: return .heavy("读取本机硬件和字体耗时稍长，检测到虚拟机或常见中文字体时会停止 Claude 并锁定。")
@@ -274,7 +274,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .egressEcosystem: return "有服务站点连不上时暂缓启动，运行中连续 2 次连不上时停止 Claude 并锁定"
         case .ipTrustScore: return "信任分低于 25 或风险分达到所设阈值时停止 Claude 并锁定"
         case .ipRiskFlags: return "发现匿名代理、爬虫、滥用或风险名单标记时停止 Claude 并锁定"
-        case .ipNetworkType: return "数据中心仅提醒，无法确认网络类型时暂缓启动与解锁"
+        case .ipNetworkType: return "机房 IP 仅提醒，无法确认网络类型时暂缓启动与解锁"
         case .leakIPv6: return "活跃网卡开启 IPv6 或 IPv6 可能绕过隧道时停止 Claude 并锁定"
         case .leakNICDNS: return "活跃网卡使用国内、私网、公网 IPv6 或未确认的自动 DNS，或发现额外国内 DNS 时停止 Claude 并锁定"
         case .leakDNS: return "域名请求经由受限地区的 DNS 服务器处理时停止 Claude 并锁定"
@@ -310,7 +310,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .ipRiskFlags:
             return "查看出口 IP 是否有代理、爬虫或滥用记录。"
         case .ipNetworkType:
-            return "查看出口属于住宅宽带还是数据中心，以及网络运营商。"
+            return "查看出口属于住宅 IP 还是机房 IP，以及网络运营商。"
         case .leakIPv6:
             return "检查 IPv6 是否可能绕过代理，暴露真实地址。"
         case .leakNICDNS:
@@ -695,13 +695,19 @@ public struct AuditReport: Codable, Equatable, Sendable {
 
     public var networkTypeLabel: String {
         if let restricted = check(.egressRestricted), restricted.status == .fail {
-            return "受限地区直连"
+            return "受限地区 IP"
         }
         guard let item = check(.ipNetworkType) else { return "待检测" }
         switch item.status {
-        case .pass: return "住宅宽带"
-        case .warn: return "数据中心"
-        case .fail: return "异常网络"
+        case .pass:
+            if item.metadata["networkType"] == "nonDatacenter"
+                || item.summary.hasPrefix("非机房")
+                || item.summary.hasPrefix("非数据中心") {
+                return "非机房 IP"
+            }
+            return "住宅 IP"
+        case .warn: return "机房 IP"
+        case .fail: return "异常 IP"
         case .unknown, .skip: return "待检测"
         }
     }

@@ -375,22 +375,33 @@ struct MoriPill: View {
     let text: String
     let tone: MoriTone
     var compact: Bool = false
+    var prefix: String? = nil
 
     var body: some View {
         let palette = MoriPalette.resolved(for: colorScheme)
-        Text(text)
-            .font(.system(size: compact ? 11 : 12, weight: .semibold))
-            .monospacedDigit()
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, compact ? 7 : 9)
-            .padding(.vertical, compact ? 2 : 3)
-            .foregroundStyle(palette.foreground(for: tone))
-            .background(palette.background(for: tone), in: Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(tone == .neutral ? palette.border : Color.clear, lineWidth: 1)
-            )
+        let size: CGFloat = compact ? 11 : 12
+        let fg = palette.foreground(for: tone)
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if let prefix, !prefix.isEmpty {
+                Text(prefix)
+                    .font(.system(size: size, weight: .medium))
+                    .foregroundStyle(fg.opacity(0.74))
+            }
+            Text(text)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(fg)
+        }
+        .monospacedDigit()
+        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, compact ? 7 : 9)
+        .padding(.vertical, compact ? 2 : 3)
+        .background(palette.background(for: tone), in: Capsule())
+        .overlay(
+            Capsule()
+                .stroke(tone == .neutral ? palette.border : Color.clear, lineWidth: 1)
+        )
+        .accessibilityElement(children: .combine)
     }
 }
 

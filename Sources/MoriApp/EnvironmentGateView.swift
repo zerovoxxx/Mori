@@ -186,7 +186,7 @@ struct EnvironmentGateView: View {
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(palette.ink)
                             .lineLimit(1)
-                        MoriPill(text: report.networkTypeLabel, tone: netTone, compact: true)
+                        MoriPill(text: report.networkTypeLabel, tone: netTone, compact: true, prefix: "IP 属性 · ")
                     }
 
                     HStack(spacing: 4) {

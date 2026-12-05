@@ -303,7 +303,8 @@ final class UnifiedGateRuleTests: XCTestCase {
             snapshot.blockingOnly = action == .block
             let report = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot)
             XCTAssertEqual(report.check(.ipNetworkType)?.status, .warn)
-            XCTAssertEqual(report.networkTypeLabel, "数据中心")
+            XCTAssertEqual(report.check(.ipNetworkType)?.summary, "机房 IP")
+            XCTAssertEqual(report.networkTypeLabel, "机房 IP")
             XCTAssertEqual(report.l1Decision, .allow)
             XCTAssertTrue(report.l2Decision.mayLaunch)
         }
@@ -312,6 +313,7 @@ final class UnifiedGateRuleTests: XCTestCase {
         snapshot.intelligence = .failure("请求超时")
         let unknown = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot)
         XCTAssertEqual(unknown.check(.ipNetworkType)?.status, .unknown)
+        XCTAssertEqual(unknown.networkTypeLabel, "待检测")
         XCTAssertEqual(unknown.l1Decision, .allow)
         guard case .wait = unknown.l2Decision else { return XCTFail("Unknown classification must withhold admission") }
     }
@@ -323,7 +325,64 @@ final class UnifiedGateRuleTests: XCTestCase {
         base.intelligence = .success(IPIntelligenceData(providerName: "Net.Coffee", providerKind: .netCoffee, ip: "8.8.8.8", isDatacenter: false))
         let result = AuditEvaluator.evaluate(settings: settings, snapshot: base)
         XCTAssertEqual(result.check(.ipNetworkType)?.status, .pass)
+        XCTAssertEqual(result.check(.ipNetworkType)?.summary, "非机房 IP")
+        XCTAssertEqual(result.networkTypeLabel, "非机房 IP")
         XCTAssertFalse(result.check(.ipNetworkType)?.summary.contains("住宅") == true)
+    }
+
+    func testNetworkTypeLabelsUseUnifiedIPSuffixAndNormalizeLegacyPhrases() {
+        let settings = MoriSettings()
+
+        // Residential
+        let residentialReport = AuditEvaluator.evaluate(settings: settings, snapshot: healthySnapshot())
+        XCTAssertEqual(residentialReport.networkTypeLabel, "住宅 IP")
+        XCTAssertTrue(residentialReport.check(.ipNetworkType)?.summary.hasPrefix("住宅 IP") == true)
+
+        // Restricted egress overrides networkTypeLabel
+        var restricted = healthySnapshot()
+        restricted.exit = .known(ExitObservation(ip: "114.114.114.114", country: "CN", timestamp: now))
+        restricted.consistency = EgressConsistencyObservation(
+            cloudflare: .success(ExitObservation(ip: "114.114.114.114", country: "CN", timestamp: now)),
+            claude: .success(ExitObservation(ip: "114.114.114.114", country: "CN", timestamp: now))
+        )
+        let restrictedReport = AuditEvaluator.evaluate(settings: settings, snapshot: restricted)
+        XCTAssertEqual(restrictedReport.networkTypeLabel, "受限地区 IP")
+
+        // Synthetic fail fallback
+        let failReport = AuditReport(
+            configFingerprint: "test",
+            transport: nil,
+            completedAt: now,
+            tier: .l2,
+            isCompleteL2: false,
+            exitIP: nil,
+            exitCountry: nil,
+            checks: [AuditCheckResult(id: .ipNetworkType, enforcement: .configurable(.warn), status: .fail, summary: "异常", checkedAt: now)],
+            l1Decision: .allow,
+            l2Decision: .allow
+        )
+        XCTAssertEqual(failReport.networkTypeLabel, "异常 IP")
+
+        // Pending / empty report
+        let pendingReport = AuditReport(
+            configFingerprint: "test",
+            transport: nil,
+            completedAt: now,
+            tier: .l2,
+            isCompleteL2: false,
+            exitIP: nil,
+            exitCountry: nil,
+            checks: [],
+            l1Decision: .wait("待检测"),
+            l2Decision: .wait("待检测")
+        )
+        XCTAssertEqual(pendingReport.networkTypeLabel, "待检测")
+
+        // Legacy phrase normalization
+        XCTAssertEqual(MoriTextMasker.currentProtectionMessage("该出口被识别为数据中心机房"), "该出口被识别为机房 IP")
+        XCTAssertEqual(MoriTextMasker.currentProtectionMessage("数据中心"), "机房 IP")
+        XCTAssertEqual(MoriTextMasker.currentProtectionMessage("非数据中心网络"), "非机房 IP")
+        XCTAssertEqual(MoriTextMasker.currentProtectionMessage("住宅宽带"), "住宅 IP")
     }
 
     func testLocalTimezonePatrolDoesNotCompareAnEarlierBrowserSample() async {

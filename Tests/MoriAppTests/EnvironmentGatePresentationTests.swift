@@ -32,7 +32,10 @@ final class EnvironmentGatePresentationTests: XCTestCase {
     @MainActor
     private func makeFixtureModel(transport: NetworkTransport = .systemHTTPS(ProxyEndpoint(host: "127.0.0.1", port: 7890)!),
                                   nicDNSFailing: Bool = false,
-                                  trustScore: Double = 92, targets: [ProcessIdentity] = [],
+                                  trustScore: Double = 92,
+                                  isResidential: Bool? = true,
+                                  isDatacenter: Bool? = false,
+                                  targets: [ProcessIdentity] = [],
                                   onTrustScoreQuery: (@Sendable () -> Void)? = nil,
                                   onExitProbe: (@Sendable () -> Void)? = nil) throws -> (MoriModel, URL) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -76,7 +79,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
                     country: "Japan", countryCode: "JP", city: "Tokyo",
                     cidr: "8.8.4.0/24",
                     asn: 15169, organization: "Example ISP", timezone: "Asia/Tokyo",
-                    trustScore: trustScore, isResidential: true, isDatacenter: false,
+                    trustScore: trustScore, isResidential: isResidential, isDatacenter: isDatacenter,
                     isVPN: false, isProxy: false, isTor: false, isCrawler: false, isAbuser: false
                 ))
             },
@@ -198,7 +201,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             request.recognitionLevel = .accurate
             request.recognitionLanguages = ["zh-Hans", "en-US"]
             request.customWords = [
-                "保护概览", "环境检测", "出口与规则", "保护测试", "事件记录", "Claude 网络保护",
+                "保护概览", "环境检测", "检测规则", "保护测试", "事件记录", "Claude 网络保护",
                 "重新检测", "隐藏 IP", "打开 Net.Coffee", "导出诊断报告", "手动测试 UDP",
                 "Cloudflare 出口", "Claude 出口", "环境检测总览", "当前生效 DNS",
                 "启动 Claude Desktop", "启动 Claude Code", "触发阻断", "设为阻断后", "网卡 DNS", "保护未开启", "保护已开启", "急停", "均衡模式", "严格模式", "连接状态", "Wi-Fi", "USB LAN", "Net.Coffee",
@@ -240,7 +243,6 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             .replacingOccurrences(of: "eno", with: "en0")
             .replacingOccurrences(of: "claude al", with: "claude ai")
             .replacingOccurrences(of: "clouaflare", with: "cloudflare")
-            .replacingOccurrences(of: "出与规则", with: "出口与规则")
             .filter { $0.isLetter || $0.isNumber }
     }
 
@@ -573,9 +575,10 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             MoriView(model: model, initialPage: .overview),
             width: 1080, height: 800, scheme: .light
         )
-        for tab in ["保护概览", "环境检测", "出口与规则", "保护测试", "事件记录"] {
+        for tab in ["保护概览", "环境检测", "检测规则", "保护测试", "事件记录"] {
             assertContains(lightText, tab)
         }
+        assertExcludes(lightText, "出口与规则")
         assertContains(lightText, "Mori")
         assertContains(lightText, "Claude 网络保护")
         assertContains(lightText, "上次检测")
@@ -703,7 +706,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             width: 900, scheme: .light
         )
         for expected in [
-            "国内出口", "Cloudflare 出口", "Claude 出口", "IP 信任分", "Net.Coffee",
+            "国内出口", "Cloudflare 出口", "Claude 出口", "IP 信任分", "Net.Coffee", "IP 属性", "住宅 IP",
             "VPN", "代理", "Tor", "爬虫", "滥用",
             "环境检测总览", "全部（22）", "需关注", "阻断策略（12）", "告警策略（10）", "自动检查", "60 秒", "较耗时", "需联网",
             "网卡", "连接状态", "静态 DNS", "当前生效 DNS", "结果", "已停用",
@@ -829,6 +832,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             width: 1080, height: 1550, scheme: .light
         )
         for expected in [
+            "检测规则",
             "目标地区与受限地区",
             "菜单栏显示",
             "IP 信誉服务", "Net.Coffee", "自定义服务", "本地信誉库", "关闭",
@@ -838,6 +842,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         ] {
             assertContains(settingsText, expected)
         }
+        assertExcludes(settingsText, "出口与规则")
         assertExcludes(settingsText, "轻量快速")
         assertExcludes(settingsText, "仅硬门禁")
         assertExcludes(settingsText, "试输 CN")
@@ -893,9 +898,14 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         )
         defer { window.close() }
 
-        let shortcuts = try ["SG", "US", "JP", "其他地区"].map { try textPoint($0, in: window).x }
-        XCTAssertEqual(shortcuts, shortcuts.sorted())
-        XCTAssertEqual(Set(shortcuts).count, 4)
+        let regionLabel = try textPoint("目标地区", in: window)
+        let shortcuts = try ["SG", "US", "JP", "其他地区"].map { try textPoint($0, in: window) }
+        XCTAssertEqual(regionLabel.y, shortcuts[0].y, accuracy: 6)
+        XCTAssertGreaterThan(shortcuts[0].x, regionLabel.x)
+        XCTAssertLessThan(shortcuts[0].x - regionLabel.x, 90)
+        let shortcutXs = shortcuts.map(\.x)
+        XCTAssertEqual(shortcutXs, shortcutXs.sorted())
+        XCTAssertEqual(Set(shortcutXs).count, 4)
         assertExcludes(try capture(window).0, "荷兰")
 
         let popover = try await openRegionMenu(in: window)
@@ -1309,5 +1319,34 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         assertContains(blockedText, "网卡 DNS")
         assertContains(blockedText, "检查并解锁")
         assertExcludes(blockedText, "多站点出口一致性")
+    }
+
+    @MainActor
+    func testIPAttributeBadgeShowsPrefixedDatacenterLabelAcrossGateAndOverview() async throws {
+        let (model, _) = try makeFixtureModel(
+            trustScore: 80,
+            isResidential: false,
+            isDatacenter: true
+        )
+        defer { model.cancelAudit() }
+        model.startFullAudit(forceRefresh: true)
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+
+        let (gateText, _) = try renderView(
+            EnvironmentGateView(model: model).padding(20),
+            width: 900, scheme: .light
+        )
+        assertContains(gateText, "IP 属性")
+        assertContains(gateText, "机房 IP")
+        assertExcludes(gateText, "数据中心")
+        assertExcludes(gateText, "住宅宽带")
+
+        let (overviewText, _) = try await renderInWindow(
+            MoriView(model: model, initialPage: .overview),
+            width: 1080, height: 800, scheme: .dark
+        )
+        assertContains(overviewText, "80 / 100")
+        assertContains(overviewText, "机房 IP")
+        assertExcludes(overviewText, "数据中心")
     }
 }
