@@ -600,10 +600,12 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
 
         // Render Overview in real NSWindow at 1080x800 (Light)
-        let (lightText, lightImg) = try await renderInWindow(
+        let lightWindow = try await hostInWindow(
             MoriView(model: model, initialPage: .overview),
             width: 1080, height: 800, scheme: .light
         )
+        defer { lightWindow.close() }
+        let (lightText, lightImg) = try capture(lightWindow)
         for tab in ["保护概览", "环境检测", "检测规则", "保护测试", "事件记录"] {
             assertContains(lightText, tab)
         }
@@ -612,7 +614,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         assertContains(lightText, "Claude 网络保护")
         assertContains(lightText, "上次检测")
         assertContains(lightText, "保护运行中")
-        assertContains(lightText, "启动 Claude Desktop")
+        try assertWindowPhrase("启动 Claude Desktop", firstCapture: lightText, in: lightWindow)
         assertContains(lightText, "启动 Claude Code")
         assertContains(lightText, "环境检测总览")
         assertContains(lightText, "阻断项 11/12 通过")
@@ -661,6 +663,81 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         )
         assertContains(lockedText, "保护已锁定")
         assertContains(lockedText, "检查并解锁")
+    }
+
+    @MainActor
+    func testLockedEnvironmentCanRecoverFromBannerAndExpandedProtectionState() async throws {
+        let (model, _) = try makeFixtureModel()
+        model.enableProtection()
+        try await waitUntil { model.canLaunchManaged }
+        model.realStopTest()
+        let window = try await hostInWindow(MoriView(model: model, initialPage: .environmentGate), width: 1080, height: 800)
+        defer { window.close() }
+
+        let banner = "保护已锁定，确认环境正常后点击解锁"
+        let inline = "锁定后不会自动解除，修复异常后手动解锁"
+        let top = try capture(window).0
+        assertContains(top, banner)
+        assertContains(top, "检查并解锁")
+        try clickLabel("检查并解锁", in: window)
+        try await waitUntil { model.state.lockedReason == nil }
+        model.clearNotice()
+        assertExcludes(try capture(window).0, banner)
+
+        model.realStopTest()
+        model.navigateToGate(checkID: .gateStatePermit)
+        let scroll = try XCTUnwrap(scrollView(in: try XCTUnwrap(window.contentView)))
+        try await waitUntil { scroll.documentVisibleRect.minY > 600 }
+        try await Task.sleep(for: .milliseconds(250))
+        let expanded = try capture(window).0
+        assertContains(expanded, "锁定后不会自动解除，需手动检查并解锁")
+        assertContains(expanded, inline)
+        try clickLabel("检查并解锁", in: window)
+        try await waitUntil { model.state.lockedReason == nil }
+        model.clearNotice()
+        XCTAssertEqual(model.auditReport.check(.gateStatePermit)?.status, .pass)
+        assertExcludes(try capture(window).0, inline)
+        for copy in [CheckID.netPathStability.blockingCondition, CheckID.gateStatePermit.blockingCondition,
+                     CheckID.gateStatePermit.explanation] { assertCleanMoriCopy(copy) }
+    }
+
+    @MainActor
+    func testLockedObservationOffersConfirmedEnableOnOverviewAndBothEnvironmentActions() async throws {
+        let (model, _) = try makeFixtureModel()
+        model.enableProtection()
+        try await waitUntil { model.canLaunchManaged }
+        model.realStopTest()
+        model.pauseProtection()
+        let window = try await hostInWindow(MoriView(model: model, initialPage: .overview), width: 1080, height: 800)
+        defer { window.close() }
+        let overview = try capture(window).0
+        assertContains(overview, "先启用保护再解锁")
+        assertExcludes(overview, "检查并解锁")
+        func requestEnable(confirm: Bool) async throws {
+            try clickLabel("启用保护", in: window)
+            let dialog = try await waitUntilDialogContains("启用保护？", in: window)
+            assertContains(dialog, "取消")
+            XCTAssertFalse(model.state.enabled)
+            try clickDialogButton(confirm ? "启用保护" : "取消", in: window)
+            try await waitUntilDialogDismissed("启用保护？", in: window)
+        }
+        try await requestEnable(confirm: false)
+        try clickLabel("环境检测", in: window, sidebar: true)
+        try await waitUntil { model.activePage == .environmentGate && !model.auditRunning }
+        let top = try capture(window).0
+        try assertWindowPhrase("保护已锁定，先启用保护再解锁", firstCapture: top, in: window)
+        assertExcludes(top, "检查并解锁")
+        try await requestEnable(confirm: false)
+
+        model.navigateToGate(checkID: .gateStatePermit)
+        let scroll = try XCTUnwrap(scrollView(in: try XCTUnwrap(window.contentView)))
+        try await waitUntil { scroll.documentVisibleRect.minY > 600 }
+        try await Task.sleep(for: .milliseconds(250))
+        assertContains(try capture(window).0, "当前为观察模式，先启用保护再解锁")
+        try await requestEnable(confirm: true)
+        XCTAssertTrue(model.state.enabled)
+        XCTAssertNotNil(model.state.lockedReason)
+        assertContains(try capture(window).0, "锁定后不会自动解除，修复异常后手动解锁")
     }
 
     @MainActor

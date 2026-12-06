@@ -18,6 +18,7 @@ struct EnvironmentGateView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: MoriModel
+    var onRequestEnableProtection: (() -> Void)?
     var onSelectScrollTarget: ((MoriGateRowAnchor) -> Void)? = nil
 
     @State private var filter: MoriGateFilter = .all
@@ -25,8 +26,10 @@ struct EnvironmentGateView: View {
 
     init(model: MoriModel,
          initialExpandedCheckID: CheckID? = nil,
+         onRequestEnableProtection: (() -> Void)? = nil,
          onSelectScrollTarget: ((MoriGateRowAnchor) -> Void)? = nil) {
         self.model = model
+        self.onRequestEnableProtection = onRequestEnableProtection
         self.onSelectScrollTarget = onSelectScrollTarget
         _expandedCheckID = State(initialValue: model.focusedCheckID ?? initialExpandedCheckID)
     }
@@ -48,6 +51,9 @@ struct EnvironmentGateView: View {
         let palette = MoriPalette.resolved(for: colorScheme)
 
         VStack(alignment: .leading, spacing: 12) {
+            if model.state.lockedReason != nil {
+                lockActions(model.state.enabled ? "保护已锁定，确认环境正常后点击解锁" : "保护已锁定，先启用保护再解锁", palette: palette)
+            }
             summaryBar(palette: palette)
 
             MoriGatePulseMatrix(
@@ -105,6 +111,25 @@ struct EnvironmentGateView: View {
         filter = .all
         expandedCheckID = id
         onSelectScrollTarget?(MoriGateRowAnchor(checkID: id))
+    }
+
+    private func lockActions(_ message: String, palette: MoriPalette) -> some View {
+        HStack(spacing: 12) {
+            Text(message)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(palette.fail)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button(model.state.enabled ? "检查并解锁" : "启用保护") {
+                if model.state.enabled { model.recover() } else { onRequestEnableProtection?() }
+            }
+            .buttonStyle(MoriButtonStyle(variant: .primary, compact: true))
+            .disabled(model.state.enabled && (model.checking || model.stopping || model.validating))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(palette.failBg, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.failBorder, lineWidth: 1))
     }
 
     // MARK: - Top Summary Bar (3-Hop Egress + 48pt Trust Ring & 5 Risk Chips)
@@ -433,6 +458,10 @@ struct EnvironmentGateView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(palette.ink2)
                 .fixedSize(horizontal: false, vertical: true)
+
+            if item.id == .gateStatePermit, model.state.lockedReason != nil {
+                lockActions(model.state.enabled ? "锁定后不会自动解除，修复异常后手动解锁" : "当前为观察模式，先启用保护再解锁", palette: palette)
+            }
 
             // Special 1: Physical Multi-NIC DNS 5-Column Table
             if item.id == .leakNICDNS, !item.nicDNSDetails.isEmpty {

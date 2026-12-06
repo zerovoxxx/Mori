@@ -29,6 +29,7 @@ private final class GateFixture {
     var runtimeExit: EgressConsistencyObservation?
     var exits = 0
     var reads = 0
+    var inventoryReads = 0
     var intelligenceCalls = 0
     var scoresByIP: [String: Double] = [:]
     var heavyCalls: [CheckID: Int] = [:]
@@ -36,10 +37,12 @@ private final class GateFixture {
     var cliAuthEnvKeys: [String] = []
     var nicDNSStatic: [String] = ["1.1.1.1"]
     var stops: [[ProcessIdentity]] = []
+    var holdConnection = false
     var holdExit = false
     var holdInventory = false
     var holdIntelligence = false
     var pendingExit: CheckedContinuation<Void, Never>?
+    var pendingConnection: CheckedContinuation<Void, Never>?
     var pendingInventory: CheckedContinuation<Void, Never>?
     var pendingIntelligence: CheckedContinuation<Void, Never>?
     var store: StateStore { StateStore(directory: root) }
@@ -49,7 +52,11 @@ private final class GateFixture {
 
     func model(useRuntimeConsistency: Bool = false) -> MoriModel {
         var probes = ProtectionProbes()
-        probes.connection = { self.reads += 1; return self.connection }
+        probes.connection = {
+            self.reads += 1
+            if self.holdConnection { await withCheckedContinuation { self.pendingConnection = $0 } }
+            return self.connection
+        }
         probes.exit = { _ in
             self.exits += 1
             if self.holdExit { await withCheckedContinuation { self.pendingExit = $0 } }
@@ -65,10 +72,12 @@ private final class GateFixture {
             }
         }
         probes.processes = { _, _ in
+            self.inventoryReads += 1
+            let inspection = self.inspection
             if self.holdInventory { await withCheckedContinuation { self.pendingInventory = $0 } }
             let url = URL(fileURLWithPath: "/bin/echo")
             let installations = ClaudeInstallations(cliCommands: [url], nativeExecutables: [InstallationDiscovery.canonical(url.path)])
-            return (installations, self.inspection, LaunchTarget.select(installations))
+            return (installations, inspection, LaunchTarget.select(installations))
         }
         probes.stop = { targets, _ in self.stops.append(targets); return StopReport() }
         probes.auditProbes = GateAuditRunner.Probes(
@@ -165,8 +174,13 @@ private final class GateFixture {
     }
 
     func releaseExit() { holdExit = false; pendingExit?.resume(); pendingExit = nil }
+    func releaseConnection() { holdConnection = false; pendingConnection?.resume(); pendingConnection = nil }
     func releaseInventory() { holdInventory = false; pendingInventory?.resume(); pendingInventory = nil }
     func releaseIntelligence() { holdIntelligence = false; pendingIntelligence?.resume(); pendingIntelligence = nil }
+    func selectProxy(port: Int = 7891) {
+        let path = NetworkTransport.systemHTTPS(ProxyEndpoint(host: "127.0.0.1", port: port)!)
+        connection = NetworkInspection(health: .healthy(interface: path.summary), transport: path)
+    }
     func enabled(useRuntimeConsistency: Bool = false) async throws -> MoriModel {
         let model = model(useRuntimeConsistency: useRuntimeConsistency)
         model.enableProtection()
@@ -176,6 +190,247 @@ private final class GateFixture {
 }
 
 final class ProtectionGateTests: XCTestCase {
+    private let switchLock = "系统代理已切换，运行中的 Claude 可能仍在使用旧代理，请检查并解锁。"
+    private let switchEvent = "系统代理已切换，当前未运行 Claude，正在重新检测出口。"
+
+    @MainActor func testIdleProxySwitchVerifiesEachNewPathAndAutomaticallyRefreshesExit() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        let original = NetworkTransport.systemHTTPS(try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: 7890)))
+        f.connection = NetworkInspection(health: .healthy(interface: original.summary), transport: original)
+        let model = try await f.enabled()
+        let newPort = NetworkTransport.systemHTTPS(try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: 7891)))
+        for path in [newPort, f.path] {
+            let scans = f.inventoryReads
+            let exits = f.exits
+            f.connection = NetworkInspection(health: .healthy(interface: path.summary), transport: path)
+            await model.refreshLocal()
+            guard model.state.lockedReason == nil else { return XCTFail("An idle switch must verify before locking") }
+            try await waitUntil("post-switch inventory and exit") {
+                f.inventoryReads > scans && f.exits > exits && model.canLaunchManaged
+            }
+            XCTAssertTrue(f.stops.isEmpty)
+            XCTAssertNil(try f.store.load().lockedReason)
+            XCTAssertEqual(model.auditReport.check(.netPathStability)?.status, .pass)
+            XCTAssertEqual(model.auditReport.check(.gateStatePermit)?.status, .pass)
+        }
+        let events = model.events.filter { $0.text == switchEvent }
+        XCTAssertEqual(events.count, 2)
+        XCTAssertTrue(events.allSatisfy { $0.category == .audit && $0.level == .info })
+        events.forEach { assertCleanMoriCopy($0.text) }
+    }
+
+    @MainActor func testKnownProcessTripsImmediatelyAndOnlyManualRecoveryClearsSwitchLock() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let scans = f.inventoryReads
+        f.selectProxy()
+        await model.refreshLocal()
+        XCTAssertEqual(model.state.lockedReason, switchLock)
+        XCTAssertEqual(f.inventoryReads, scans)
+        try await waitUntil { f.stops.contains([f.target]) && (try? f.store.load().lockedReason) == self.switchLock }
+        f.inspection = ProcessInspection(targets: [])
+        f.selectProxy(port: 7890)
+        await model.refreshLocal()
+        await model.refreshExit()
+        model.startFullAudit(forceRefresh: true)
+        try await waitUntil { !model.auditRunning }
+        XCTAssertEqual(model.auditReport.check(.gateStatePermit)?.status, .fail)
+        model.pauseProtection()
+        model.recover()
+        XCTAssertEqual(try f.store.load().lockedReason, switchLock)
+        model.enableProtection()
+        try await waitUntil { !model.checking && model.processStatus == .healthy(count: 0) }
+        XCTAssertEqual(model.state.lockedReason, switchLock)
+        model.recover()
+        try await waitUntil { model.state.lockedReason == nil }
+        XCTAssertNil(try f.store.load().lockedReason)
+        XCTAssertEqual(model.auditReport.check(.gateStatePermit)?.status, .pass)
+    }
+
+    @MainActor func testPostSwitchProcessPartialUnknownAndAssociatedResultsAllLock() async throws {
+        for scenario in ["new process", "partial", "unknown", "associated"] {
+            let f = GateFixture()
+            f.inspection = ProcessInspection(targets: [])
+            let model = try await f.enabled()
+            switch scenario {
+            case "new process": f.inspection = ProcessInspection(targets: [f.target])
+            case "partial": f.inspection = ProcessInspection(targets: [f.target], failureReason: "进程检查不完整")
+            case "unknown": f.inspection = ProcessInspection(targets: [], failureReason: "无法读取进程")
+            default: f.inspection.associated = [f.target.pid: 1]
+            }
+            f.selectProxy()
+            await model.refreshLocal()
+            try await waitUntil(scenario) { (try? f.store.load().lockedReason) == self.switchLock }
+            XCTAssertEqual(model.state.lockedReason, switchLock)
+            XCTAssertFalse(model.canLaunchManaged)
+            if !f.inspection.targets.isEmpty { try await waitUntil { f.stops.contains([f.target]) } }
+        }
+    }
+
+    @MainActor func testSwitchVerificationRejectsLaunchAndOutstandingPermitEvenWithFreshExit() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        let model = try await f.enabled()
+        let offer = await model.authorizeCLI(pid: getpid())
+        let permit = try XCTUnwrap(offer)
+        f.holdInventory = true
+        defer { f.releaseInventory() }
+        f.selectProxy()
+        await model.refreshLocal()
+        try await waitUntil { f.pendingInventory != nil }
+        // The background exit loop can finish before the post-switch inventory.
+        await model.refreshExit()
+        XCTAssertNotNil(model.currentObservation)
+        let pending = try XCTUnwrap(model.auditReport.check(.netPathStability))
+        XCTAssertEqual(pending.status, .unknown)
+        assertCleanMoriCopy(pending.summary)
+        XCTAssertEqual(model.auditReport.l1Decision, .wait(pending.summary))
+        XCTAssertEqual(model.auditReport.l2Decision, .wait(pending.summary))
+        XCTAssertFalse(model.canLaunchManaged)
+        XCTAssertFalse(model.confirmCLI(permit, pid: getpid()))
+        let rejected = await model.authorizeCLI(pid: getpid())
+        XCTAssertNil(rejected)
+        XCTAssertNil(model.state.lockedReason)
+        f.releaseInventory()
+        try await waitUntil { model.canLaunchManaged }
+    }
+
+    @MainActor func testSwitchDiscardsInventoryStartedOnOldPathAndChecksAgainWhenPathFlipsBack() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        let model = try await f.enabled()
+        let exits = f.exits
+        f.holdInventory = true
+        model.recheck()
+        try await waitUntil { f.pendingInventory != nil && f.exits > exits && !model.checking }
+        let scans = f.inventoryReads
+        f.selectProxy()
+        await model.refreshLocal()
+        f.connection = NetworkInspection(health: .healthy(interface: "utun4"), transport: f.path)
+        await model.refreshLocal()
+        XCTAssertFalse(model.canLaunchManaged)
+        f.inspection = ProcessInspection(targets: [f.target])
+        f.releaseInventory()
+        try await waitUntil { f.stops.contains([f.target]) }
+        XCTAssertGreaterThan(f.inventoryReads, scans)
+        XCTAssertEqual(model.state.lockedReason, switchLock)
+        XCTAssertFalse(model.events.contains { $0.text == switchEvent })
+    }
+
+    @MainActor func testSwitchInventoryDeadlineLocksAndLateZeroCannotUnlock() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        let model = try await f.enabled()
+        f.holdInventory = true
+        defer { f.releaseInventory() }
+        f.selectProxy()
+        await model.refreshLocal()
+        try await waitUntil("post-switch scan deadline", timeout: 11) { model.state.lockedReason == self.switchLock }
+        f.releaseInventory()
+        await model.refreshLocal()
+        XCTAssertEqual(model.state.lockedReason, switchLock)
+        XCTAssertFalse(model.events.contains { $0.text == switchEvent })
+    }
+
+    @MainActor func testSwitchRejectsZeroInventoryStartedBeforeNewPathWasObserved() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        let model = try await f.enabled()
+        f.holdConnection = true
+        let local = Task { await model.refreshLocal() }
+        try await waitUntil { f.pendingConnection != nil }
+        f.holdInventory = true
+        model.recheck()
+        try await waitUntil { f.pendingInventory != nil }
+        f.selectProxy()
+        f.releaseConnection()
+        await local.value
+        f.inspection = ProcessInspection(targets: [f.target])
+        f.releaseInventory()
+        try await waitUntil { model.state.lockedReason == self.switchLock && f.stops.contains([f.target]) }
+        XCTAssertFalse(model.events.contains { $0.text == switchEvent })
+    }
+
+    @MainActor func testVerifiedSwitchRefreshesNewExitAfterOlderProbeFinishes() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        let model = try await f.enabled()
+        f.holdExit = true
+        let old = Task { await model.refreshExit() }
+        try await waitUntil { f.pendingExit != nil }
+        let exits = f.exits
+        f.selectProxy()
+        await model.refreshLocal()
+        try await waitUntil { model.events.contains { $0.text == self.switchEvent } }
+        XCTAssertFalse(model.canLaunchManaged)
+        f.observation = .known(ExitObservation(ip: "1.1.1.1", country: "JP"))
+        f.releaseExit()
+        await old.value
+        try await waitUntil { f.exits > exits && model.canLaunchManaged }
+        XCTAssertEqual(model.currentObservation?.ip, "1.1.1.1")
+        XCTAssertNil(model.state.lockedReason)
+    }
+
+    @MainActor func testPauseCancelsSwitchAndWakeVerifiesAgainstPreSleepBaseline() async throws {
+        for wake in [false, true] {
+            let f = GateFixture()
+            f.inspection = ProcessInspection(targets: [])
+            let model = try await f.enabled()
+            f.holdInventory = true
+            f.selectProxy()
+            await model.refreshLocal()
+            try await waitUntil { f.pendingInventory != nil }
+            if wake { model.didWake() } else { model.pauseProtection() }
+            f.inspection = ProcessInspection(targets: [f.target])
+            await model.refreshLocal()
+            f.releaseInventory()
+            if wake {
+                try await waitUntil { model.state.lockedReason == self.switchLock && f.stops.contains([f.target]) }
+            } else {
+                model.startFullAudit()
+                try await waitUntil { !model.auditRunning }
+                XCTAssertEqual(model.auditReport.check(.netPathStability)?.status, .pass)
+                XCTAssertNil(model.state.lockedReason)
+                XCTAssertTrue(f.stops.isEmpty)
+            }
+            XCTAssertFalse(model.events.contains { $0.text == switchEvent })
+        }
+    }
+
+    @MainActor func testIdleSwitchStillTripsOnRestrictedOrWrongNewExit() async throws {
+        for (country, check) in [("CN", CheckID.egressRestricted), ("US", .egressCountry)] {
+            let f = GateFixture()
+            f.inspection = ProcessInspection(targets: [])
+            let model = try await f.enabled(useRuntimeConsistency: true)
+            f.observation = .known(ExitObservation(ip: "1.1.1.1", country: country))
+            f.selectProxy()
+            await model.refreshLocal()
+            try await waitUntil { model.state.lockedReason != nil }
+            XCTAssertEqual(model.auditReport.check(check)?.status, .fail)
+            XCTAssertNotEqual(model.state.lockedReason, switchLock)
+            XCTAssertTrue(model.events.contains { $0.text == switchEvent })
+        }
+    }
+
+    @MainActor func testUnsafeConnectionDuringSwitchImmediatelyLatchesEvenWithZeroProcesses() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        let model = try await f.enabled()
+        f.holdInventory = true
+        f.selectProxy()
+        await model.refreshLocal()
+        try await waitUntil { f.pendingInventory != nil }
+        f.connection = NetworkInspection(health: .unsafe("系统代理不可用"))
+        await model.refreshLocal()
+        XCTAssertEqual(model.state.lockedReason, "系统代理不可用")
+        f.releaseInventory()
+        f.selectProxy()
+        await model.refreshLocal()
+        XCTAssertEqual(model.state.lockedReason, "系统代理不可用")
+        XCTAssertFalse(model.events.contains { $0.text == switchEvent })
+    }
+
     @MainActor func testNoticeSeverityFollowsActionAndClearsWithMessage() async throws {
         let fixture = GateFixture()
         let model = fixture.model()

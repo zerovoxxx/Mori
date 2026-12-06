@@ -62,6 +62,33 @@ final class UnifiedGateRuleTests: XCTestCase {
         return snap
     }
 
+    func testExitGeoSummaryDeduplicatesCityStatesAndPreservesDistinctCities() {
+        for (country, city, expected) in [("Singapore", "Singapore", "Singapore"),
+                                          ("Hong Kong", "HONG KONG", "Hong Kong"),
+                                          ("Japan", "Tokyo", "Japan · Tokyo")] {
+            var snapshot = healthySnapshot()
+            snapshot.intelligence = .success(IPIntelligenceData(providerName: "Net.Coffee", providerKind: .netCoffee,
+                                                                ip: "8.8.8.8", country: country, city: city))
+            XCTAssertEqual(AuditEvaluator.evaluate(settings: MoriSettings(), snapshot: snapshot).exitGeoSummary, expected)
+        }
+    }
+
+    func testSwitchVerificationWaitsAtBothGatesAndStillTripsOnConfirmedHazards() throws {
+        var snapshot = healthySnapshot()
+        snapshot.lastConfirmedTransport = .systemHTTPS(try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: 7890)))
+        snapshot.verifyingTransportSwitch = true
+        let report = AuditEvaluator.evaluate(settings: MoriSettings(), snapshot: snapshot)
+        let pending = "系统代理已切换，正在确认是否有运行中的 Claude。"
+        XCTAssertEqual(report.check(.netPathStability)?.status, .unknown)
+        XCTAssertEqual(report.check(.netPathStability)?.summary, pending)
+        XCTAssertEqual(report.l1Decision, .wait(pending))
+        XCTAssertEqual(report.l2Decision, .wait(pending))
+        snapshot.local = .unsafe("代理连接被拒绝")
+        let unsafe = AuditEvaluator.evaluate(settings: MoriSettings(), snapshot: snapshot)
+        XCTAssertEqual(unsafe.l1Decision, .trip("代理连接被拒绝"))
+        XCTAssertEqual(unsafe.l2Decision, unsafe.l1Decision)
+    }
+
     func testReportCopyAndMachineValuesRemainIndependent() throws {
         var snapshot = healthySnapshot()
         snapshot.stun = STUNObservation(mode: .autoTunnel, mappedIPs: ["1.1.1.1"], respondedServers: ["stun.cloudflare.com:3478"])

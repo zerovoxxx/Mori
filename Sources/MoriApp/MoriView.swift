@@ -76,6 +76,12 @@ struct MoriView: View {
         _eventFilter = State(initialValue: initialEventFilter)
     }
 
+    private func requestEnableProtection() {
+        withAnimation(NSApp?.isActive == true ? .easeOut(duration: 0.16) : nil) {
+            activeConfirmation = MoriDialogRequest(content: .enableProtection()) { model.enableProtection() }
+        }
+    }
+
     private var overallPostureTone: MoriTone {
         MoriTheme.postureTone(
             locked: model.state.lockedReason != nil,
@@ -166,6 +172,7 @@ struct MoriView: View {
                                 case .environmentGate:
                                     EnvironmentGateView(
                                         model: model,
+                                        onRequestEnableProtection: requestEnableProtection,
                                         onSelectScrollTarget: { anchor in
                                             DispatchQueue.main.async {
                                                 guard model.activePage == .environmentGate else { return }
@@ -525,7 +532,7 @@ struct MoriView: View {
         }()
         let launchBlockedHint: String? = {
             if model.canLaunchManaged { return nil }
-            if locked { return "解锁前不能启动" }
+            if locked { return model.state.enabled ? "解锁前不能启动" : "先启用保护再解锁" }
             if !model.state.enabled { return "启用保护后可启动" }
             if model.hasConfirmedL2Block { return "等待阻断项通过" }
             if model.checking || model.validating { return "正在检测…" }
@@ -629,12 +636,12 @@ struct MoriView: View {
                                 .font(.system(size: 12))
                                 .foregroundStyle(palette.fail)
                         }
-                        if locked {
+                        if locked && model.state.enabled {
                             Button("检查并解锁") {
                                 model.recover()
                             }
                             .buttonStyle(MoriButtonStyle(variant: .primary))
-                            .disabled(!model.state.enabled || model.checking || model.stopping || model.validating)
+                            .disabled(model.checking || model.stopping || model.validating)
                         } else if model.state.enabled && model.hasConfirmedL2Block {
                             Button(model.auditRunning ? "检测中…" : "重新检测") {
                                 model.startFullAudit(forceRefresh: true)
@@ -652,13 +659,7 @@ struct MoriView: View {
                             }
                                 .buttonStyle(MoriButtonStyle(variant: .secondary))
                         } else {
-                            Button("启用保护") {
-                                withAnimation(NSApp?.isActive == true ? .easeOut(duration: 0.16) : nil) {
-                                    activeConfirmation = MoriDialogRequest(content: .enableProtection()) {
-                                        model.enableProtection()
-                                    }
-                                }
-                            }
+                            Button("启用保护", action: requestEnableProtection)
                                 .buttonStyle(MoriButtonStyle(variant: .primary))
                         }
                     }

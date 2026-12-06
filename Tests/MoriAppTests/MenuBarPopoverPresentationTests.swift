@@ -42,7 +42,8 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         cleanBackupNIC: Bool = false,
         extraWarnings: Bool = false,
         trustScore: Double = 94,
-        onConsistency: (@Sendable () -> Void)? = nil,
+        lockedReason: String? = nil,
+        onConsistency: (@Sendable () async -> Void)? = nil,
         onEcosystem: (@Sendable () -> Void)? = nil,
         onIntelligence: (@Sendable () -> Void)? = nil,
         onDNSLeak: (@Sendable () -> Void)? = nil,
@@ -54,6 +55,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
 
         var initialState = ProtectionState()
+        initialState.lockedReason = lockedReason
         initialState.settings.country = targetCountry
         try StateStore(directory: dir).save(initialState)
 
@@ -68,7 +70,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         }
         probes.auditProbes = GateAuditRunner.Probes(
             consistency: { _ in
-                onConsistency?()
+                await onConsistency?()
                 return EgressConsistencyObservation(
                     cloudflare: .success(ExitObservation(ip: exitIP, country: exitCountry, timestamp: now)),
                     claude: .success(ExitObservation(ip: exitIP, country: exitCountry, timestamp: now)),
@@ -88,13 +90,14 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             },
             intelligence: { ip, _, _, _ in
                 onIntelligence?()
+                let location = ["US": ("United States", "San Jose"), "SG": ("Singapore", "Singapore")][exitCountry] ?? ("Japan", "Tokyo")
                 return .success(IPIntelligenceData(
                     providerName: "Net.Coffee",
                     providerKind: .netCoffee,
                     ip: ip,
-                    country: exitCountry == "US" ? "United States" : "Japan",
+                    country: location.0,
                     countryCode: exitCountry,
-                    city: exitCountry == "US" ? "San Jose" : "Tokyo",
+                    city: location.1,
                     cidr: "8.8.4.0/24",
                     asn: 15169,
                     organization: extraWarnings ? "Datacenter Cloud" : "Example Residential ISP",
@@ -220,6 +223,14 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         _ view: V,
         scheme: ColorScheme
     ) async throws -> (text: String, image: CGImage, sizePt: CGSize) {
+        let window = try await hostPopover(view, scheme: scheme)
+        defer { window.close() }
+        let image = try popoverImage(in: window)
+        return (try ocrImage(image), image, try XCTUnwrap(window.contentView).bounds.size)
+    }
+
+    @MainActor
+    private func hostPopover<V: View>(_ view: V, scheme: ColorScheme, staleHeight: CGFloat? = nil) async throws -> NSWindow {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
 
@@ -231,7 +242,7 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let naturalSize = host.fittingSize
         let width = max(364, ceil(naturalSize.width))
-        let height = max(100, ceil(naturalSize.height))
+        let height = staleHeight ?? max(100, ceil(naturalSize.height))
 
         let window = NSWindow(
             contentRect: CGRect(x: 40, y: 40, width: width, height: height),
@@ -241,8 +252,12 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         )
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+        if staleHeight != nil {
+            host.sizingOptions = []
+            window.contentMinSize = NSSize(width: width, height: height)
+            window.contentMaxSize = window.contentMinSize
+        }
         window.contentView = host
-        defer { window.close() }
 
         host.frame = CGRect(x: 0, y: 0, width: width, height: height)
         window.orderFrontRegardless()
@@ -252,7 +267,16 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         window.display()
 
-        let finalSize = host.bounds.size
+        return window
+    }
+
+    @MainActor
+    private func popoverImage(in window: NSWindow) throws -> CGImage {
+        let host = try XCTUnwrap(window.contentView)
+        host.layoutSubtreeIfNeeded()
+        window.display()
+        let width = host.bounds.width
+        let height = host.bounds.height
         let scale: CGFloat = 2
         let bitmap = try XCTUnwrap(NSBitmapImageRep(
             bitmapDataPlanes: nil,
@@ -268,8 +292,193 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         ))
         bitmap.size = NSSize(width: width, height: height)
         host.cacheDisplay(in: host.bounds, to: bitmap)
-        let image = try XCTUnwrap(bitmap.cgImage, "Failed to snapshot MoriMenuBarPopoverView")
-        return (try ocrImage(image), image, finalSize)
+        return try XCTUnwrap(bitmap.cgImage, "Failed to snapshot MoriMenuBarPopoverView")
+    }
+
+    @MainActor
+    func testLockedObservationBannerRequestsEnableAndSingaporeIsShownOnce() async throws {
+        let (model, _) = try makeFixtureModel(exitCountry: "SG", targetCountry: "SG", lockedReason: "已执行真实急停测试")
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+        var requested = false
+        let window = try await hostPopover(MoriMenuBarPopoverView(model: model, autoTriggerAuditOnAppear: false,
+                                                                 onRequestToggleProtection: { requested = true }), scheme: .light)
+        defer { window.close() }
+        let image = try popoverImage(in: window)
+        let text = try ocrImage(image)
+        assertContains(text, "保护已锁定，先启用保护再解锁")
+        assertExcludes(text, "检查并解锁")
+        assertContains(text, "Singapore · 目标 SG")
+        assertExcludes(text, "Singapore · Singapore")
+        XCTAssertEqual(window.contentLayoutRect.width, 364, accuracy: 1)
+        XCTAssertLessThanOrEqual(window.contentLayoutRect.height, 590)
+        // Hit the banner action, above the separate toggle in the footer.
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let button = try XCTUnwrap(request.results?.first {
+            $0.boundingBox.midY > 0.5 && $0.boundingBox.midX > 0.65 &&
+                $0.topCandidates(1).first.map { norm($0.string) == "启用保护" } == true
+        }, text)
+        let size = window.contentLayoutRect.size
+        let point = NSPoint(x: button.boundingBox.midX * size.width, y: button.boundingBox.midY * size.height)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
+        XCTAssertTrue(requested)
+        XCTAssertFalse(model.state.enabled)
+    }
+
+    @MainActor
+    func testHostWindowShrinksAtFixedTopAndRefreshIconStaysInsideItsButton() async throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let hold = PopoverTestFlag()
+            let (signal, resume) = AsyncStream<Void>.makeStream()
+            let (model, _) = try makeFixtureModel(cleanBackupNIC: true, onConsistency: {
+                if hold.value { for await _ in signal { break } }
+            })
+            defer { resume.finish(); model.cancelAudit() }
+            model.startFullAudit()
+            try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+            let view = MoriMenuBarPopoverView(model: model, autoTriggerAuditOnAppear: false)
+            let compact = try await renderPopover(view, scheme: scheme)
+            model.showNotice("请确认当前网络连接，然后重新检测。")
+            let tall = try await renderPopover(view, scheme: scheme)
+            XCTAssertGreaterThan(tall.sizePt.height, compact.sizePt.height + 15)
+
+            let window = try await hostPopover(MoriMenuBarPopoverView(model: model, autoTriggerAuditOnAppear: false,
+                                                                     syncHostWindowHeight: true), scheme: scheme, staleHeight: 580)
+            defer { window.close() }
+            let top = window.frame.maxY
+            func assertSize(_ naturalHeight: CGFloat) async throws {
+                try await waitUntil("window height \(naturalHeight), actual \(window.contentLayoutRect.height)") {
+                    abs(window.contentLayoutRect.height - naturalHeight) <= 2
+                }
+                XCTAssertEqual(window.contentLayoutRect.width, 364, accuracy: 0.5)
+                XCTAssertLessThanOrEqual(window.contentLayoutRect.height, 590)
+                XCTAssertEqual(window.frame.maxY, top, accuracy: 1)
+            }
+            try await assertSize(tall.sizePt.height)
+            try assertPopoverHeader(try popoverImage(in: window), reference: compact.image)
+            hold.set(true)
+            model.startFullAudit()
+            model.clearNotice()
+            try await assertSize(compact.sizePt.height)
+            for _ in 0..<3 {
+                try await Task.sleep(for: .milliseconds(90))
+                XCTAssertTrue(model.auditRunning)
+                try assertPopoverHeader(try popoverImage(in: window), reference: compact.image)
+            }
+            resume.finish()
+            try await waitUntil { !model.auditRunning }
+            try await assertSize(compact.sizePt.height)
+            try assertPopoverHeader(try popoverImage(in: window), reference: compact.image)
+            model.showNotice("请确认当前网络连接，然后重新检测。")
+            try await assertSize(tall.sizePt.height)
+        }
+    }
+
+    @MainActor
+    func testHostWindowSyncConvergesWithoutResizeOscillationUnderDefaultSizingOptions() async throws {
+        let (model, _) = try makeFixtureModel(cleanBackupNIC: true)
+        defer { model.cancelAudit() }
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+
+        let compact = try await renderPopover(MoriMenuBarPopoverView(model: model, autoTriggerAuditOnAppear: false), scheme: .light)
+        model.showNotice("请确认当前网络连接，然后重新检测。")
+        let tall = try await renderPopover(MoriMenuBarPopoverView(model: model, autoTriggerAuditOnAppear: false), scheme: .light)
+        XCTAssertGreaterThan(tall.sizePt.height, compact.sizePt.height + 15)
+
+        // Default NSHostingView.sizingOptions stays intact (mirrors real MenuBarExtra window hosting).
+        let window = try await hostPopover(
+            MoriMenuBarPopoverView(model: model, autoTriggerAuditOnAppear: false, syncHostWindowHeight: true),
+            scheme: .light
+        )
+        defer { window.close() }
+        let top = window.frame.maxY
+        try await waitUntil("initial tall sync") { abs(window.contentLayoutRect.height - tall.sizePt.height) <= 2 }
+
+        let resizeCount = PopoverTestCounter()
+        let token = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: window, queue: nil
+        ) { _ in resizeCount.increment() }
+        defer { NotificationCenter.default.removeObserver(token) }
+
+        model.clearNotice()
+        try await waitUntil("default sizing shrink") { abs(window.contentLayoutRect.height - compact.sizePt.height) <= 2 }
+        XCTAssertEqual(window.frame.maxY, top, accuracy: 1)
+
+        // After convergence under default NSHostingView.sizingOptions, no further resize notifications may fire.
+        let settledCompact = resizeCount.value
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(resizeCount.value, settledCompact, "Window height sync must not oscillate after shrinking")
+
+        // Growing back under default sizingOptions must also converge cleanly without oscillating.
+        model.showNotice("请确认当前网络连接，然后重新检测。")
+        try await waitUntil("default sizing grow") { abs(window.contentLayoutRect.height - tall.sizePt.height) <= 2 }
+        let settledTall = resizeCount.value
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(resizeCount.value, settledTall, "Window height sync must not oscillate after growing")
+
+        // With NSHostingView sizing disabled (stale MenuBarExtra panel), hidden windows are skipped until re-shown.
+        let staleWindow = try await hostPopover(
+            MoriMenuBarPopoverView(model: model, autoTriggerAuditOnAppear: false, syncHostWindowHeight: true),
+            scheme: .light,
+            staleHeight: 580
+        )
+        defer { staleWindow.close() }
+        let staleTop = staleWindow.frame.maxY
+        try await waitUntil("stale window initial sync") { abs(staleWindow.contentLayoutRect.height - tall.sizePt.height) <= 2 }
+
+        let staleResizes = PopoverTestCounter()
+        let staleToken = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResizeNotification, object: staleWindow, queue: nil
+        ) { _ in staleResizes.increment() }
+        defer { NotificationCenter.default.removeObserver(staleToken) }
+
+        staleWindow.orderOut(nil)
+        let hiddenCount = staleResizes.value
+        model.clearNotice()
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(staleResizes.value, hiddenCount, "Hidden window should not resize while ordered out")
+
+        staleWindow.orderFrontRegardless()
+        try await waitUntil("reopen sync") { abs(staleWindow.contentLayoutRect.height - compact.sizePt.height) <= 2 }
+        XCTAssertEqual(staleWindow.frame.maxY, staleTop, accuracy: 1)
+    }
+
+    private func assertPopoverHeader(_ image: CGImage, reference: CGImage,
+                                     file: StaticString = #filePath, line: UInt = #line) throws {
+        let scale = CGFloat(image.width) / 364
+        func pixels(_ source: CGImage, _ points: CGRect) throws -> [UInt8] {
+            let rect = points.applying(CGAffineTransform(scaleX: scale, y: scale))
+            return rgbaPixels(of: try XCTUnwrap(source.cropping(to: rect)))
+        }
+        // The first ten points contain only the hero gradient, including directly above the refresh icon.
+        let edge = CGRect(x: 1, y: 0, width: 362, height: 10)
+        let actual = try pixels(image, edge)
+        let expected = try pixels(reference, edge)
+        XCTAssertEqual(actual.count, expected.count, file: file, line: line)
+        let edgeError = zip(actual, expected).map { abs(Int($0) - Int($1)) }.max()
+        XCTAssertLessThanOrEqual(try XCTUnwrap(edgeError), 12, "Empty band or stray icon above header", file: file, line: line)
+
+        // Sample inside the 28pt button, excluding its border. Compare the glyph with the button's own fill.
+        let fill = try pixels(image, CGRect(x: 325, y: 29, width: 1, height: 1))
+        let glyph = try pixels(image, CGRect(x: 328, y: 22, width: 16, height: 16))
+        let ink = stride(from: 0, to: glyph.count, by: 4).filter { index in
+            (0..<3).contains { abs(Int(glyph[index + $0]) - Int(fill[$0])) > 50 }
+        }
+        XCTAssertGreaterThan(ink.count, Int(8 * scale * scale), "Empty refresh button", file: file, line: line)
+        if !ink.isEmpty {
+            let side = Int(16 * scale)
+            let centerX = ink.reduce(0.0) { $0 + Double(($1 / 4) % side) + 0.5 } / Double(ink.count)
+            let centerY = ink.reduce(0.0) { $0 + Double(($1 / 4) / side) + 0.5 } / Double(ink.count)
+            XCTAssertEqual(centerX / scale, 8, accuracy: 3, file: file, line: line)
+            XCTAssertEqual(centerY / scale, 8, accuracy: 3, file: file, line: line)
+        }
     }
 
     @MainActor

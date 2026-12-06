@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import MoriCore
 
@@ -26,6 +27,122 @@ private struct MoriMaxHeightProposalLayout: Layout {
             at: bounds.origin,
             proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
         )
+    }
+}
+
+private struct MoriMenuBarContentHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+private struct MoriMenuBarWindowHeightSync: NSViewRepresentable {
+    let height: CGFloat
+
+    final class WindowObserver: NSView {
+        var targetHeight: CGFloat = 0
+        private weak var observedWindow: NSWindow?
+        private var visibilityObservation: NSKeyValueObservation?
+        private var scheduled = false
+        private var syncing = false
+
+        private static let observedNotifications: [Notification.Name] = [
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResizeNotification,
+            NSWindow.didChangeOcclusionStateNotification,
+        ]
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            detach()
+            guard let window else { return }
+            observedWindow = window
+            for name in Self.observedNotifications {
+                NotificationCenter.default.addObserver(self, selector: #selector(windowChanged(_:)), name: name, object: window)
+            }
+            visibilityObservation = window.observe(\.isVisible, options: [.new]) { [weak self] _, change in
+                guard change.newValue == true else { return }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, !self.syncing else { return }
+                    self.scheduleSync()
+                }
+            }
+            scheduleSync()
+        }
+
+        func detach() {
+            visibilityObservation?.invalidate()
+            visibilityObservation = nil
+            guard let observedWindow else { return }
+            for name in Self.observedNotifications {
+                NotificationCenter.default.removeObserver(self, name: name, object: observedWindow)
+            }
+            self.observedWindow = nil
+        }
+
+        deinit {
+            visibilityObservation?.invalidate()
+            NotificationCenter.default.removeObserver(self)
+        }
+
+        @objc private func windowChanged(_ notification: Notification) {
+            guard !syncing else { return }
+            scheduleSync()
+        }
+
+        func scheduleSync() {
+            guard observedWindow != nil, targetHeight > 0, !scheduled, !syncing else { return }
+            scheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.scheduled = false
+                self.syncFrame()
+            }
+        }
+
+        private func syncFrame() {
+            guard let window = observedWindow, window === self.window, window.isVisible else { return }
+            let chromeHeight = window.frame.height - window.contentLayoutRect.height
+            let maxVisibleHeight = window.screen.map { max(1, floor($0.visibleFrame.height - chromeHeight)) }
+            let desiredHeight = maxVisibleHeight.map { min(targetHeight, $0) } ?? targetHeight
+            let layout = window.contentLayoutRect
+            let widthDelta = 364 - layout.width
+            let heightDelta = desiredHeight - layout.height
+            guard abs(widthDelta) > 1.0 || abs(heightDelta) > 1.0 else { return }
+            let old = window.frame
+            let newHeight = old.height + heightDelta
+            let frame = NSRect(x: old.minX, y: old.maxY - newHeight, width: old.width + widthDelta, height: newHeight)
+            let contentSize = window.contentRect(forFrameRect: frame).size
+            syncing = true
+            defer { syncing = false }
+            window.contentMinSize = contentSize
+            window.contentMaxSize = contentSize
+            window.setFrame(frame, display: true, animate: false)
+        }
+    }
+
+    func makeNSView(context: Context) -> WindowObserver { WindowObserver() }
+    func updateNSView(_ view: WindowObserver, context: Context) {
+        view.targetHeight = height
+        view.scheduleSync()
+    }
+    static func dismantleNSView(_ view: WindowObserver, coordinator: ()) { view.detach() }
+}
+
+private struct MoriSpinningRefreshIcon: View {
+    let isSpinning: Bool
+    @State private var spinStart = Date()
+
+    var body: some View {
+        TimelineView(.animation(paused: !isSpinning)) { context in
+            let elapsed = max(0, context.date.timeIntervalSince(spinStart))
+            let angle = isSpinning ? elapsed.truncatingRemainder(dividingBy: 0.85) / 0.85 * 360 : 0
+            Image(systemName: "arrow.clockwise")
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 16, height: 16)
+                .rotationEffect(.degrees(angle), anchor: .center)
+        }
+        .onAppear { if isSpinning { spinStart = Date() } }
+        .onChange(of: isSpinning) { running in if running { spinStart = Date() } }
     }
 }
 
@@ -73,11 +190,11 @@ struct MoriMenuBarPopoverView: View {
     var onRequestToggleProtection: () -> Void
     var onRequestQuit: () -> Void
     var autoTriggerAuditOnAppear: Bool
+    let syncHostWindowHeight: Bool
 
     @State private var gateTab: MoriPopoverGateTab
     @State private var peekCheckID: CheckID?
     @State private var expandedDomain: CheckDomain?
-    @State private var isSpinning = false
     @State private var quitHovered = false
 
     init(
@@ -86,6 +203,7 @@ struct MoriMenuBarPopoverView: View {
         initialPeekCheckID: CheckID? = nil,
         initialExpandedDomain: CheckDomain? = nil,
         autoTriggerAuditOnAppear: Bool = true,
+        syncHostWindowHeight: Bool = false,
         onOpenOverview: @escaping () -> Void = {},
         onOpenGate: @escaping (CheckID?) -> Void = { _ in },
         onRequestToggleProtection: @escaping () -> Void = {},
@@ -93,6 +211,7 @@ struct MoriMenuBarPopoverView: View {
     ) {
         self.model = model
         self.autoTriggerAuditOnAppear = autoTriggerAuditOnAppear
+        self.syncHostWindowHeight = syncHostWindowHeight
         self.onOpenOverview = onOpenOverview
         self.onOpenGate = onOpenGate
         self.onRequestToggleProtection = onRequestToggleProtection
@@ -205,15 +324,25 @@ struct MoriMenuBarPopoverView: View {
         // MenuBarExtra can propose the height of the compact shell before the list is shown.
         .fixedSize(horizontal: false, vertical: true)
         .background(palette.cardBg)
+        .background {
+            if syncHostWindowHeight {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: MoriMenuBarContentHeight.self, value: geometry.size.height)
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .backgroundPreferenceValue(MoriMenuBarContentHeight.self) { height in
+            if syncHostWindowHeight, height.isFinite, height > 0 {
+                MoriMenuBarWindowHeightSync(height: min(590, max(1, ceil(height))))
+                    .allowsHitTesting(false)
+            }
+        }
         .tint(palette.brand)
         .onAppear {
             if autoTriggerAuditOnAppear {
                 model.openMenuBarPopover()
             }
-            isSpinning = model.auditRunning
-        }
-        .onChange(of: model.auditRunning) { running in
-            isSpinning = running
         }
     }
 
@@ -265,16 +394,10 @@ struct MoriMenuBarPopoverView: View {
                         model.startFullAudit(forceRefresh: true)
                     }
                 } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 13, weight: .medium))
-                        .rotationEffect(.degrees(isSpinning ? 360 : 0))
-                        .animation(
-                            isSpinning
-                                ? .linear(duration: 0.85).repeatForever(autoreverses: false)
-                                : .default,
-                            value: isSpinning
-                        )
+                    MoriSpinningRefreshIcon(isSpinning: model.auditRunning)
                         .frame(width: 28, height: 28)
+                        .contentShape(RoundedRectangle(cornerRadius: 7))
+                        .clipped()
                         .foregroundStyle(model.auditRunning ? palette.brand : palette.ink2)
                         .background(
                             model.auditRunning ? palette.brandSoft : palette.btnBg,
@@ -376,7 +499,7 @@ struct MoriMenuBarPopoverView: View {
 
     @ViewBuilder
     private func launchAttributionBanner(palette: MoriPalette) -> some View {
-        if locked {
+        if locked && model.state.enabled {
             let isRestricted = report.check(.egressRestricted)?.status == .fail
             let message = isRestricted
                 ? "出口位于受限地区，解锁前不能启动"
@@ -385,16 +508,16 @@ struct MoriMenuBarPopoverView: View {
                 text: message,
                 actionTitle: "检查并解锁",
                 tone: .fail,
-                disabled: !model.state.enabled || model.checking || model.stopping || model.validating,
+                disabled: model.checking || model.stopping || model.validating,
                 palette: palette
             ) {
                 model.recover()
             }
         } else if !model.state.enabled {
             gateBanner(
-                text: "启用保护后才能启动 Claude",
+                text: locked ? "保护已锁定，先启用保护再解锁" : "启用保护后才能启动 Claude",
                 actionTitle: "启用保护",
-                tone: .warn,
+                tone: locked ? .fail : .warn,
                 disabled: false,
                 palette: palette
             ) {

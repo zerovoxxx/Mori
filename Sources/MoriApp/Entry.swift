@@ -105,6 +105,7 @@ private struct MoriMenuBarPopoverHost: View {
     var body: some View {
         MoriMenuBarPopoverView(
             model: model,
+            syncHostWindowHeight: true,
             onOpenOverview: {
                 model.navigateToOverview()
                 openWindow(id: "main")

@@ -277,7 +277,7 @@ public enum AuditEvaluator {
         }
         if let error = settings.validationError { return .wait(error) }
         if let pending = checks.first(where: {
-            [.netTransport, .gateStatePermit, .gateProcessIntegrity].contains($0.id) && $0.isBlocking
+            [.netTransport, .netPathStability, .gateStatePermit, .gateProcessIntegrity].contains($0.id) && $0.isBlocking
         }) { return .wait(pending.summary) }
         guard freshExit != nil else {
             if case .unknown(let reason) = snapshot.exit { return .wait(reason) }
@@ -346,6 +346,10 @@ public enum AuditEvaluator {
     }
 
     private static func evalNetPathStability(snapshot: AuditObservationSnapshot, now: Date) -> AuditCheckResult {
+        if snapshot.verifyingTransportSwitch {
+            return AuditCheckResult(id: .netPathStability, enforcement: .hard, status: .unknown,
+                                    summary: "系统代理已切换，正在确认是否有运行中的 Claude。", checkedAt: now)
+        }
         if let current = snapshot.transport, let last = snapshot.lastConfirmedTransport {
             if current.requiresProcessRestart(after: last) {
                 return AuditCheckResult(

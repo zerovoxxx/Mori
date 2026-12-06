@@ -297,6 +297,9 @@ final class MoriModel: ObservableObject {
     private var wakeObserver: NSObjectProtocol?
     private var wakeNotificationCenter: NotificationCenter?
     private var lastConfirmedTransport: NetworkTransport?
+    private var verifyingTransportSwitch = false
+    private var transportVerifyTask: Task<Void, Never>?
+    private static let transportSwitchLock = "系统代理已切换，运行中的 Claude 可能仍在使用旧代理，请检查并解锁。"
 
     init(store: StateStore = StateStore(), startMonitoring: Bool = true,
          notificationCenter: NotificationCenter? = nil, writer initialWriter: StateWriter? = nil,
@@ -415,6 +418,8 @@ final class MoriModel: ObservableObject {
     }
 
     deinit {
+        transportVerifyTask?.cancel()
+        verifyingTransportSwitch = false
         patrolTask?.cancel()
         localTask?.cancel()
         processLoop?.cancel()
@@ -516,7 +521,7 @@ final class MoriModel: ObservableObject {
         recent(processChecked, seconds: 8) ? processHealth : .unknown("进程检查结果已过期，等待重新检测。")
     }
 
-    var decision: Decision { connectionDecision() }
+    var decision: Decision { verifyingTransportSwitch ? auditReport.l1Decision : connectionDecision() }
 
     private func connectionDecision(acceptCurrentIP: Bool = false) -> Decision {
         let exitIsRecent = recent(exitChecked, seconds: 25)
@@ -595,7 +600,7 @@ final class MoriModel: ObservableObject {
 
     var canLaunchManaged: Bool {
         guard writer != nil, state.enabled, state.lockedReason == nil, savingError == nil,
-              !checking, !stopping, !validating else { return false }
+              !verifyingTransportSwitch, !checking, !stopping, !validating else { return false }
         guard decision.mayLaunch else { return false }
         if auditReport.isCompleteL2 {
             return auditReport.l2Decision.mayLaunch
@@ -655,6 +660,7 @@ final class MoriModel: ObservableObject {
         snapshot.local = networkStatus
         snapshot.transport = transport
         snapshot.lastConfirmedTransport = lastConfirmedTransport
+        snapshot.verifyingTransportSwitch = verifyingTransportSwitch
         if recent(exitChecked, seconds: 25) {
             snapshot.exit = exit
         } else {
@@ -753,6 +759,8 @@ final class MoriModel: ObservableObject {
         let message = (error as? StateStoreError)?.errorDescription ?? "保护状态保存失败，请检查磁盘空间和目录权限后重试。"
         savingError = message
         if state.lockedReason == nil {
+            cancelTransportVerification()
+            lastConfirmedTransport = transport
             state.lockedReason = "保护状态无法保存，Claude 暂时无法启动。"
             revision += 1
             scheduleStop()
@@ -826,6 +834,7 @@ final class MoriModel: ObservableObject {
     }
 
     func didWake() {
+        cancelTransportVerification()
         processGeneration += 1
         revision += 1
         pathRevision += 1
@@ -866,24 +875,37 @@ final class MoriModel: ObservableObject {
     }
 
     private func publish(_ connection: NetworkInspection, sampled: Instant) {
-        if transport != connection.transport {
+        let pathChanged = transport != connection.transport
+        if pathChanged {
             pathRevision += 1
+            // Keep the verification requirement even if the path flips back to the old baseline.
+            transportVerifyTask?.cancel()
+            transportVerifyTask = nil
             transport = connection.transport
             exitChecked = nil
             exit = .unknown("网络连接已变化，等待新的出口检测。")
             nextExit = nil
-            invalidateAuditCache()
         }
         let previous = local
         local = connection.health
         localChecked = sampled
-        if let path = connection.transport {
-            if let lastConfirmedTransport, path.requiresProcessRestart(after: lastConfirmedTransport) {
-                trip("系统代理已切换，运行中的 Claude 可能仍在使用旧代理，请检查并解锁。")
+        if case .unsafe(let reason) = connection.health, state.enabled {
+            trip(reason)
+        } else if let path = connection.transport {
+            if let baseline = lastConfirmedTransport, path.requiresProcessRestart(after: baseline) || verifyingTransportSwitch {
+                if !state.enabled || state.lockedReason != nil {
+                    cancelTransportVerification()
+                    lastConfirmedTransport = path
+                    scheduleStop()
+                } else if !cachedTargets.isEmpty || !associated.isEmpty || (processStatus.count ?? 0) > 0 {
+                    trip(Self.transportSwitchLock)
+                } else if transportVerifyTask == nil {
+                    startTransportVerification(to: path)
+                }
+            } else {
+                lastConfirmedTransport = path
             }
-            lastConfirmedTransport = path
         }
-        if case .unsafe(let reason) = connection.health { trip(reason) }
         if previous != local {
             let level: MoriEventLevel
             switch local {
@@ -893,7 +915,43 @@ final class MoriModel: ObservableObject {
             }
             record("网络检查：\(local.summary)", category: .audit, level: level)
         }
-        syncLiveAuditReport()
+        if pathChanged { invalidateAuditCache() } else { syncLiveAuditReport() }
+    }
+
+    private func cancelTransportVerification() {
+        transportVerifyTask?.cancel()
+        transportVerifyTask = nil
+        verifyingTransportSwitch = false
+    }
+
+    private func startTransportVerification(to path: NetworkTransport) {
+        verifyingTransportSwitch = true
+        let version = revision
+        let pathVersion = pathRevision
+        // A scan begun while the network probe was in flight can still describe the old path.
+        let boundary = clock.now
+        transportVerifyTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let fresh = await self?.sampleProcesses(after: boundary)
+            guard !Task.isCancelled, let self else { return }
+            self.transportVerifyTask = nil
+            guard self.pathRevision == pathVersion, self.transport == path,
+                  self.state.enabled, self.state.lockedReason == nil else { return }
+            guard self.revision == version else {
+                self.startTransportVerification(to: path)
+                return
+            }
+            self.verifyingTransportSwitch = false
+            self.lastConfirmedTransport = path
+            guard fresh == true, self.processStatus == .healthy(count: 0),
+                  self.cachedTargets.isEmpty, self.associated.isEmpty else {
+                self.trip(Self.transportSwitchLock)
+                return
+            }
+            self.record("系统代理已切换，当前未运行 Claude，正在重新检测出口。", category: .audit, level: .info)
+            self.syncLiveAuditReport()
+            await self.refreshExit(after: boundary)
+        }
     }
 
     private func sampleProcesses(after boundary: Instant? = nil) async -> Bool {
@@ -936,7 +994,7 @@ final class MoriModel: ObservableObject {
         return await work.value()
     }
 
-    func refreshExit() async { _ = await sampleExit() }
+    func refreshExit(after boundary: ContinuousClock.Instant? = nil) async { _ = await sampleExit(after: boundary) }
 
     private func sampleExit(after boundary: Instant? = nil) async -> Bool {
         if let work = exitWork {
@@ -1203,6 +1261,9 @@ final class MoriModel: ObservableObject {
         }
         snapshot.now = Date()
         snapshot.local = live.local
+        snapshot.transport = live.transport
+        snapshot.lastConfirmedTransport = live.lastConfirmedTransport
+        snapshot.verifyingTransportSwitch = live.verifyingTransportSwitch
         snapshot.processes = live.processes
         snapshot.statePermit = live.statePermit
         snapshot.previousIP = live.previousIP
@@ -1301,6 +1362,8 @@ final class MoriModel: ObservableObject {
 
     private func trip(_ reason: String) {
         guard state.enabled else { return }
+        cancelTransportVerification()
+        lastConfirmedTransport = transport
         revision += 1
         guard state.lockedReason == nil else { scheduleStop(); return }
         patrolTask?.cancel()
@@ -1382,6 +1445,8 @@ final class MoriModel: ObservableObject {
     }
 
     func pauseProtection() {
+        cancelTransportVerification()
+        lastConfirmedTransport = transport
         revision += 1
         revokeStop()
         state.enabled = false
@@ -1510,7 +1575,7 @@ final class MoriModel: ObservableObject {
     }
 
     private func freshCheck(ignoreLockForRecovery: Bool = false) async -> Decision {
-        guard writer != nil, savingError == nil, !validating else { return .wait("暂时无法完成保护检查，请稍后重试。") }
+        guard writer != nil, savingError == nil, !validating, !verifyingTransportSwitch else { return .wait("暂时无法完成保护检查，请稍后重试。") }
         validating = true
         defer { validating = false; schedulePatrol() }
         patrolTask?.cancel()
@@ -1518,7 +1583,7 @@ final class MoriModel: ObservableObject {
         cancelAudit()
         let version = revision
         let start = clock.now
-        guard await sampleLocal(after: start), revision == version else { return .wait("网络连接或保护状态已变化。") }
+        guard await sampleLocal(after: start), revision == version, !verifyingTransportSwitch else { return .wait("网络连接或保护状态已变化。") }
         let path = pathRevision
         async let observation = sampleExit(after: clock.now)
         var inventoryFresh = await sampleProcesses(after: start)
@@ -1585,7 +1650,7 @@ final class MoriModel: ObservableObject {
 
     private func mayLaunch(_ result: Decision) -> Bool {
         writer != nil && state.enabled && state.lockedReason == nil && savingError == nil && pendingSave == nil
-            && result.mayLaunch && decision.mayLaunch && auditReport.l2Decision.mayLaunch
+            && !verifyingTransportSwitch && result.mayLaunch && decision.mayLaunch && auditReport.l2Decision.mayLaunch
     }
 
     func authorizeCLI(pid: Int32) async -> SessionPermit? {
@@ -1685,6 +1750,8 @@ final class MoriModel: ObservableObject {
             }
             candidate.lastIP = confirmed.ip
             guard commit(candidate) else { return }
+            cancelTransportVerification()
+            lastConfirmedTransport = transport
             revision += 1
             revokeStop()
             schedulePatrol()
@@ -1720,6 +1787,8 @@ final class MoriModel: ObservableObject {
         }
         revision += 1
         revokeStop()
+        cancelTransportVerification()
+        lastConfirmedTransport = transport
         state.lockedReason = "已执行真实急停测试"
         scheduleStop()
         saveObservation()

@@ -263,9 +263,9 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
     public var blockingCondition: String {
         switch self {
         case .netTransport: return "代理拒绝连接、直连或设置无效时停止 Claude 并锁定"
-        case .netPathStability: return "代理地址、端口改变或在代理与隧道间切换时停止 Claude 并锁定"
+        case .netPathStability: return "运行 Claude 时代理地址、端口改变或在代理与隧道间切换，将停止 Claude 并锁定"
         case .gateProcessIntegrity: return "无法确认运行中的 Claude 进程时暂缓启动与解锁"
-        case .gateStatePermit: return "状态文件写入失败或保护规则发生变化时停止 Claude 并锁定，状态待修复或已锁定时拦截启动"
+        case .gateStatePermit: return "状态保存失败或规则变化时停止 Claude 并锁定；锁定后不会自动解除，需手动检查并解锁"
         case .egressCountry: return "Cloudflare 或 Claude 出口偏离目标地区时停止 Claude 并锁定"
         case .egressRestricted: return "出口位于受限地区（含中国大陆）时停止 Claude 并锁定"
         case .egressIPPin: return "锁定为指定出口 IP 后，出口与指定地址不同时停止 Claude 并锁定"
@@ -330,7 +330,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .gateProcessIntegrity:
             return "确认能识别当前运行的 Claude 进程。"
         case .gateStatePermit:
-            return "确认保护状态可正常保存，且当前规则有效。"
+            return "确认保护状态正常且未锁定，触发锁定后需手动检查并解锁。"
         case .gateCLIEnv:
             return "检查 Claude Code 安装与终端登录、代理设置是否冲突。"
         }
@@ -740,6 +740,8 @@ public struct AuditReport: Codable, Equatable, Sendable {
 
     public var exitGeoSummary: String? {
         let meta = check(.ipNetworkType)?.metadata ?? [:]
+        if let country = meta["country"], !country.isEmpty, let city = meta["city"],
+           country.caseInsensitiveCompare(city) == .orderedSame { return country }
         let parts = [meta["country"], meta["city"]]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
@@ -1173,6 +1175,7 @@ public struct AuditObservationSnapshot: Equatable, Sendable {
     public var local: LocalHealth = .unknown("网络连接待检测")
     public var transport: NetworkTransport? = nil
     public var lastConfirmedTransport: NetworkTransport? = nil
+    public var verifyingTransportSwitch = false
     public var exit: ExitHealth = .unknown("出口待检测")
     /// Automatic checks retain the last manual diagnosis for warning rows.
     public var blockingOnly = false
