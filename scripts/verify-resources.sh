@@ -33,6 +33,8 @@ swiftc -O -target "$SWIFT_TARGET" -enable-testing -emit-library -emit-module -mo
 swiftc -O -target "$SWIFT_TARGET" -I "$RUN_DIR" -L "$RUN_DIR" -lMoriCore \
     -Xlinker -rpath -Xlinker "$RUN_DIR" \
     "$PROJECT_DIR/Sources/MoriApp/BrowserRenderProbe.swift" \
+    "$PROJECT_DIR/Sources/MoriApp/MoriDialog.swift" \
+    "$PROJECT_DIR/Sources/MoriApp/MoriTheme.swift" \
     "$PROJECT_DIR/Sources/MoriApp/MoriModel.swift" \
     "$PROJECT_DIR/scripts/check-resources.swift" \
     -o "$RUN_DIR/check-resources"

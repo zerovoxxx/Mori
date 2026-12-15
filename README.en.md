@@ -20,7 +20,7 @@
 
 - **Client-independent detection**: Inspects macOS static HTTPS proxy settings and actual tunnel routes (`utun` / `tun` / `ppp` / `ipsec` / `wg`) directly—no proxy-client process inspection, config files, subscription URLs, or external-controller APIs required.
 - **Unified blocking policy & F1–F4 frequency tiers**: Consolidates 22 checks across 6 domains into binary **Block / Warn** policies (7 fixed blocking + 15 configurable; defaults to 12 blocking / 10 warn-only). Warn-only checks incur zero background overhead, while blocking rules govern both pre-launch admission and runtime enforcement.
-- **Kernel-verified process identity, no false kills on timeouts**: Resolves running Claude Desktop and Claude Code processes via `proc_pidpath` and `KERN_PROCARGS2` rather than mutable `argv[0]`, avoiding unrelated Node / Bun processes. Network timeouts or unreadable system states hold new launches and recovery while keeping running Claude sessions alive.
+- **Kernel-verified process identity**. Mori uses `proc_pidpath` and `KERN_PROCARGS2` to identify Claude Desktop and Claude Code and avoid stopping unrelated Node or Bun processes. If Mori cannot verify the exit, it retries immediately. Two consecutive failures stop Claude and lock protection.
 - **Native, lightweight, zero third-party dependencies**: Pure Swift 5.9 + SwiftUI with a 5-state Apricot Watch menu bar indicator after closing the window. Installs no root daemon and never reads Claude passwords, cookies, or Keychain items.
 
 ## Quick Start
@@ -97,7 +97,7 @@ Closing the main window keeps Mori guarding from the menu bar. **Quitting Mori s
 ## Protection Lifecycle & Fault Rules
 
 <p align="center">
-  <img src="./assets/readme/protection-lifecycle-en.svg" width="100%" alt="Mori four-stage protection lifecycle: observe and gate, active guard, graded timeout vs emergency stop, and persistent lock with manual recovery">
+  <img src="./assets/readme/protection-lifecycle-en.svg" width="100%" alt="Mori monitors the exit, stops Claude after two consecutive exit failures or a confirmed violation, and requires manual recovery">
 </p>
 
 | Condition | Running Claude (Protection Active) | Managed Launch / Manual Unlock |
@@ -106,7 +106,11 @@ Closing the main window keeps Mori guarding from the menu bar. **Quitting Mori s
 | Warn-only findings (e.g., datacenter IP, non-blocking F4 alerts) | Keep running and surface warning | Allowed |
 | Any blocking check confirms `fail` (e.g., restricted exit, country drift, proxy down, strict NIC DNS fault) | Terminate (`TERM → KILL`) and lock persistently | Blocked |
 | System proxy endpoint changes or proxy/tunnel mode switches while active | Terminate and lock persistently to avoid stale routes | Blocked |
-| Network timeout, exit lookup failure, or unreadable route/process state (`unknown`) | **Keep running**, display unknown, retry | Held / Blocked |
+| First failed exit check, including timeouts at all sources | Keep running and retry immediately | Held |
+| Two consecutive failed exit checks | **Stop and lock immediately on the second failure** | Blocked |
+| Other unknown results, such as unreadable routes or process state | Keep running and retry | Held |
+
+An exit check counts as one failure only if Claude and both Cloudflare sources fail to return a valid exit. On retry, Mori checks all three in parallel and skips the usual 10-second interval. A valid result from any source resets the count. Confirmed country or IP violations still trigger an immediate stop. Once locked, protection requires manual verification to unlock.
 
 The main window organizes everything into 5 sidebar views: **Overview (保护概览)**, **Environment Audit (环境检测)**, **Rules (检测规则)**, **Protection Tests (保护测试)** (6 isolated safe simulations + explicitly confirmed real emergency-stop test), and **Activity (事件记录)**.
 
@@ -145,7 +149,7 @@ Additional acceptance procedures are documented in [docs/testing.md](docs/testin
 ## Limitations & Security Boundaries
 
 - **Process-level emergency stop, not a firewall**: A detection window exists between a fault and process termination (~2s local, ~10s exit, plus scheduling and timeouts). Protection is inactive when Mori is quit, killed, or while macOS sleeps.
-- **Explicit availability trade-off**: Keeping running Claude processes alive during network timeouts (`unknown`) is deliberate and does not guarantee zero direct packets during transient faults. IP pinning and auditing do not replace full network or container isolation.
+- **Exposure during retries**. Claude keeps running until the retry completes, so direct traffic is still possible during a fault. IP pinning and auditing do not replace full network or container isolation.
 - **Honest fail-closed semantics**: Empty authoritative DNS results, zero STUN responses, or missing reputation fields evaluate to `warn` or `unknown`—never `pass`.
 - **No system mutation or credential access**: Mori never modifies system proxy, DNS, IPv6, or timezone settings, does not implement multi-account switching or root daemons, and never reads Claude passwords, cookies, or Keychain items.
 - **Isolated state & redacted exports**: State and event logs live under `~/Library/Application Support/Mori/` (dir `0700`, files `0600`). Custom HTTPS endpoints require `https://`; optional API keys are stored separately in `audit-secrets.json` bound to the exact URL, sent solely via `/usr/bin/curl` stdin headers with redirects disabled, and all diagnostic exports automatically scrub public IPs, bearer tokens, and secrets.

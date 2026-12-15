@@ -50,7 +50,7 @@ private final class GateFixture {
     init() { inspection = ProcessInspection(targets: [target]) }
     deinit { try? FileManager.default.removeItem(at: root) }
 
-    func model(useRuntimeConsistency: Bool = false) -> MoriModel {
+    func model(useRuntimeConsistency: Bool = false, startMonitoring: Bool = false) -> MoriModel {
         var probes = ProtectionProbes()
         probes.connection = {
             self.reads += 1
@@ -170,7 +170,7 @@ private final class GateFixture {
                 return HostCLIEnvObservation(cliInstallationPaths: ["/opt/homebrew/bin/claude"], detectedAuthEnvKeys: keys)
             }
         )
-        return MoriModel(store: store, startMonitoring: false, probes: probes)
+        return MoriModel(store: store, startMonitoring: startMonitoring, probes: probes)
     }
 
     func releaseExit() { holdExit = false; pendingExit?.resume(); pendingExit = nil }
@@ -462,6 +462,7 @@ final class ProtectionGateTests: XCTestCase {
             if scenario == .networkTimeout {
                 XCTAssertTrue(text.contains("运行中：继续运行"))
                 XCTAssertTrue(text.contains("新启动：暂缓启动和解锁"))
+                XCTAssertTrue(text.contains("连续 2 次出口检测失败：立即停止 Claude 并锁定"))
                 XCTAssertFalse(text.contains("仍保持锁定"))
             } else {
                 XCTAssertTrue(text.contains("运行中：停止 Claude 并锁定"))
@@ -686,6 +687,158 @@ final class ProtectionGateTests: XCTestCase {
                     && (try? fixture.store.load().lockedReason) == reason
             }
         }
+    }
+
+    @MainActor func testSecondExitFailureStopsImmediatelyAndRequiresManualRecovery() async throws {
+        let f = GateFixture()
+        f.selectProxy()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let healthy = f.observation
+        f.observation = .unknown("请求失败或超时")
+        await model.refreshExit()
+        XCTAssertNil(model.state.lockedReason)
+        XCTAssertTrue(f.stops.isEmpty)
+        XCTAssertFalse(model.canLaunchManaged)
+        XCTAssertTrue(model.events.contains { $0.level == .warn && $0.text.contains("1/2") })
+
+        await model.refreshExit()
+        let reason = try XCTUnwrap(model.state.lockedReason)
+        XCTAssertTrue(reason.contains("连续 2 次出口检测失败"))
+        XCTAssertEqual(model.statusBarPosture, .l1Locked)
+        try await waitUntil { f.stops == [[f.target]] && (try? f.store.load().lockedReason) == reason }
+        f.observation = healthy
+        await model.refreshExit()
+        XCTAssertEqual(model.state.lockedReason, reason)
+        XCTAssertFalse(model.canLaunchManaged)
+        model.recover()
+        try await waitUntil { model.state.lockedReason == nil }
+        XCTAssertNil(try f.store.load().lockedReason)
+        f.observation = .unknown("请求超时")
+        await model.refreshExit()
+        XCTAssertNil(model.state.lockedReason)
+    }
+
+    @MainActor func testExitRetryChecksRestrictedFallbackEvenWhenPrimaryRecovers() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let healthy = try XCTUnwrap(model.currentObservation)
+        f.observation = .unknown("请求超时")
+        await model.refreshExit()
+        XCTAssertNil(model.state.lockedReason)
+        f.runtimeExit = EgressConsistencyObservation(cloudflare: .success(healthy), claude: .success(healthy))
+        f.observation = .known(ExitObservation(ip: "223.5.5.5", country: "CN"))
+        await model.refreshExit()
+        let reason = try XCTUnwrap(model.state.lockedReason)
+        XCTAssertFalse(reason.contains("连续 2 次"))
+        XCTAssertEqual(model.currentObservation, healthy)
+        XCTAssertEqual(model.state.lastIP, healthy.ip)
+        try await waitUntil { f.stops.first == [f.target] }
+    }
+
+    @MainActor func testExitRetryStopsOnConfirmedPrimaryViolationBeforeFallbackReturns() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        f.observation = .unknown("请求超时")
+        await model.refreshExit()
+        XCTAssertNil(model.state.lockedReason)
+        let restricted = ExitObservation(ip: "223.5.5.5", country: "CN")
+        f.runtimeExit = EgressConsistencyObservation(cloudflare: .success(restricted), claude: .success(restricted))
+        f.holdExit = true
+        let retry = Task { await model.refreshExit() }
+        try await waitUntil("primary violation must not wait for the fallback", timeout: 2) {
+            model.state.lockedReason != nil && f.stops.first == [f.target]
+        }
+        f.releaseExit()
+        await retry.value
+        XCTAssertEqual(model.auditReport.check(.egressRestricted)?.status, .fail)
+    }
+
+    @MainActor func testExitRetryIgnoresFailureAfterSamplerDeadline() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        f.observation = .unknown("请求超时")
+        await model.refreshExit()
+        f.holdExit = true
+        // The shared worker can outlive its waiters. Release it only after they have timed out.
+        await model.refreshExit()
+        XCTAssertNotNil(f.pendingExit)
+        f.releaseExit()
+        try await waitUntil { !model.checking }
+        XCTAssertNil(model.state.lockedReason)
+        XCTAssertTrue(f.stops.isEmpty)
+    }
+
+    @MainActor func testExitFailureMonitorRetriesWithoutWaitingForNormalInterval() async throws {
+        let f = GateFixture()
+        f.selectProxy()
+        f.observation = .unknown("请求超时")
+        let model = f.model(useRuntimeConsistency: true, startMonitoring: true)
+        model.enableProtection()
+        try await waitUntil("two probes and stop before the next 10-second poll") {
+            model.state.lockedReason != nil && !f.stops.isEmpty
+        }
+        XCTAssertEqual(f.exits, 2)
+        XCTAssertEqual(f.stops.first, [f.target])
+    }
+
+    @MainActor func testExitFailureStreakResetsOnAnyValidSource() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let healthy = try XCTUnwrap(model.currentObservation)
+        let failed = EgressConsistencyObservation(cloudflare: .failure("超时"), claude: .failure("超时"))
+        for source in ["claude", "cloudflare", "fallback"] {
+            f.runtimeExit = failed
+            f.observation = .unknown("请求超时")
+            await model.refreshExit()
+            XCTAssertNil(model.state.lockedReason)
+            if source == "fallback" {
+                f.observation = .known(healthy)
+            } else {
+                f.runtimeExit = EgressConsistencyObservation(
+                    cloudflare: source == "cloudflare" ? .success(healthy) : .failure("超时"),
+                    claude: source == "claude" ? .success(healthy) : .failure("超时")
+                )
+            }
+            await model.refreshExit()
+            XCTAssertEqual(model.currentObservation, healthy)
+        }
+        f.observation = .unknown("请求超时")
+        await model.refreshExit()
+        XCTAssertNil(model.state.lockedReason)
+        XCTAssertTrue(f.stops.isEmpty)
+    }
+
+    @MainActor func testExitFailureCountsSharedSampleOnceAndRejectsObsoleteResults() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        f.observation = .unknown("请求超时")
+        f.holdExit = true
+        let first = Task { await model.refreshExit() }
+        try await waitUntil { f.pendingExit != nil }
+        Task { f.releaseExit() }
+        await model.refreshExit()
+        await first.value
+        XCTAssertNil(model.state.lockedReason)
+
+        f.holdExit = true
+        let stale = Task { await model.refreshExit() }
+        try await waitUntil { f.pendingExit != nil }
+        model.didWake()
+        f.releaseExit()
+        await stale.value
+        await model.refreshLocal()
+        await model.refreshExit()
+        XCTAssertNil(model.state.lockedReason)
+        model.pauseProtection()
+        for _ in 0..<2 { await model.refreshExit() }
+        XCTAssertNil(model.state.lockedReason)
+        XCTAssertTrue(f.stops.isEmpty)
+        let exits = f.exits
+        model.enableProtection()
+        try await waitUntil { f.exits > exits && !model.checking }
+        XCTAssertNil(model.state.lockedReason)
+        await model.refreshExit()
+        XCTAssertNotNil(model.state.lockedReason)
     }
 
     @MainActor func testRuntimePartialTimeoutKeepsClaudeRunningAndBlocksLaunchAndRecovery() async throws {

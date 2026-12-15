@@ -99,7 +99,7 @@ struct MoriDialogContent: Equatable, Sendable {
             tone: .brand,
             icon: .shieldCheck,
             title: "启用保护？",
-            message: "阻断项异常时会停止 Claude 并锁定。网络超时不会关闭已打开的窗口。",
+            message: "连续 2 次出口检测失败或确认阻断项异常时，会立即停止 Claude 并锁定。",
             primaryActionTitle: "启用保护",
             primaryActionVariant: .primary,
             cancelActionTitle: "取消",

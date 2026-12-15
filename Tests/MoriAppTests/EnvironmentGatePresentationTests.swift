@@ -1206,6 +1206,10 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         let window = try await hostInWindow(MoriView(model: model, initialPage: .tests), width: 1080, height: 800)
         defer { window.close() }
         assertContains(try capture(window).0, "选择上方场景查看模拟结果")
+        try clickLabel("网络超时", in: window)
+        let timeout = try capture(window).0
+        try assertWindowPhrase("连续 2 次出口检测失败", firstCapture: timeout, in: window)
+        try assertWindowPhrase("立即停止 Claude 并锁定", firstCapture: timeout, in: window)
         try clickLabel("网卡 DNS 异常", in: window)
         let (testsText, _) = try capture(window)
         assertContains(testsText, "场景：网卡 DNS 异常")
@@ -1301,7 +1305,10 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         func confirm(_ title: String, action: String, consequence: String, submit: Bool = false) async throws {
             let ocr = try await waitUntilDialogContains(title, in: window)
             assertContains(ocr, title)
-            assertContains(ocr, String(consequence.prefix(8)))
+            try assertWindowPhrase(consequence, firstCapture: ocr, in: window)
+            if title == "启用保护？" {
+                try assertWindowPhrase("立即停止 Claude 并锁定", firstCapture: ocr, in: window)
+            }
             assertContains(ocr, "取消")
             assertContains(ocr, action)
             assertExcludes(ocr, "Mori")
@@ -1310,7 +1317,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         }
 
         try clickLabel("启用保护", in: window)
-        try await confirm("启用保护？", action: "启用保护", consequence: "网络超时不会关闭已打开的窗口", submit: true)
+        try await confirm("启用保护？", action: "启用保护", consequence: "连续 2 次出口检测失败", submit: true)
         XCTAssertTrue(model.state.enabled)
         try clickLabel("暂停保护", in: window)
         try await confirm("暂停保护？", action: "暂停保护", consequence: "已有锁定仍会保留")

@@ -82,7 +82,7 @@
       <circle cx="840" cy="287" r="5.5" fill="#B299F8"/>
       <text x="856" y="294" font-size="20" font-weight="650" fill="#B299F8">超时或待确认 (unknown)</text>
       <text x="840" y="328" font-size="18" fill="#EAF1EE">暂缓新的受管启动与解锁</text>
-      <text x="840" y="356" font-size="18" fill="#B9C7C2">绝不误杀已运行的 Claude</text>
+      <text x="840" y="356" font-size="18" fill="#B9C7C2">连续两次出口检测失败即急停</text>
     </g>
     <g>
       <rect x="816" y="386" width="328" height="118" rx="14" fill="#241E15" stroke="#60451B" stroke-width="1.3"/>

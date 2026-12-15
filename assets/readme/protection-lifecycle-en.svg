@@ -47,7 +47,7 @@
       <text x="654" y="157" text-anchor="middle" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="16" font-weight="700" fill="#F2AE42">03</text>
       <text x="684" y="158" font-size="21" font-weight="650" fill="#EAF1EE">Graded Action</text>
       <line x1="634" y1="178" x2="846" y2="178" stroke="#26342F" stroke-width="1.1"/>
-      <text x="634" y="206" font-size="18" fill="#D5E0DC">Timeout: keep &amp; retry</text>
+      <text x="634" y="206" font-size="18" fill="#D5E0DC">Exit fails twice → stop</text>
       <text x="634" y="236" font-size="18" fill="#A3B5AE">Confirmed: TERM → KILL</text>
       <text x="634" y="266" font-size="18" fill="#A3B5AE">Re-verifies kernel PID</text>
     </g>

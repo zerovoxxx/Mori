@@ -2,7 +2,7 @@
      width="1200" height="378" viewBox="0 0 1200 378"
      role="img" aria-labelledby="title desc">
   <title id="title">Mori 保护闭环：从启动检查、持续守卫到异常锁定与手动解锁</title>
-  <desc id="desc">展示 Mori 的四阶段运行闭环：观察与启动门禁、后台持续守卫、超时保留或确诊急停、持久化锁定及手动检查解锁。</desc>
+  <desc id="desc">启用保护后持续监测，确认阻断异常或连续两次出口检测失败即停止 Claude 并锁定，恢复后须手动解锁。</desc>
 
   <defs>
     <marker id="arrowStage" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
@@ -47,7 +47,7 @@
       <text x="654" y="157" text-anchor="middle" font-family='ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace' font-size="16" font-weight="700" fill="#F2AE42">03</text>
       <text x="684" y="158" font-size="21" font-weight="650" fill="#EAF1EE">分级处置</text>
       <line x1="634" y1="178" x2="846" y2="178" stroke="#26342F" stroke-width="1.1"/>
-      <text x="634" y="206" font-size="18" fill="#D5E0DC">超时/未知：保留并重试</text>
+      <text x="634" y="206" font-size="18" fill="#D5E0DC">出口连续两次失败即急停</text>
       <text x="634" y="236" font-size="18" fill="#A3B5AE">确诊失败：TERM → KILL</text>
       <text x="634" y="266" font-size="18" fill="#A3B5AE">停止前复核内核路径</text>
     </g>

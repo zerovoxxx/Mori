@@ -82,7 +82,7 @@
       <circle cx="840" cy="287" r="5.5" fill="#B299F8"/>
       <text x="856" y="294" font-size="20" font-weight="650" fill="#B299F8">Timeout / Unknown</text>
       <text x="840" y="328" font-size="18" fill="#EAF1EE">Holds new launch &amp; recovery</text>
-      <text x="840" y="356" font-size="18" fill="#B9C7C2">Keeps running Claude alive</text>
+      <text x="840" y="356" font-size="18" fill="#B9C7C2">2 exit failures in a row → stop</text>
     </g>
     <g>
       <rect x="816" y="386" width="328" height="118" rx="14" fill="#241E15" stroke="#60451B" stroke-width="1.3"/>

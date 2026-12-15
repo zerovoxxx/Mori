@@ -48,7 +48,7 @@ enum MoriSimulationScenario: String, CaseIterable, Identifiable, Sendable {
 
     var subtitle: String {
         switch self {
-        case .networkTimeout: return "等待网络恢复，已运行的 Claude 继续运行"
+        case .networkTimeout: return "首次超时立即复测，连续两次失败就急停"
         case .multiTargetMismatch: return "出口地区不一致时停止 Claude 并锁定"
         case .restrictedRegion: return "发现受限出口时停止 Claude 并锁定"
         case .ipMismatch: return "出口与指定地址不同时停止 Claude 并锁定"
@@ -230,8 +230,10 @@ final class MoriModel: ObservableObject {
     private var processChecked: Instant?
     private var exitChecked: Instant?
     private var nextExit: Instant?
-    private var revision = 0
-    private var pathRevision = 0
+    // Only two consecutive, accepted samples on the same path and policy can trip.
+    private var exitRetryPending = false
+    private var revision = 0 { didSet { exitRetryPending = false } }
+    private var pathRevision = 0 { didSet { exitRetryPending = false } }
     private var auditRevision = 0
     private var auditGeneration = 0
     private var processGeneration = 0
@@ -402,7 +404,9 @@ final class MoriModel: ObservableObject {
         }
         networkTask = Task { [weak self] in
             while !Task.isCancelled && self != nil {
-                if self?.exitDue == true { await self?.refreshExit() }
+                if self?.exitDue == true, await self?.sampleExit() == true, self?.exitRetryPending == true {
+                    continue
+                }
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
             }
         }
@@ -433,7 +437,7 @@ final class MoriModel: ObservableObject {
         disk.sync {}
     }
 
-    private var exitDue: Bool { nextExit.map { clock.now >= $0 } ?? true }
+    private var exitDue: Bool { exitRetryPending || (nextExit.map { clock.now >= $0 } ?? true) }
 
     private func recent(_ time: Instant?, seconds: Int) -> Bool {
         time.map { $0.duration(to: clock.now) < .seconds(seconds) } ?? false
@@ -523,9 +527,11 @@ final class MoriModel: ObservableObject {
 
     var decision: Decision { verifyingTransportSwitch ? auditReport.l1Decision : connectionDecision() }
 
-    private func connectionDecision(acceptCurrentIP: Bool = false) -> Decision {
+    private func connectionDecision(acceptCurrentIP: Bool = false, fallback: ExitObservation? = nil) -> Decision {
         let exitIsRecent = recent(exitChecked, seconds: 25)
-        let observed = exitIsRecent ? exit : .unknown("出口待检测")
+        // The consistency pair already covers both primary sites. Check a parallel fallback
+        // against the same fixed rules without replacing the displayed exit or Claude baseline.
+        let observed = exitIsRecent ? (fallback.map(ExitHealth.known) ?? exit) : .unknown("出口待检测")
         return MoriPolicy.evaluate(settings: state.settings, local: networkStatus, exit: observed,
                                    processes: processStatus, previousIP: acceptCurrentIP ? nil : state.lastIP,
                                    consistency: exitIsRecent ? lastAuditSnapshot.consistency : nil,
@@ -1006,10 +1012,18 @@ final class MoriModel: ObservableObject {
         guard let path = transport, recent(localChecked, seconds: 8) else { return false }
         let version = revision
         let pathVersion = pathRevision
+        let retrying = exitRetryPending
         let start = clock.now
         checking = true
-        let work = Sample(start: start, limit: .seconds(18)) { [weak self, probes] in
+        let limit: Duration = .seconds(18)
+        let work = Sample(start: start, limit: limit) { [weak self, probes] in
             let inspector = EgressConsistencyInspector(transport: path)
+            let fallback: @MainActor () async -> ExitHealth = {
+                if let probe = probes.exit { return await probe(path) }
+                return await inspector.inspectFallbackExit()
+            }
+            // On the retry all three sources can time out in parallel. They still form one sample.
+            async let earlyFallback = retrying ? fallback() : nil
             let consistency: EgressConsistencyObservation?
             if let probe = probes.runtimeConsistency {
                 consistency = await probe(path)
@@ -1018,13 +1032,25 @@ final class MoriModel: ObservableObject {
             } else {
                 consistency = nil
             }
-            let result: ExitHealth
-            if let observation = consistency?.claude.value ?? consistency?.cloudflare.value {
-                result = .known(observation)
-            } else if let probe = probes.exit {
-                result = await probe(path)
+            let primary = consistency?.claude.value ?? consistency?.cloudflare.value
+            let retryFallback: ExitHealth?
+            // A primary violation can go straight to path revalidation and enforcement.
+            // Waiting for the backup here could delay an already confirmed stop.
+            if retrying, let primary, let self,
+               case .trip = MoriPolicy.evaluate(settings: self.state.settings, local: self.networkStatus,
+                                                exit: .known(primary), previousIP: self.state.lastIP,
+                                                consistency: consistency) {
+                retryFallback = nil
             } else {
-                result = await inspector.inspectFallbackExit()
+                retryFallback = await earlyFallback
+            }
+            let result: ExitHealth
+            if let primary {
+                result = .known(primary)
+            } else if let retryFallback {
+                result = retryFallback
+            } else {
+                result = await fallback()
             }
             guard let self else { return false }
             defer { self.exitWork = nil; self.checking = false }
@@ -1032,6 +1058,8 @@ final class MoriModel: ObservableObject {
             guard self.revision == version, self.pathRevision == pathVersion,
                   await self.sampleLocal(after: received), self.revision == version,
                   self.pathRevision == pathVersion, self.transport == path else { return false }
+            // Sample releases its waiters at the deadline, but its worker can still finish later.
+            if case .unknown = result, self.clock.now >= start.advanced(by: limit) { return false }
             let domesticIP = self.lastAuditSnapshot.consistency?.domesticIP
             let hadReputationExit = self.patrolPrerequisitesReady(for: .ipTrustScore)
             self.exit = result
@@ -1055,7 +1083,7 @@ final class MoriModel: ObservableObject {
                 self.lastAuditSnapshot.inspectedChecks.formUnion([.egressCountry, .egressRestricted, .egressIPPin, .egressConsistency, .egressIPChurn])
                 self.lastAuditSnapshot.timedOutChecks.remove(.egressConsistency)
             }
-            if case .trip(let reason) = self.connectionDecision(acceptCurrentIP: self.recovering) { self.trip(reason) }
+            self.enforceExitSample(retryFallback: retryFallback)
             if let observation = claudeExit {
                 self.previousIPForSample = self.state.lastIP
                 if self.state.lockedReason == nil, self.state.lastIP != observation.ip,
@@ -1072,12 +1100,32 @@ final class MoriModel: ObservableObject {
                     self.record(entry, category: .audit, level: .info)
                 }
             }
-            if case .unknown(let reason) = result { self.record(reason, category: .audit, level: .warn) }
             self.syncLiveAuditReport()
             return true
         }
         exitWork = work
         return await work.value()
+    }
+
+    private func enforceExitSample(retryFallback: ExitHealth?) {
+        let extra: ExitObservation?
+        if case .known(let observation) = retryFallback { extra = observation } else { extra = nil }
+        if case .trip(let reason) = connectionDecision(acceptCurrentIP: recovering, fallback: extra) {
+            trip(reason)
+            return
+        }
+        guard case .unknown(let reason) = exit else {
+            exitRetryPending = false
+            return
+        }
+        if !state.enabled || state.lockedReason != nil {
+            record(reason, category: .audit, level: .warn)
+        } else if exitRetryPending {
+            trip("连续 2 次出口检测失败，\(reason)")
+        } else {
+            exitRetryPending = true
+            record("出口检测失败（1/2），正在复测。\(reason)", category: .audit, level: .warn)
+        }
     }
 
     // MARK: - Unified Environment Gate Execution (Cold-Start & Full L2)
@@ -1978,6 +2026,9 @@ final class MoriModel: ObservableObject {
             "运行中：\(running)",
             "新启动：\(launch)",
         ]
+        if scenario == .networkTimeout {
+            lines.append("连续 2 次出口检测失败：立即停止 Claude 并锁定，恢复后需手动解锁")
+        }
         if sandbox.lockedReason != nil {
             sandbox.observe(.allow)
             lines.append("网络恢复后：\(sandbox.lockedReason != nil ? "仍保持锁定" : "已解锁")")
