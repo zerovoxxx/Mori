@@ -7,7 +7,7 @@
 > | 文档类型 | SPEC |
 > | 需求 ID | 261215-aga |
 > | 文档状态 | 已完成 |
-> | 发布版本 | 未定 |
+> | 发布版本 | 1.0.2 |
 > | 创建日期 | 2026-12-15 |
 > | 最后更新 | 2026-12-15 |
 > | 作者 | zerovoxxx |
@@ -24,6 +24,7 @@
 - `Sources/MoriApp/MoriDialog.swift` 更新启用保护提示。`Tests/MoriAppTests/ProtectionGateTests.swift` 和 `EnvironmentGatePresentationTests.swift` 验证执行结果与实际窗口。
 - 术语表、两份 README、`docs/testing.md` 及 `assets/readme/` 中对应的架构与保护流程图同步说明这项例外。
 - `scripts/verify-resources.sh` 补齐独立编译 MoriModel 所需的弹窗和主题文件，保留原压力测试及断言。
+- `packaging/Info.plist` 设置版本 1.0.2、构建号 3。`packaging/Install.txt` 的中英文说明同步连续失败的急停规则。
 
 ## 实现说明
 
@@ -78,6 +79,15 @@
 | 2026-12-15 | `swift build --disable-sandbox`、`swift test --disable-sandbox --filter 'ProtectionGateTests.testSecondExitFailure\|ProtectionGateTests.testExitFailure\|ProtectionGateTests.testExitRetryChecksRestrictedFallback\|ProtectionGateTests.testExitRetryStopsOnConfirmedPrimaryViolation'` | PASS | 提交前在相同基线复核，构建和 6 项急停回归均返回 0。 |
 | 2026-12-15 | `swift run --disable-sandbox mori-diagnostics --audit --json`、`python3 scripts/verify-release.py /Applications/Mori.app`、`diff -qr dist/Mori.app /Applications/Mori.app` | PASS | 诊断和应用校验均返回 0。新版启用弹窗显示连续 2 次失败立即急停。恢复保护后界面显示运行中，16 项阻断检查均通过，原有设置未变。 |
 
+## 1.0.2 发布验证
+
+| 日期 | 命令 | 结果 | 备注 |
+|---|---|---|---|
+| 2026-12-15 | `plutil -lint packaging/Info.plist`、`swift build --disable-sandbox`、`swift test --disable-sandbox --filter 'MoriCoreTests\|MenuBarPopoverPresentationTests\|MoriModelLifecycleTests\|ProtectionGateTests'`、`swift test --disable-sandbox --filter EnvironmentGatePresentationTests` | PASS | 构建和两组测试均返回 0。对照 `swift test list --disable-sandbox --skip-build`，228/228 通过。Swift 源码、测试和构建脚本与前次发布转换验证一致。 |
+| 2026-12-15 | `bash scripts/build-installer.sh x86_64`、`bash scripts/build-installer.sh arm64` | PASS | 两种架构构建均返回 0，输出 DMG、PKG 与 SHA-256 清单。使用本地 ad hoc 签名，PKG 未签名，未经 Apple 公证。 |
+| 2026-12-15 | `shasum -a 256 -c`、`hdiutil verify`、`hdiutil attach -readonly -nobrowse`、`pkgutil --expand-full`、`lipo -archs`、`python3 scripts/verify-release.py`、`diff -qr` | PASS | 改用系统临时目录只读挂载后，四个安装包均通过校验，版本、架构和签名正确。逐架构比对，DMG 与 PKG 中的应用一致，DMG 含更新后的双语说明。 |
+| 2026-12-15 | `swift run --disable-sandbox --skip-build mori-diagnostics --audit --json`、`python3 scripts/verify-release.py /Applications/Mori.app`、`diff -qr /Applications/Mori.app dist/Mori.app` | PASS | 诊断和比对均返回 0。Apple Silicon 本机界面显示 1.0.2，原有配置保持一致，恢复保护后 16/16 阻断项通过。Intel 版完成包内容及签名校验。 |
+
 ## 变更日志
 
 - 2026-12-15 明确出口检测失败的急停规则与验收边界。
@@ -90,3 +100,4 @@
 - 2026-12-15 主站已确认违规时跳过等待备用站，补充停止时序回归，独立复核通过。
 - 2026-12-15 完成两种构建的全量用例核对、资源压力复测与本地构建验证。
 - 2026-12-15 在本机替换应用，核对运行版本并恢复升级前的保护状态。
+- 2026-12-15 升级至 1.0.2（构建 3），更新安装说明，完成双架构打包及本机升级验证。
