@@ -174,6 +174,52 @@ struct ProtectionProbes {
     var runtimeConsistency: ((NetworkTransport) async -> EgressConsistencyObservation)?
     var stop: ([ProcessIdentity], StopAuthorization) async -> StopReport = { await ProcessStopper.stop($0, authorization: $1) }
     var auditProbes: GateAuditRunner.Probes? = nil
+
+    @MainActor func inspectPair(on path: NetworkTransport) async -> EgressConsistencyObservation {
+        if let runtimeConsistency { return await runtimeConsistency(path) }
+        return await EgressConsistencyInspector(transport: path).inspectConsistency(includeDomesticReference: false)
+    }
+
+    @MainActor func comparisonReference(on path: NetworkTransport) async -> EgressConsistencyObservation {
+        let unavailable = EgressConsistencyObservation(cloudflare: .notChecked, claude: .notChecked)
+        guard await connection().transport == path, !Task.isCancelled else { return unavailable }
+        let pair = await inspectPair(on: path)
+        guard !Task.isCancelled, await connection().transport == path else { return unavailable }
+        return pair
+    }
+}
+
+/// A display-only summary. No address or gate decision can be recovered from it.
+struct GRPCProbeResult {
+    enum Status: Equatable {
+        case consistent(String)
+        case different
+        case unavailable
+        case expired
+    }
+
+    private let outcome: Status
+    private let expiresAt: Date
+    let date: Date
+    var status: Status { status(at: Date()) }
+
+    func status(at now: Date) -> Status {
+        now <= expiresAt ? outcome : .expired
+    }
+
+    init(_ pairs: [EgressConsistencyObservation], now: Date = Date()) {
+        date = now
+        let samples = pairs.flatMap { [$0.cloudflare.value, $0.claude.value] }.compactMap { $0 }
+        guard samples.count == 2 * pairs.count, let first = samples.first,
+              samples.allSatisfy({ $0.isFresh(at: now) }) else {
+            outcome = .unavailable
+            expiresAt = now.addingTimeInterval(25)
+            return
+        }
+        expiresAt = samples.reduce(now) { min($0, $1.timestamp) }.addingTimeInterval(25)
+        outcome = samples.allSatisfy { $0.ip == first.ip && $0.country == first.country }
+            ? .consistent(first.country) : .different
+    }
 }
 
 @MainActor
@@ -190,6 +236,9 @@ final class MoriModel: ObservableObject {
     @Published private(set) var noticeIsError = false
     @Published private(set) var noticeDialog: MoriDialogContent?
     @Published private(set) var checking = false
+    @Published private(set) var grpcObservation: GRPCProbeResult?
+    @Published private(set) var grpcComparison: GRPCProbeResult?
+    @Published private(set) var comparingGRPC = false
     @Published private(set) var stopping = false
     @Published private(set) var savingError: String?
     @Published var simulationOutput: [String] = []
@@ -232,8 +281,8 @@ final class MoriModel: ObservableObject {
     private var nextExit: Instant?
     // Only two consecutive, accepted samples on the same path and policy can trip.
     private var exitRetryPending = false
-    private var revision = 0 { didSet { exitRetryPending = false } }
-    private var pathRevision = 0 { didSet { exitRetryPending = false } }
+    private var revision = 0 { didSet { exitRetryPending = false; resetGRPCProbe() } }
+    private var pathRevision = 0 { didSet { exitRetryPending = false; resetGRPCProbe() } }
     private var auditRevision = 0
     private var auditGeneration = 0
     private var processGeneration = 0
@@ -246,6 +295,8 @@ final class MoriModel: ObservableObject {
     private var previousIPForSample: String?
     private var localTask: Task<Void, Never>?
     private var networkTask: Task<Void, Never>?
+    private var grpcTask: Task<Void, Never>?
+    private var nextGRPCProbe: Instant?
     private var processLoop: Task<Void, Never>?
     private var auditTask: Task<Void, Never>?
     private var lastAuditSnapshot = AuditObservationSnapshot()
@@ -404,7 +455,9 @@ final class MoriModel: ObservableObject {
         }
         networkTask = Task { [weak self] in
             while !Task.isCancelled && self != nil {
-                if self?.exitDue == true, await self?.sampleExit() == true, self?.exitRetryPending == true {
+                if self?.observingGRPC == true {
+                    self?.startGRPCProbe(compare: false)
+                } else if self?.exitDue == true, await self?.sampleExit() == true, self?.exitRetryPending == true {
                     continue
                 }
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
@@ -428,6 +481,7 @@ final class MoriModel: ObservableObject {
         localTask?.cancel()
         processLoop?.cancel()
         networkTask?.cancel()
+        grpcTask?.cancel()
         auditTask?.cancel()
         stopAuthorization.cancel()
         if let wakeObserver { wakeNotificationCenter?.removeObserver(wakeObserver) }
@@ -438,6 +492,61 @@ final class MoriModel: ObservableObject {
     }
 
     private var exitDue: Bool { exitRetryPending || (nextExit.map { clock.now >= $0 } ?? true) }
+
+    var grpcPortConflict: Bool {
+        guard case .systemHTTPS(let actual) = transport,
+              actual.port == state.settings.grpcProbeEndpoint?.port else { return false }
+        return actual.host == "localhost" || actual.host == "::1" || actual.host.hasPrefix("127.")
+    }
+
+    var observingGRPC: Bool {
+        !state.enabled && state.settings.grpcProbeEndpoint != nil && !grpcPortConflict
+    }
+
+    private func resetGRPCProbe() {
+        guard grpcTask != nil || nextGRPCProbe != nil else { return }
+        grpcTask?.cancel()
+        grpcTask = nil
+        nextGRPCProbe = nil
+        grpcObservation = nil
+        grpcComparison = nil
+        comparingGRPC = false
+    }
+
+    func compareGRPCExit() { startGRPCProbe(compare: true) }
+
+    // Never await this worker in the guard loop. Enabling protection must be able
+    // to start the actual path immediately, even when the other port is hung.
+    private func startGRPCProbe(compare: Bool) {
+        guard let endpoint = state.settings.grpcProbeEndpoint, !grpcPortConflict,
+              let actual = transport, case .healthy = networkStatus, !comparingGRPC else { return }
+        if compare {
+            grpcTask?.cancel()
+            comparingGRPC = true
+            grpcComparison = nil
+        } else {
+            guard grpcTask == nil, nextGRPCProbe.map({ clock.now >= $0 }) ?? true else { return }
+        }
+        nextGRPCProbe = clock.now.advanced(by: .seconds(10))
+        grpcTask = Task { [weak self, probes] in
+            async let reference = compare ? probes.comparisonReference(on: actual) : nil
+            let independent = await probes.inspectPair(on: .systemHTTPS(endpoint))
+            let baseline = await reference
+            guard !Task.isCancelled, let self else { return }
+            self.grpcTask = nil
+            self.comparingGRPC = false
+            if self.observingGRPC {
+                self.grpcObservation = GRPCProbeResult([independent])
+            }
+            if let baseline {
+                self.grpcComparison = GRPCProbeResult([independent, baseline])
+            } else {
+                // The next scheduled observation can reflect a different upstream
+                // even when the local listener and the country stayed the same.
+                self.grpcComparison = nil
+            }
+        }
+    }
 
     private func recent(_ time: Instant?, seconds: Int) -> Bool {
         time.map { $0.duration(to: clock.now) < .seconds(seconds) } ?? false
@@ -570,8 +679,9 @@ final class MoriModel: ObservableObject {
     }
 
     var currentObservation: ExitObservation? {
-        if case .known(let result) = exit { return result }
-        return nil
+        guard recent(exitChecked, seconds: 25), case .known(let result) = exit,
+              result.isFresh(at: Date()) else { return nil }
+        return result
     }
 
     var desktopInstallationText: String {
@@ -1025,10 +1135,8 @@ final class MoriModel: ObservableObject {
             // On the retry all three sources can time out in parallel. They still form one sample.
             async let earlyFallback = retrying ? fallback() : nil
             let consistency: EgressConsistencyObservation?
-            if let probe = probes.runtimeConsistency {
-                consistency = await probe(path)
-            } else if probes.exit == nil {
-                consistency = await inspector.inspectConsistency(includeDomesticReference: false)
+            if probes.runtimeConsistency != nil || probes.exit == nil {
+                consistency = await probes.inspectPair(on: path)
             } else {
                 consistency = nil
             }
@@ -1069,6 +1177,12 @@ final class MoriModel: ObservableObject {
             // Only comparable Claude samples establish or change the churn baseline.
             let claudeExit = consistency?.claude.value.flatMap { $0.isFresh(at: Date()) ? $0 : nil }
             let sampledIP = consistency == nil ? self.currentObservation?.ip : claudeExit?.ip
+            // A newer guard result supersedes both displayed and in-flight comparisons.
+            if self.comparingGRPC || self.grpcComparison != nil,
+               sampledIP == nil || self.lastSampledIP != sampledIP ||
+               consistency?.cloudflare.value?.ip != sampledIP || consistency?.cloudflare.value?.country != claudeExit?.country {
+                self.resetGRPCProbe()
+            }
             if self.lastSampledIP != sampledIP {
                 self.lastSampledIP = sampledIP
                 self.invalidateAuditCache(exitChanged: true)
@@ -1522,6 +1636,18 @@ final class MoriModel: ObservableObject {
         let old = state.settings
         var candidate = state
         candidate.settings = settings
+        // Changing only the observation port must not cancel a stop, a retry or a launch permit.
+        if !needsRepair, customAPIKey == nil, old.grpcProbePort != settings.grpcProbePort,
+           old.gateSettings == settings.gateSettings {
+            guard commit(candidate) else { return false }
+            resetGRPCProbe()
+            if !state.enabled { nextExit = nil }
+            showNotice("设置已保存", dialog: MoriDialogContent(
+                tone: .pass, icon: .checkmark, title: "设置已保存",
+                message: "已更新独立检测设置。保护始终检查 Claude 实际使用的网络路径。"
+            ))
+            return true
+        }
         guard commitSettings(candidate, customAPIKey: customAPIKey) else { return false }
         revision += 1
         processGeneration += 1

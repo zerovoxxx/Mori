@@ -53,6 +53,16 @@ In static system proxy mode, launch Claude Code through Mori so proxy environmen
 
 Closing the main window keeps Mori guarding from the menu bar. **Quitting Mori stops monitoring and enforcement**; reopening returns to observation mode while preserving any active lockout.
 
+### 4. Observe a gRPC node through a dedicated local port (optional)
+
+If your proxy client already provides a dedicated HTTP or mixed listener for a gRPC node, open **Rules → Independent exit checks (独立出口检测)**, turn on **通过 gRPC 节点观察出口**, enter the local port and save. The switch defaults to off. Mori connects to `127.0.0.1` and needs no node credentials. Use a different port from the active system proxy. Leave the remote server port in the proxy client.
+
+For example, a [Mihomo listener](https://wiki.metacubex.one/en/config/inbound/listeners/) can use `type: http`, `listen: 127.0.0.1`, a free `port` and a `proxy` pinned to a specific node. The client and server must already support the same [gRPC transport](https://wiki.metacubex.one/en/config/proxies/transport/#grpc-opts). Mori leaves the client configuration and global node selection untouched.
+
+- **Observation mode** sends the two scheduled checks to `1.1.1.1` and `claude.ai` through the dedicated listener every 10 seconds. Overview shows the observation time and region or an error. A silent failure of the actual path may go unnoticed in this mode. Independent results never populate the gate, exit history or IP baseline.
+- **Protection, managed launches, recovery and environment audits** always check the actual proxy or tunnel. With protection enabled, both sites are still checked every 10 seconds. One failed round triggers an immediate retry and two consecutive failed rounds trigger the emergency stop. The switch does not reduce connections while protection is enabled.
+- **Compare exits (对照出口)** sends two additional checks on each path. A match requires four fresh results with the same IP and region. It cannot establish node identity, gRPC usage or connection reuse.
+
 ## Unified Environment Audit (22 Checks)
 
 <p align="center">

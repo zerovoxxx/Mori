@@ -515,6 +515,9 @@ struct MoriView: View {
         let heroDesc: String = {
             if let reason = model.state.lockedReason { return reason }
             if !model.state.enabled {
+                if model.observingGRPC {
+                    return "gRPC 独立观察 · \(grpcObservationText)。启用保护后会检查 Claude 实际使用的路径。"
+                }
                 return "当前仅监测网络，不会停止 Claude。启用保护后，阻断项异常将自动停止 Claude 并锁定。"
             }
             if let l2Reason = model.l2BlockReason {
@@ -1132,7 +1135,75 @@ struct MoriView: View {
                     palette: palette
                 )
             }
+
+            grpcSettings(palette: palette)
         }
+    }
+
+    private var grpcObservationText: String {
+        guard case .healthy = model.networkStatus else { return "等待实际网络路径" }
+        guard let result = model.grpcObservation else { return "等待双站检测" }
+        return grpcResultText(result, label: "双站")
+    }
+
+    private func grpcResultText(_ result: GRPCProbeResult, label: String) -> String {
+        let time = result.date.formatted(date: .omitted, time: .standard)
+        switch result.status {
+        case .consistent(let country): return "\(time) · \(label)出口一致（\(country)）"
+        case .different: return "\(time) · \(label)出口不一致"
+        case .unavailable: return "\(time) · 无法确认\(label)出口，请检查代理端口和连接"
+        case .expired: return "\(time) · 上次结果已过期，请重新检测"
+        }
+    }
+
+    private func grpcSettings(palette: MoriPalette) -> some View {
+        let enabled = draft.grpcProbePort != nil
+        let saved = draft.grpcProbePort == model.state.settings.grpcProbePort
+        let invalid = enabled && draft.grpcProbeEndpoint == nil
+        return MoriPrefGroup("独立出口检测") {
+            switchRow(
+                title: "通过 gRPC 节点观察出口",
+                description: "仅在观察模式下每 10 秒检测双站。保护开启后始终检查 Claude 实际使用的路径。",
+                isOn: Binding(
+                    get: { draft.grpcProbePort != nil },
+                    set: { draft.grpcProbePort = $0 ? model.state.settings.grpcProbePort ?? "" : nil }
+                ),
+                isLast: !enabled, palette: palette
+            )
+            if enabled {
+                HStack(spacing: 10) {
+                    Text("127.0.0.1")
+                        .font(.system(size: 14, design: .monospaced))
+                    moriTextField(
+                        placeholder: "代理端口",
+                        text: Binding(get: { draft.grpcProbePort ?? "" }, set: { draft.grpcProbePort = $0 }),
+                        invalid: invalid, palette: palette
+                    )
+                    .frame(width: 124)
+                    Button(model.comparingGRPC ? "正在对照…" : "对照出口", action: model.compareGRPCExit)
+                        .buttonStyle(MoriButtonStyle(variant: .secondary, compact: true))
+                        .disabled(!saved || invalid || model.grpcPortConflict || model.comparingGRPC || model.transport == nil)
+                }
+                Text("请先在代理客户端将独立的 HTTP 或混合端口绑定到 gRPC 节点。Mori 不会切换节点，出口相同也无法证明上游协议。")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(palette.ink3)
+                if invalid {
+                    settingsValidationMessage(settingsToSave.validationIssue, for: .grpcProbePort, palette: palette)
+                } else if !saved {
+                    Text("保存后可对照实际路径和独立端口的出口。").foregroundStyle(palette.ink3)
+                } else if model.grpcPortConflict {
+                    Text("端口与系统代理相同，仍在检查实际路径。请更换独立端口。").foregroundStyle(palette.warn)
+                } else {
+                    Text(model.state.enabled ? "保护中 · 仅按需对照，定时检测使用实际路径" : grpcObservationText)
+                        .foregroundStyle(palette.ink2)
+                    if let result = model.grpcComparison {
+                        Text(grpcResultText(result, label: "两条路径的"))
+                            .foregroundStyle(palette.ink)
+                    }
+                }
+            }
+        }
+        .font(.system(size: 12.5))
     }
 
     private func switchRow(title: String, description: String, isOn: Binding<Bool>,

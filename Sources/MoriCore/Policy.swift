@@ -11,11 +11,14 @@ public struct MoriSettings: Codable, Equatable, Sendable {
     public var desktopApplicationPath = ""
     public var cliExecutablePath = ""
     public var auditPolicy = AuditPolicyConfig()
+    /// Optional local HTTP CONNECT listener for observation only.
+    public var grpcProbePort: String?
 
     public init() {}
 
     enum CodingKeys: String, CodingKey {
         case country, pinnedIP, pinEnabled, protectDesktop, protectCLI, desktopApplicationPath, cliExecutablePath, auditPolicy
+        case grpcProbePort
     }
 
     public init(from decoder: Decoder) throws {
@@ -28,6 +31,19 @@ public struct MoriSettings: Codable, Equatable, Sendable {
         desktopApplicationPath = try values.decodeIfPresent(String.self, forKey: .desktopApplicationPath) ?? ""
         cliExecutablePath = try values.decodeIfPresent(String.self, forKey: .cliExecutablePath) ?? ""
         auditPolicy = try values.decodeIfPresent(AuditPolicyConfig.self, forKey: .auditPolicy) ?? AuditPolicyConfig()
+        grpcProbePort = try values.decodeIfPresent(String.self, forKey: .grpcProbePort)
+    }
+
+    public var grpcProbeEndpoint: ProxyEndpoint? {
+        guard let text = grpcProbePort, (1...5).contains(text.utf8.count),
+              text.utf8.allSatisfy({ (48...57).contains($0) }), let port = Int(text) else { return nil }
+        return ProxyEndpoint(host: "127.0.0.1", port: port)
+    }
+
+    public var gateSettings: MoriSettings {
+        var copy = self
+        copy.grpcProbePort = nil
+        return copy
     }
 
     public func configFingerprint(secretDigest: String = "") -> String {
@@ -35,7 +51,7 @@ public struct MoriSettings: Codable, Equatable, Sendable {
         encoder.outputFormatting = [.sortedKeys]
         var payload: Data
         do {
-            payload = try encoder.encode(self)
+            payload = try encoder.encode(gateSettings)
         } catch {
             // Fail-closed: never collapse unencodable settings to a constant empty digest.
             var randomBytes = [UInt8](repeating: 0, count: 32)
@@ -49,7 +65,7 @@ public struct MoriSettings: Codable, Equatable, Sendable {
     }
 
     public enum ValidationField: Equatable, Sendable {
-        case country, pinnedIP, protectTargets, desktopApplicationPath, cliExecutablePath, auditPolicy
+        case country, pinnedIP, protectTargets, desktopApplicationPath, cliExecutablePath, auditPolicy, grpcProbePort
     }
 
     public var validationError: String? { validationIssue?.message }
@@ -85,6 +101,9 @@ public struct MoriSettings: Codable, Equatable, Sendable {
         }
         if let policyError = auditPolicy.validationError {
             return (.auditPolicy, policyError)
+        }
+        if grpcProbePort != nil && grpcProbeEndpoint == nil {
+            return (.grpcProbePort, "请输入 1 至 65535 的本机代理端口")
         }
         return nil
     }

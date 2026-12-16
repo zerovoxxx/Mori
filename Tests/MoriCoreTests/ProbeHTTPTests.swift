@@ -131,6 +131,25 @@ final class ProbeHTTPTests: XCTestCase {
         XCTAssertNil(observation.claude.value)
     }
 
+    func testGRPCListenerReceivesBothConnectRequestsAndFailuresStayLocal() async throws {
+        let received = expectation(description: "Local proxy received CONNECT")
+        let capture = HTTPRequestCapture(received)
+        let (listener, url, connections) = try await server(body: Data(), status: 403, capture: capture)
+        defer { listener.cancel() }
+        var settings = MoriSettings()
+        settings.grpcProbePort = String(try XCTUnwrap(url.port))
+        let endpoint = try XCTUnwrap(settings.grpcProbeEndpoint)
+        let result = await EgressConsistencyInspector(transport: .systemHTTPS(endpoint))
+            .inspectConsistency(includeDomesticReference: false)
+        await fulfillment(of: [received], timeout: 3)
+        XCTAssertEqual(connections.value, 2)
+        XCTAssertTrue(capture.text.contains("CONNECT claude.ai:443 "))
+        XCTAssertTrue(capture.text.contains("CONNECT 1.1.1.1:443 "))
+        XCTAssertNil(result.claude.value)
+        XCTAssertNil(result.cloudflare.value)
+        XCTAssertNil(result.domesticIP)
+    }
+
     func testCustomHeadersAreSentViaStdinConfigWithoutAppearingInProcessArguments() async throws {
         let received = expectation(description: "Custom header received")
         let capture = HTTPRequestCapture(received)

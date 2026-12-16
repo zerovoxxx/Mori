@@ -35,6 +35,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
                                   trustScore: Double = 92,
                                   isResidential: Bool? = true,
                                   isDatacenter: Bool? = false,
+                                  useRuntimeConsistency: Bool = false,
                                   targets: [ProcessIdentity] = [],
                                   onTrustScoreQuery: (@Sendable () -> Void)? = nil,
                                   onExitProbe: (@Sendable () -> Void)? = nil) throws -> (MoriModel, URL) {
@@ -45,6 +46,12 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         let now = Date()
         var probes = ProtectionProbes()
         probes.connection = { NetworkInspection(health: .healthy(interface: transport.summary), transport: transport) }
+        if useRuntimeConsistency {
+            probes.runtimeConsistency = { _ in
+                let exit = ExitObservation(ip: "8.8.4.4", country: "JP")
+                return EgressConsistencyObservation(cloudflare: .success(exit), claude: .success(exit))
+            }
+        }
         probes.exit = { _ in
             onExitProbe?()
             return .known(ExitObservation(ip: "8.8.4.4", country: "JP", timestamp: now))
@@ -935,10 +942,12 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         model.clearNotice()
         try await waitUntil { !model.checking }
 
-        let (settingsText, _) = try await renderInWindow(
+        let settingsWindow = try await hostInWindow(
             MoriView(model: model, initialPage: .settings),
             width: 1080, height: 1550, scheme: .light
         )
+        defer { settingsWindow.close() }
+        let settingsText = try capture(settingsWindow).0
         for expected in [
             "检测规则",
             "目标地区与受限地区",
@@ -948,7 +957,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             "指定出口 IP", "保护对象与安装位置", "Claude Desktop 路径", "Claude Code 路径",
             "目标地区", "锁定为指定出口 IP", "填入当前 IP", "保存并重新检测", "保存后自动重新检测"
         ] {
-            assertContains(settingsText, expected)
+            try assertWindowPhrase(expected, firstCapture: settingsText, in: settingsWindow)
         }
         assertExcludes(settingsText, "出口与规则")
         assertExcludes(settingsText, "轻量快速")
@@ -965,6 +974,40 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             restricted.country = code
             XCTAssertNotNil(restricted.validationError, "\(code) must be rejected by validationError")
         }
+    }
+
+    @MainActor
+    func testGRPCObservationSwitchValidationSaveAndCompare() async throws {
+        let (model, directory) = try makeFixtureModel(useRuntimeConsistency: true)
+        let window = try await hostInWindow(MoriView(model: model, initialPage: .settings), width: 1080, height: 1670)
+        defer { window.close(); model.cancelAudit() }
+        let initial = try capture(window).0
+        assertContains(initial, "独立出口检测")
+        assertExcludes(initial, "对照出口")
+        let title = try textPoint("节点观察出口", in: window)
+        try click(window, x: 1018, fromTop: title.y + 9)
+        try await Task.sleep(for: .milliseconds(250))
+        let expanded = try capture(window).0
+        try assertWindowPhrase("65535", firstCapture: expanded, in: window)
+        try assertWindowPhrase("127.0.0.1", firstCapture: expanded, in: window)
+        try clickLabel("代理端口", in: window)
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.insertText("17890", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        try await Task.sleep(for: .milliseconds(100))
+        try assertWindowPhrase("保存并重新检测", firstCapture: capture(window).0, in: window)
+        try clickLabel("重新检测", in: window)
+        try await waitUntil { model.state.settings.grpcProbePort == "17890" }
+        XCTAssertEqual(try StateStore(directory: directory).load().settings.grpcProbePort, "17890")
+        model.clearNotice()
+        await model.refreshLocal()
+        try await Task.sleep(for: .milliseconds(200))
+        try clickLabel("对照出口", in: window)
+        try await waitUntil { model.grpcComparison?.status == .consistent("JP") }
+        try await Task.sleep(for: .milliseconds(100))
+        try assertWindowPhrase("两条路径的出口一致", firstCapture: capture(window).0, in: window)
+        model.activePage = .overview
+        try await Task.sleep(for: .milliseconds(200))
+        try assertWindowPhrase("独立观察", firstCapture: capture(window).0, in: window)
     }
 
     @MainActor

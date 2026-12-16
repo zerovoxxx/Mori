@@ -27,6 +27,10 @@ private final class GateFixture {
     var observation: ExitHealth = .known(ExitObservation(ip: "8.8.8.8", country: "JP"))
     var splitExit: EgressConsistencyObservation?
     var runtimeExit: EgressConsistencyObservation?
+    var runtimePaths: [NetworkTransport] = []
+    var independentExit: EgressConsistencyObservation?
+    var holdIndependent = false
+    var pendingIndependent: CheckedContinuation<Void, Never>?
     var exits = 0
     var reads = 0
     var inventoryReads = 0
@@ -63,7 +67,12 @@ private final class GateFixture {
             return self.observation
         }
         if useRuntimeConsistency {
-            probes.runtimeConsistency = { _ in
+            probes.runtimeConsistency = { path in
+                self.runtimePaths.append(path)
+                if path != self.connection.transport {
+                    if self.holdIndependent { await withCheckedContinuation { self.pendingIndependent = $0 } }
+                    if let independent = self.independentExit { return independent }
+                }
                 if let runtimeExit = self.runtimeExit { return runtimeExit }
                 if case .known(let exit) = self.observation {
                     return EgressConsistencyObservation(cloudflare: .success(exit), claude: .success(exit))
@@ -192,6 +201,213 @@ private final class GateFixture {
 final class ProtectionGateTests: XCTestCase {
     private let switchLock = "系统代理已切换，运行中的 Claude 可能仍在使用旧代理，请检查并解锁。"
     private let switchEvent = "系统代理已切换，当前未运行 Claude，正在重新检测出口。"
+
+    @MainActor func testGRPCSettingIsOptionalLoopbackOnlyAndNotAGateRule() throws {
+        let original = MoriSettings()
+        let data = try JSONEncoder().encode(original)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("grpcProbePort"))
+        var settings = try JSONDecoder().decode(MoriSettings.self, from: data)
+        XCTAssertNil(settings.grpcProbePort)
+        for invalid in ["", "0", "65536", "-1", "+42", "12.0", " 42", "１２", "example.org:443", "123\n"] {
+            settings.grpcProbePort = invalid
+            XCTAssertNil(settings.grpcProbeEndpoint)
+            XCTAssertEqual(settings.validationIssue?.field, .grpcProbePort)
+        }
+        for port in ["1", "65535"] {
+            settings.grpcProbePort = port
+            XCTAssertNil(settings.validationIssue)
+            XCTAssertEqual(settings.grpcProbeEndpoint?.url, "http://127.0.0.1:\(port)")
+            XCTAssertEqual(settings.configFingerprint(), original.configFingerprint())
+        }
+    }
+
+    @MainActor func testGRPCObservationPollsOnlyTheSeparatePortAndRestoresActualChecks() async throws {
+        let f = GateFixture()
+        f.selectProxy()
+        let independent = NetworkTransport.systemHTTPS(try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: 17890)))
+        let other = ExitObservation(ip: "9.9.9.9", country: "SG")
+        f.independentExit = EgressConsistencyObservation(cloudflare: .success(other), claude: .success(other))
+        var state = ProtectionState()
+        state.settings.grpcProbePort = "17890"
+        try f.store.acquireWriter().save(state)
+        let model = f.model(useRuntimeConsistency: true, startMonitoring: true)
+        try await waitUntil { model.grpcObservation != nil }
+        XCTAssertEqual(model.grpcObservation?.status, .consistent("SG"))
+        XCTAssertEqual(f.runtimePaths, [independent])
+        XCTAssertEqual(model.transport, f.connection.transport)
+        XCTAssertNil(model.currentObservation)
+        XCTAssertNil(model.state.lastIP)
+        XCTAssertTrue(model.exitHistory.isEmpty)
+        XCTAssertNil(model.auditReport.claudeExit)
+        try await waitUntil("second independent probe", timeout: 13) { f.runtimePaths.count >= 2 }
+        XCTAssertEqual(f.runtimePaths, [independent, independent])
+        var settings = model.state.settings
+        settings.grpcProbePort = nil
+        XCTAssertTrue(model.saveSettings(settings))
+        try await waitUntil { model.currentObservation?.ip == "8.8.8.8" }
+        XCTAssertEqual(f.runtimePaths.last, f.connection.transport)
+        XCTAssertNil(model.grpcObservation)
+        XCTAssertNil(try f.store.load().settings.grpcProbePort)
+    }
+
+    @MainActor func testGRPCInFlightObservationNeverBlocksRealRetryAndStop() async throws {
+        let f = GateFixture()
+        f.selectProxy()
+        let healthy = ExitObservation(ip: "8.8.8.8", country: "JP")
+        f.independentExit = EgressConsistencyObservation(cloudflare: .success(healthy), claude: .success(healthy))
+        f.holdIndependent = true
+        defer { f.pendingIndependent?.resume() }
+        var state = ProtectionState()
+        state.settings.grpcProbePort = "17890"
+        try f.store.acquireWriter().save(state)
+        let model = f.model(useRuntimeConsistency: true, startMonitoring: true)
+        try await waitUntil { f.pendingIndependent != nil }
+        f.observation = .unknown("实际代理超时")
+        model.enableProtection()
+        try await waitUntil { model.state.lockedReason != nil && !f.stops.isEmpty }
+        XCTAssertTrue(model.state.lockedReason?.contains("连续 2 次出口检测失败") == true)
+        XCTAssertEqual(f.exits, 2)
+        XCTAssertEqual(f.stops.first, [f.target])
+        XCTAssertEqual(f.runtimePaths.dropFirst().filter { $0 != f.connection.transport }.count, 0)
+        f.pendingIndependent?.resume()
+        f.pendingIndependent = nil
+        await Task.yield()
+        XCTAssertNil(model.grpcObservation)
+        XCTAssertNil(model.state.lastIP)
+        XCTAssertFalse(model.canLaunchManaged)
+    }
+
+    @MainActor func testGRPCComparisonRequiresFourFreshMatchingObservationsAndCannotUpdateGate() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let original = model.currentObservation
+        let history = model.exitHistory
+        var settings = model.state.settings
+        settings.grpcProbePort = "17890"
+        XCTAssertTrue(model.saveSettings(settings))
+        XCTAssertEqual(try f.store.load().settings.grpcProbePort, "17890")
+        f.runtimePaths.removeAll()
+        model.compareGRPCExit()
+        try await waitUntil { model.grpcComparison?.status == .consistent("JP") }
+        XCTAssertEqual(f.runtimePaths.count, 2)
+        XCTAssertTrue(f.runtimePaths.contains(f.path))
+        let other = ExitObservation(ip: "9.9.9.9", country: "JP")
+        let stale = ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: Date().addingTimeInterval(-60))
+        let good = try XCTUnwrap(original)
+        for (probe, expected) in [
+            (EgressConsistencyObservation(cloudflare: .success(other), claude: .success(good)), GRPCProbeResult.Status.different),
+            (EgressConsistencyObservation(cloudflare: .success(other), claude: .success(other)), .different),
+            (EgressConsistencyObservation(cloudflare: .success(stale), claude: .success(good)), .unavailable),
+            (EgressConsistencyObservation(cloudflare: .success(good), claude: .failure("timeout")), .unavailable)
+        ] {
+            f.independentExit = probe
+            model.compareGRPCExit()
+            try await waitUntil { !model.comparingGRPC }
+            XCTAssertEqual(model.grpcComparison?.status, expected)
+        }
+        XCTAssertEqual(model.currentObservation, original)
+        XCTAssertEqual(model.exitHistory, history)
+        XCTAssertNil(model.state.lockedReason)
+        XCTAssertTrue(model.canLaunchManaged)
+        XCTAssertTrue(f.stops.isEmpty)
+        f.independentExit = nil
+        model.compareGRPCExit()
+        try await waitUntil { model.grpcComparison?.status == .consistent("JP") }
+        f.observation = .unknown("网络超时")
+        await model.refreshExit()
+        XCTAssertNil(model.grpcComparison, "A new failure must clear the previous match")
+        XCTAssertNil(model.state.lockedReason)
+        settings.grpcProbePort = nil
+        XCTAssertTrue(model.saveSettings(settings))
+        await model.refreshExit()
+        XCTAssertTrue(model.state.lockedReason?.contains("连续 2 次") == true)
+    }
+
+    @MainActor func testGRPCComparisonInFlightCannotOverwriteNewerFailure() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let good = try XCTUnwrap(model.currentObservation)
+        var settings = model.state.settings
+        settings.grpcProbePort = "17890"
+        XCTAssertTrue(model.saveSettings(settings))
+        f.independentExit = EgressConsistencyObservation(cloudflare: .success(good), claude: .success(good))
+        f.holdIndependent = true
+        defer { f.pendingIndependent?.resume() }
+        f.runtimePaths.removeAll()
+        model.compareGRPCExit()
+        try await waitUntil { f.pendingIndependent != nil && f.runtimePaths.contains(f.path) }
+        f.observation = .unknown("网络超时")
+        await model.refreshExit()
+        XCTAssertFalse(model.comparingGRPC)
+        f.pendingIndependent?.resume()
+        f.pendingIndependent = nil
+        await Task.yield()
+        XCTAssertNil(model.grpcComparison)
+        XCTAssertFalse(model.canLaunchManaged)
+        XCTAssertNil(model.state.lockedReason)
+    }
+
+    @MainActor func testGRPCComparisonExpiresWithOldestSampleAndCannotReviveAnOldActualIP() async throws {
+        let now = Date()
+        let earlier = ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: now.addingTimeInterval(-22))
+        let latest = ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: now)
+        let pair = EgressConsistencyObservation(cloudflare: .success(latest), claude: .success(latest))
+        let reference = EgressConsistencyObservation(cloudflare: .success(earlier), claude: .success(latest))
+        let result = GRPCProbeResult([pair, reference], now: now)
+        XCTAssertEqual(result.status(at: now.addingTimeInterval(2)), .consistent("JP"))
+        XCTAssertEqual(result.status(at: now.addingTimeInterval(4)), .expired)
+
+        let f = GateFixture()
+        f.observation = .known(ExitObservation(ip: "8.8.8.8", country: "JP", timestamp: now.addingTimeInterval(-60)))
+        let model = f.model(useRuntimeConsistency: true)
+        await model.refreshLocal()
+        await model.refreshExit()
+        var settings = model.state.settings
+        settings.grpcProbePort = "17890"
+        XCTAssertTrue(model.saveSettings(settings))
+        XCTAssertNil(model.currentObservation)
+        settings.grpcProbePort = nil
+        XCTAssertTrue(model.saveSettings(settings))
+        XCTAssertNil(model.currentObservation)
+    }
+
+    @MainActor func testGRPCComparisonRejectsSharedPortAndDropsResultsOnPathChange() async throws {
+        let f = GateFixture()
+        f.selectProxy()
+        let model = f.model(useRuntimeConsistency: true)
+        await model.refreshLocal()
+        var settings = model.state.settings
+        settings.grpcProbePort = "7891"
+        XCTAssertTrue(model.saveSettings(settings))
+        XCTAssertTrue(model.grpcPortConflict)
+        model.compareGRPCExit()
+        XCTAssertTrue(f.runtimePaths.isEmpty)
+        settings.grpcProbePort = "17890"
+        XCTAssertTrue(model.saveSettings(settings))
+        // The OS route can change between the last local check and the click.
+        f.selectProxy(port: 7893)
+        model.compareGRPCExit()
+        try await waitUntil { !model.comparingGRPC }
+        XCTAssertEqual(model.grpcComparison?.status, .unavailable)
+        XCTAssertFalse(f.runtimePaths.contains(try XCTUnwrap(model.transport)))
+        f.selectProxy()
+        f.holdIndependent = true
+        defer { f.pendingIndependent?.resume() }
+        model.compareGRPCExit()
+        try await waitUntil { f.pendingIndependent != nil }
+        f.selectProxy(port: 7892)
+        await model.refreshLocal()
+        f.pendingIndependent?.resume()
+        f.pendingIndependent = nil
+        await Task.yield()
+        XCTAssertNil(model.grpcComparison)
+        XCTAssertFalse(model.comparingGRPC)
+        model.didWake()
+        let count = f.runtimePaths.count
+        model.compareGRPCExit()
+        XCTAssertEqual(f.runtimePaths.count, count)
+        XCTAssertFalse(model.comparingGRPC)
+    }
 
     @MainActor func testIdleProxySwitchVerifiesEachNewPathAndAutomaticallyRefreshesExit() async throws {
         let f = GateFixture()
