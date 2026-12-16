@@ -28,6 +28,7 @@ private final class GateFixture {
     var splitExit: EgressConsistencyObservation?
     var runtimeExit: EgressConsistencyObservation?
     var runtimePaths: [NetworkTransport] = []
+    var beforePairReturns: (() async -> Void)?
     var independentExit: EgressConsistencyObservation?
     var holdIndependent = false
     var pendingIndependent: CheckedContinuation<Void, Never>?
@@ -45,7 +46,8 @@ private final class GateFixture {
     var holdExit = false
     var holdInventory = false
     var holdIntelligence = false
-    var pendingExit: CheckedContinuation<Void, Never>?
+    var pendingExits: [CheckedContinuation<Void, Never>] = []
+    var cancelledExits = 0
     var pendingConnection: CheckedContinuation<Void, Never>?
     var pendingInventory: CheckedContinuation<Void, Never>?
     var pendingIntelligence: CheckedContinuation<Void, Never>?
@@ -63,12 +65,14 @@ private final class GateFixture {
         }
         probes.exit = { _ in
             self.exits += 1
-            if self.holdExit { await withCheckedContinuation { self.pendingExit = $0 } }
+            if self.holdExit { await withCheckedContinuation { self.pendingExits.append($0) } }
+            if Task.isCancelled { self.cancelledExits += 1 }
             return self.observation
         }
         if useRuntimeConsistency {
             probes.runtimeConsistency = { path in
                 self.runtimePaths.append(path)
+                await self.beforePairReturns?()
                 if path != self.connection.transport {
                     if self.holdIndependent { await withCheckedContinuation { self.pendingIndependent = $0 } }
                     if let independent = self.independentExit { return independent }
@@ -182,7 +186,11 @@ private final class GateFixture {
         return MoriModel(store: store, startMonitoring: startMonitoring, probes: probes)
     }
 
-    func releaseExit() { holdExit = false; pendingExit?.resume(); pendingExit = nil }
+    func releaseExit() {
+        holdExit = false
+        for exit in pendingExits { exit.resume() }
+        pendingExits.removeAll()
+    }
     func releaseConnection() { holdConnection = false; pendingConnection?.resume(); pendingConnection = nil }
     func releaseInventory() { holdInventory = false; pendingInventory?.resume(); pendingInventory = nil }
     func releaseIntelligence() { holdIntelligence = false; pendingIntelligence?.resume(); pendingIntelligence = nil }
@@ -568,24 +576,101 @@ final class ProtectionGateTests: XCTestCase {
         XCTAssertFalse(model.events.contains { $0.text == switchEvent })
     }
 
-    @MainActor func testVerifiedSwitchRefreshesNewExitAfterOlderProbeFinishes() async throws {
+    @MainActor func testVerifiedSwitchRefreshesNewExitBeforeOlderProbeFinishes() async throws {
         let f = GateFixture()
         f.inspection = ProcessInspection(targets: [])
         let model = try await f.enabled()
         f.holdExit = true
-        let old = Task { await model.refreshExit() }
-        try await waitUntil { f.pendingExit != nil }
+        defer { f.releaseExit() }
+        var oldReturned = false
+        let old = Task { await model.refreshExit(); oldReturned = true }
+        try await waitUntil { f.pendingExits.count == 1 }
         let exits = f.exits
         f.selectProxy()
         await model.refreshLocal()
         try await waitUntil { model.events.contains { $0.text == self.switchEvent } }
         XCTAssertFalse(model.canLaunchManaged)
+        try await waitUntil("new path starts while obsolete probe is suspended", timeout: 1) {
+            oldReturned && f.pendingExits.count == 2
+        }
+        guard f.pendingExits.count == 2 else { return }
+        f.pendingExits.removeFirst().resume()
+        try await waitUntil { f.cancelledExits == 1 }
+        XCTAssertTrue(model.checking)
+        XCTAssertNil(model.currentObservation)
         f.observation = .known(ExitObservation(ip: "1.1.1.1", country: "JP"))
         f.releaseExit()
         await old.value
         try await waitUntil { f.exits > exits && model.canLaunchManaged }
         XCTAssertEqual(model.currentObservation?.ip, "1.1.1.1")
         XCTAssertNil(model.state.lockedReason)
+    }
+
+    @MainActor func testPolicyInvalidationCancelsPairWithoutStartingFallback() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let exits = f.exits
+        f.observation = .unknown("请求超时")
+        var pending: CheckedContinuation<Void, Never>?
+        var cancelled: Bool?
+        f.beforePairReturns = {
+            await withCheckedContinuation { pending = $0 }
+            cancelled = Task.isCancelled
+        }
+        let old = Task { await model.refreshExit() }
+        try await waitUntil { pending != nil }
+        model.pauseProtection()
+        XCTAssertFalse(model.checking)
+        pending?.resume()
+        await old.value
+        try await waitUntil { cancelled != nil }
+        XCTAssertEqual(cancelled, true)
+        XCTAssertEqual(f.exits, exits)
+        XCTAssertFalse(model.events.contains { $0.text.contains("1/2") })
+        XCTAssertTrue(f.stops.isEmpty)
+    }
+
+    @MainActor func testCancellingOneWaiterAndEditingObservationPortKeepSharedExitAlive() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        f.observation = .unknown("请求超时")
+        f.holdExit = true
+        let first = Task { await model.refreshExit() }
+        try await waitUntil { !f.pendingExits.isEmpty }
+        first.cancel()
+        var settings = model.state.settings
+        settings.grpcProbePort = "17890"
+        XCTAssertTrue(model.saveSettings(settings))
+        XCTAssertTrue(model.checking)
+        Task { f.releaseExit() }
+        await model.refreshExit()
+        await first.value
+        XCTAssertEqual(f.cancelledExits, 0)
+        XCTAssertEqual(f.exits, 1)
+        XCTAssertNil(model.state.lockedReason)
+        await model.refreshExit()
+        XCTAssertTrue(model.state.lockedReason?.contains("连续 2 次") == true)
+    }
+
+    @MainActor func testFreshWaiterDoesNotRestartExitAfterSharedProbeTrips() async throws {
+        let f = GateFixture()
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        let pairs = f.runtimePaths.count
+        f.observation = .known(ExitObservation(ip: "223.5.5.5", country: "CN"))
+        var pending: CheckedContinuation<Void, Never>?
+        f.beforePairReturns = { await withCheckedContinuation { pending = $0 } }
+        let patrol = Task { await model.refreshExit() }
+        try await waitUntil { pending != nil }
+        f.beforePairReturns = nil
+        // The shared patrol itself confirms a violation while a newer check waits.
+        Task { pending?.resume() }
+        await model.refreshExit(after: ContinuousClock.now)
+        await patrol.value
+        XCTAssertNotNil(model.state.lockedReason)
+        XCTAssertFalse(model.canLaunchManaged)
+        XCTAssertEqual(f.runtimePaths.count, pairs + 1)
+        XCTAssertEqual(f.exits, 0)
+        try await waitUntil { f.stops.first == [f.target] }
     }
 
     @MainActor func testPauseCancelsSwitchAndWakeVerifiesAgainstPreSleepBaseline() async throws {
@@ -977,7 +1062,7 @@ final class ProtectionGateTests: XCTestCase {
         f.holdExit = true
         // The shared worker can outlive its waiters. Release it only after they have timed out.
         await model.refreshExit()
-        XCTAssertNotNil(f.pendingExit)
+        XCTAssertFalse(f.pendingExits.isEmpty)
         f.releaseExit()
         try await waitUntil { !model.checking }
         XCTAssertNil(model.state.lockedReason)
@@ -1030,7 +1115,7 @@ final class ProtectionGateTests: XCTestCase {
         f.observation = .unknown("请求超时")
         f.holdExit = true
         let first = Task { await model.refreshExit() }
-        try await waitUntil { f.pendingExit != nil }
+        try await waitUntil { !f.pendingExits.isEmpty }
         Task { f.releaseExit() }
         await model.refreshExit()
         await first.value
@@ -1038,7 +1123,7 @@ final class ProtectionGateTests: XCTestCase {
 
         f.holdExit = true
         let stale = Task { await model.refreshExit() }
-        try await waitUntil { f.pendingExit != nil }
+        try await waitUntil { !f.pendingExits.isEmpty }
         model.didWake()
         f.releaseExit()
         await stale.value
@@ -1206,7 +1291,7 @@ final class ProtectionGateTests: XCTestCase {
         let model = try await f.enabled()
         f.holdExit = true
         let work = Task { await model.authorizeCLI(pid: getpid()) }
-        try await waitUntil { f.pendingExit != nil }
+        try await waitUntil { !f.pendingExits.isEmpty }
         f.connection = NetworkInspection(health: .healthy(interface: "utun5"), transport: .tunnel(["utun5"]))
         f.releaseExit()
         let result = await work.value
@@ -1253,7 +1338,7 @@ final class ProtectionGateTests: XCTestCase {
         model.realStopTest()
         f.holdExit = true
         model.recover()
-        try await waitUntil { f.pendingExit != nil }
+        try await waitUntil { !f.pendingExits.isEmpty }
         model.realStopTest()
         f.releaseExit()
         try await waitUntil { model.notice.contains("暂无法解锁") }

@@ -281,8 +281,8 @@ final class MoriModel: ObservableObject {
     private var nextExit: Instant?
     // Only two consecutive, accepted samples on the same path and policy can trip.
     private var exitRetryPending = false
-    private var revision = 0 { didSet { exitRetryPending = false; resetGRPCProbe() } }
-    private var pathRevision = 0 { didSet { exitRetryPending = false; resetGRPCProbe() } }
+    private var revision = 0 { didSet { invalidateExitProbes() } }
+    private var pathRevision = 0 { didSet { invalidateExitProbes() } }
     private var auditRevision = 0
     private var auditGeneration = 0
     private var processGeneration = 0
@@ -302,24 +302,30 @@ final class MoriModel: ObservableObject {
     private var lastAuditSnapshot = AuditObservationSnapshot()
 
     /// Waiters have a deadline even if a mounted installation volume stops responding.
-    /// The outstanding worker remains the sole sampler until it returns.
+    /// A deadline releases waiters. Only whole-sample invalidation cancels the worker.
     @MainActor private final class Sample {
         let start: Instant
+        private var worker: Task<Void, Never>?
+        private var deadline: Task<Void, Never>?
         private var result: Bool?
         private var waiting: [CheckedContinuation<Bool, Never>] = []
 
         init(start: Instant, limit: Duration, operation: @escaping @MainActor () async -> Bool) {
             self.start = start
-            let deadline = Task {
+            deadline = Task {
                 do { try await Task.sleep(until: start.advanced(by: limit), clock: .continuous) }
                 catch { return }
                 finish(false)
             }
-            Task {
+            worker = Task {
                 let value = await operation()
-                deadline.cancel()
                 finish(value)
             }
+        }
+
+        func cancel() {
+            worker?.cancel()
+            finish(false)
         }
 
         func value() async -> Bool {
@@ -329,6 +335,7 @@ final class MoriModel: ObservableObject {
 
         private func finish(_ value: Bool) {
             guard result == nil else { return }
+            deadline?.cancel()
             result = value
             let observers = waiting
             waiting.removeAll()
@@ -1110,25 +1117,41 @@ final class MoriModel: ObservableObject {
         return await work.value()
     }
 
+    private func invalidateExitProbes() {
+        exitRetryPending = false
+        resetGRPCProbe()
+        guard let obsolete = exitWork else { return }
+        exitWork = nil
+        checking = false
+        obsolete.cancel()
+    }
+
     func refreshExit(after boundary: ContinuousClock.Instant? = nil) async { _ = await sampleExit(after: boundary) }
 
     private func sampleExit(after boundary: Instant? = nil) async -> Bool {
+        let version = revision
+        let pathVersion = pathRevision
         if let work = exitWork {
             let ok = await work.value()
+            // A completed sample may itself have tripped protection while we waited.
+            guard revision == version, pathRevision == pathVersion else { return false }
             if boundary.map({ work.start >= $0 }) ?? true { return ok }
             if exitWork === work { return false }
             return await sampleExit(after: boundary)
         }
         guard let path = transport, recent(localChecked, seconds: 8) else { return false }
-        let version = revision
-        let pathVersion = pathRevision
         let retrying = exitRetryPending
         let start = clock.now
         checking = true
         let limit: Duration = .seconds(18)
         let work = Sample(start: start, limit: limit) { [weak self, probes] in
+            let isCurrent = { @MainActor [weak self] in
+                !Task.isCancelled && self?.revision == version && self?.pathRevision == pathVersion
+            }
+            guard isCurrent() else { return false }
             let inspector = EgressConsistencyInspector(transport: path)
-            let fallback: @MainActor () async -> ExitHealth = {
+            let fallback: @MainActor () async -> ExitHealth? = {
+                guard isCurrent() else { return nil }
                 if let probe = probes.exit { return await probe(path) }
                 return await inspector.inspectFallbackExit()
             }
@@ -1140,6 +1163,7 @@ final class MoriModel: ObservableObject {
             } else {
                 consistency = nil
             }
+            guard isCurrent() else { return false }
             let primary = consistency?.claude.value ?? consistency?.cloudflare.value
             let retryFallback: ExitHealth?
             // A primary violation can go straight to path revalidation and enforcement.
@@ -1157,15 +1181,19 @@ final class MoriModel: ObservableObject {
                 result = .known(primary)
             } else if let retryFallback {
                 result = retryFallback
+            } else if let backup = await fallback() {
+                result = backup
             } else {
-                result = await fallback()
+                return false
             }
-            guard let self else { return false }
-            defer { self.exitWork = nil; self.checking = false }
+            guard let self, isCurrent() else { return false }
             let received = self.clock.now
-            guard self.revision == version, self.pathRevision == pathVersion,
-                  await self.sampleLocal(after: received), self.revision == version,
-                  self.pathRevision == pathVersion, self.transport == path else { return false }
+            let fresh = await self.sampleLocal(after: received)
+            guard isCurrent() else { return false }
+            // Detach before publishing. A confirmed violation can itself advance the revision.
+            self.exitWork = nil
+            defer { self.checking = false }
+            guard fresh, self.transport == path else { return false }
             // Sample releases its waiters at the deadline, but its worker can still finish later.
             if case .unknown = result, self.clock.now >= start.advanced(by: limit) { return false }
             let domesticIP = self.lastAuditSnapshot.consistency?.domesticIP
