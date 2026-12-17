@@ -489,7 +489,9 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         model.startFullAudit(forceRefresh: true)
         try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
         XCTAssertFalse(model.state.enabled)
-        XCTAssertEqual(model.auditReport.attentionCount, 3)
+        XCTAssertEqual(model.auditReport.attentionCount, 2)
+        XCTAssertEqual(model.auditReport.check(.leakWebRTCUDP)?.status, .skip)
+        XCTAssertFalse(model.gatePresentation.attention.contains { $0.id == .leakWebRTCUDP })
 
         let rendered = try await renderPopover(
             CompactMenuBarProposal(height: 358) {
@@ -497,9 +499,10 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
             },
             scheme: .dark
         )
-        for label in ["观察模式", "需关注（3）", "IP 信任分", "网卡 DNS", "UDP 防泄露", "退出 Mori"] {
+        for label in ["观察模式", "需关注（2）", "IP 信任分", "网卡 DNS", "退出 Mori"] {
             assertContains(rendered.text, label)
         }
+        XCTAssertFalse(rendered.text.contains("UDP 防泄露"))
         XCTAssertLessThanOrEqual(rendered.sizePt.height, 590)
 
         model.showNotice("暂时无法确认当前网络连接。请检查网络设置，再返回这里重新检测环境。", isError: true)
@@ -1132,8 +1135,10 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
 
         // 2. .systemHTTPS forced UDP STUN probe flow
         let forcedSTUNTriggered = PopoverTestFlag()
+        let dnsCalls = PopoverTestCounter()
         let (httpsModel, _) = try makeFixtureModel(
             transport: .systemHTTPS(ProxyEndpoint(host: "127.0.0.1", port: 7897)!),
+            onDNSLeak: { dnsCalls.increment() },
             onForcedSTUN: { forcedSTUNTriggered.set(true) }
         )
         defer { httpsModel.cancelAudit() }
@@ -1150,9 +1155,19 @@ final class MenuBarPopoverPresentationTests: XCTestCase {
         )
         assertContains(udpPeek.text, "手动测试 UDP")
 
+        let before = dnsCalls.value
+        let fullAt = httpsModel.lastFullAuditAt
         httpsModel.runForcedSTUNProbe()
         try await waitUntil("forced STUN completes") { !httpsModel.auditRunning && forcedSTUNTriggered.value }
         XCTAssertTrue(forcedSTUNTriggered.value)
+        XCTAssertEqual(dnsCalls.value, before)
+        XCTAssertEqual(httpsModel.lastFullAuditAt, fullAt)
+        let manual = try XCTUnwrap(httpsModel.auditReport.check(.leakWebRTCUDP))
+        XCTAssertEqual(manual.status, .pass)
+        httpsModel.startFullAudit()
+        try await waitUntil("refresh finishes") { !httpsModel.auditRunning }
+        XCTAssertEqual(httpsModel.auditReport.check(.leakWebRTCUDP)?.status, .pass)
+        XCTAssertEqual(httpsModel.auditReport.check(.leakWebRTCUDP)?.checkedAt, manual.checkedAt)
 
         // 3. Canonical 6-domain order & expandable domain children in "分组总览"
         let domainsRendered = try await renderPopover(

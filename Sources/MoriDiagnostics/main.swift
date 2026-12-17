@@ -105,6 +105,7 @@ if arguments.contains("--audit") {
     baseSnapshot.configFingerprint = settings.configFingerprint(secretDigest: secretDigest)
     baseSnapshot.local = connection.health
     baseSnapshot.transport = connection.transport
+    baseSnapshot.udpTransport = connection.udpTransport
     baseSnapshot.exit = exitResult.health
     baseSnapshot.previousIP = state.lastIP
     baseSnapshot.distinctIPCount48h = ExitHistoryStore.distinctIPCount(in: history, including: currentExitIP)
@@ -160,7 +161,7 @@ if arguments.contains("--audit") {
         for domain in CheckDomain.activeDomains {
             print("\n[\(domain.title)]")
             for item in report.checks(in: domain) {
-                print("  [\(item.status.label)] [\(item.enforcement.label)] \(item.id.title)：\(mask(item.summary))")
+                print("  [\(item.id.statusLabel(item.status))] [\(item.enforcement.label)] \(item.id.title)：\(mask(item.summary))")
                 if !item.nicDNSDetails.isEmpty {
                     for nic in item.nicDNSDetails {
                         let dnsList = nic.effectiveDNS.isEmpty ? "自动获取" : nic.effectiveDNS.map(mask).joined(separator: ", ")

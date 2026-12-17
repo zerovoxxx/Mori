@@ -302,7 +302,7 @@ struct GatePresentation {
 
     func label(_ item: AuditCheckResult) -> String {
         if isStoredLock(item) { return "已锁定" }
-        return waitsForNetwork(item) ? "等待网络" : item.status.label
+        return waitsForNetwork(item) ? "等待网络" : item.id.statusLabel(item.status)
     }
 
     func lockSummary(_ reason: String) -> String {
@@ -330,6 +330,22 @@ final class MoriModel: ObservableObject {
     @Published private(set) var local: LocalHealth = .unknown("正在检测网络连接…")
     @Published private(set) var processHealth: ProcessHealth = .unknown("正在读取受保护进程…")
     @Published private(set) var transport: NetworkTransport?
+    @Published private(set) var udpTransport: NetworkTransport?
+    var usesManualUDP: Bool {
+        if case .systemHTTPS = udpTransport { return true }
+        return false
+    }
+    var hasProxyAndTunnel: Bool {
+        if case .systemHTTPS = transport, case .tunnel = udpTransport { return true }
+        return false
+    }
+
+    var connectionSummary: String {
+        if hasProxyAndTunnel, case .healthy(let label) = local { return label }
+        return transport?.summary ?? networkStatus.summary
+    }
+
+    var lastManualUDPAt: Date? { lastAuditSnapshot.lastManualUDPTest?.result.checkedAt }
     @Published private(set) var desktopAvailable: Bool?
     @Published private(set) var cliAvailable: Bool?
     @Published private(set) var exit: ExitHealth = .unknown("正在检测出口…")
@@ -751,7 +767,16 @@ final class MoriModel: ObservableObject {
         recent(processChecked, seconds: 8) ? processHealth : .unknown("进程检查结果已过期，等待重新检测。")
     }
 
-    var decision: Decision { verifyingTransportSwitch ? auditReport.l1Decision : connectionDecision() }
+    var decision: Decision {
+        if verifyingTransportSwitch { return auditReport.l1Decision }
+        let connection = connectionDecision()
+        if case .trip = connection { return connection }
+        // HTTPS-only mode has no automatic UDP patrol to enforce a newly enabled rule.
+        if usesManualUDP, let udp = auditReport.check(.leakWebRTCUDP), udp.isBlocking, udp.status == .fail {
+            return .trip("\(udp.id.title)：\(udp.summary)")
+        }
+        return connection
+    }
 
     private func connectionDecision(acceptCurrentIP: Bool = false, fallback: ExitObservation? = nil) -> Decision {
         let exitIsRecent = recent(exitChecked, seconds: 25)
@@ -899,6 +924,7 @@ final class MoriModel: ObservableObject {
         snapshot.configFingerprint = currentConfigFingerprint
         snapshot.local = networkStatus
         snapshot.transport = transport
+        snapshot.udpTransport = udpTransport
         snapshot.lastConfirmedTransport = lastConfirmedTransport
         snapshot.verifyingTransportSwitch = verifyingTransportSwitch
         if recent(exitChecked, seconds: 25) {
@@ -1054,10 +1080,20 @@ final class MoriModel: ObservableObject {
         }
     }
 
+    private func invalidateProbeCache(udpOnly: Bool = false) {
+        let previous = cacheInvalidation
+        cacheInvalidation = Task { [auditRunner] in
+            await previous?.value
+            if udpOnly { await auditRunner.invalidateUDPCache() }
+            else { await auditRunner.invalidateCache() }
+        }
+    }
+
     private func invalidateAuditCache(exitChanged: Bool = false) {
         auditRevision += 1
         auditStale = true
         var fresh = AuditObservationSnapshot()
+        fresh.lastManualUDPTest = lastAuditSnapshot.lastManualUDPTest
         if exitChanged {
             fresh.mergeLocalObservations(from: lastAuditSnapshot)
             fresh.manualResults = lastAuditSnapshot.manualResults.filter { $0.key.frequencyTier == .f3 }
@@ -1068,7 +1104,7 @@ final class MoriModel: ObservableObject {
         }
         lastAuditSnapshot = fresh
         consecutiveEcosystemFailures = 0
-        cacheInvalidation = Task { await auditRunner.invalidateCache() }
+        invalidateProbeCache()
         schedulePatrol()
         syncLiveAuditReport()
     }
@@ -1079,6 +1115,8 @@ final class MoriModel: ObservableObject {
         revision += 1
         pathRevision += 1
         transport = nil
+        udpTransport = nil
+        lastAuditSnapshot.invalidateUDPPath()
         localChecked = nil
         exitChecked = nil
         processChecked = nil
@@ -1116,6 +1154,9 @@ final class MoriModel: ObservableObject {
 
     private func publish(_ connection: NetworkInspection, sampled: Instant) {
         let pathChanged = transport != connection.transport
+        let udpChanged = udpTransport != connection.udpTransport
+        if pathChanged || udpChanged { lastAuditSnapshot.invalidateUDPPath() }
+        if udpChanged { udpTransport = connection.udpTransport }
         if pathChanged {
             pathRevision += 1
             // Keep the verification requirement even if the path flips back to the old baseline.
@@ -1155,7 +1196,18 @@ final class MoriModel: ObservableObject {
             }
             record("网络检查：\(local.summary)", category: .audit, level: level)
         }
-        if pathChanged { invalidateAuditCache() } else { syncLiveAuditReport() }
+        if pathChanged {
+            invalidateAuditCache()
+        } else {
+            if udpChanged {
+                // A TUN toggle with the same HTTPS endpoint only invalidates UDP evidence.
+                auditRevision += 1
+                invalidateProbeCache(udpOnly: true)
+                nextPatrol.removeValue(forKey: .leakWebRTCUDP)
+                schedulePatrol()
+            }
+            syncLiveAuditReport()
+        }
     }
 
     private func cancelTransportVerification() {
@@ -1330,6 +1382,7 @@ final class MoriModel: ObservableObject {
             }
             if self.lastSampledIP != sampledIP {
                 self.lastSampledIP = sampledIP
+                self.lastAuditSnapshot.noteUDPReferenceExit(sampledIP)
                 self.invalidateAuditCache(exitChanged: true)
             } else if !hadReputationExit, sampledIP != nil {
                 self.schedulePatrol()
@@ -1424,7 +1477,10 @@ final class MoriModel: ObservableObject {
         switch id {
         case .ipTrustScore, .ipRiskFlags, .ipNetworkType:
             return transport != nil && recent(exitChecked, seconds: 25) && lastSampledIP != nil
-        case .egressEcosystem, .leakDNS, .leakWebRTCUDP:
+        case .leakWebRTCUDP:
+            if case .tunnel = udpTransport { return true }
+            return false
+        case .egressEcosystem, .leakDNS:
             return transport != nil
         default:
             return true
@@ -1452,8 +1508,13 @@ final class MoriModel: ObservableObject {
         startFullAudit(forceRefresh: false)
     }
 
-    func startFullAudit(forceRefresh: Bool = true, forceSTUN: Bool = false) {
+    func startFullAudit(forceRefresh: Bool = true) {
+        startAudit(forceRefresh: forceRefresh, udpOnly: false)
+    }
+
+    private func startAudit(forceRefresh: Bool, udpOnly: Bool) {
         guard !validating else { return }
+        let requestedPath = udpTransport
         cancelAudit()
         auditGeneration += 1
         let gen = auditGeneration
@@ -1461,27 +1522,35 @@ final class MoriModel: ObservableObject {
         auditRunning = true
         auditTask = Task { [weak self] in
             guard let self else { return }
-            _ = await self.sampleLocal()
-            _ = await self.sampleProcesses()
-            if self.transport != nil {
+            let localReady = await self.sampleLocal()
+            if !udpOnly { _ = await self.sampleProcesses() }
+            if self.transport != nil && (!udpOnly || self.lastAuditSnapshot.consistency?.claude.value?.isFresh(at: Date()) != true) {
                 _ = await self.sampleExit()
             }
+            await self.cacheInvalidation?.value
             guard self.auditGeneration == gen, !Task.isCancelled else { return }
+            if udpOnly && (!localReady || self.udpTransport != requestedPath) {
+                self.auditRunning = false
+                self.schedulePatrol()
+                self.showNotice("网络连接已变化，请确认后再手动测试 UDP。", isError: true)
+                return
+            }
             let startRevision = self.revision
             let startPathRevision = self.pathRevision
             let startAuditRevision = self.auditRevision
             let startFingerprint = self.currentConfigFingerprint
             let startExitIP = self.currentObservation?.ip
             let startExitCheck = self.exitChecked
-            await self.cacheInvalidation?.value
             let started = self.clock.now
-            let output = await self.auditRunner.runFullL2WithSnapshot(
+            let targets: Set<CheckID> = udpOnly ? [.leakWebRTCUDP] : Set(CheckID.allCases)
+            let output = await self.auditRunner.runTargetedChecks(
+                targets,
                 settings: self.state.settings,
                 baseSnapshot: self.makeAuditBaseSnapshot(),
                 apiKey: self.currentAPIKey,
                 installations: self.latestInstallations,
                 forceRefresh: forceRefresh,
-                forceSTUN: forceSTUN
+                forceSTUN: udpOnly
             )
             guard self.auditGeneration == gen, !Task.isCancelled else { return }
             self.auditRunning = false
@@ -1495,9 +1564,10 @@ final class MoriModel: ObservableObject {
                 self.syncLiveAuditReport()
                 return
             }
-            guard let report = self.publishAudit(output, targets: Set(CheckID.allCases), startExitCheck: startExitCheck, sampleStarted: started) else { return }
-            self.lastFullAuditAt = Date()
+            guard let report = self.publishAudit(output, targets: targets, startExitCheck: startExitCheck, sampleStarted: started) else { return }
             self.auditRevision += 1
+            if udpOnly { return }
+            self.lastFullAuditAt = Date()
             if let ip = report.exitIP, let country = report.exitCountry {
                 let city = report.check(.ipNetworkType)?.metadata["city"] ?? ""
                 self.recordExitHistory(ip: ip, country: country, city: city)
@@ -1575,6 +1645,7 @@ final class MoriModel: ObservableObject {
         snapshot.now = Date()
         snapshot.local = live.local
         snapshot.transport = live.transport
+        snapshot.udpTransport = live.udpTransport
         snapshot.lastConfirmedTransport = live.lastConfirmedTransport
         snapshot.verifyingTransportSwitch = live.verifyingTransportSwitch
         snapshot.processes = live.processes
@@ -1585,13 +1656,14 @@ final class MoriModel: ObservableObject {
         snapshot.confirmCurrentIPAsBaselineForRecovery = false
         lastAuditSnapshot = snapshot
         auditReport = report
-        auditStale = false
+        if targets != [.leakWebRTCUDP] { auditStale = false }
         if case .trip(let reason) = report.l1Decision { trip(reason) }
         return report
     }
 
     func runForcedSTUNProbe() {
-        startFullAudit(forceRefresh: false, forceSTUN: true)
+        guard usesManualUDP, !auditRunning else { return }
+        startAudit(forceRefresh: false, udpOnly: true)
     }
 
     func cancelAudit() {

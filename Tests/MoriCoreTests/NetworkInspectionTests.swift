@@ -47,6 +47,24 @@ final class NetworkInspectionTests: XCTestCase {
         guard case .unknown = timeout.health else { return XCTFail("Timeout must wait") }
     }
 
+    func testHTTPSAlsoReportsOnlyConfirmedTunnelRoutesWithoutChangingClaudePath() {
+        func inspect(_ routes: [String?], _ reachability: ProxyReachability = .reachable) -> NetworkInspection {
+            LocalInspector.evaluate(proxy: .https(endpoint), routes: routes, interfaces: ["en0", "utun0", "utun1"],
+                                    reachability: { _ in reachability })
+        }
+        let both = inspect(["utun0", "utun0"])
+        XCTAssertEqual(both.transport, .systemHTTPS(endpoint))
+        XCTAssertEqual(both.udpTransport, .tunnel(["utun0"]))
+        XCTAssertTrue(both.health.summary.contains("HTTPS"))
+        XCTAssertTrue(both.health.summary.contains("TUN"))
+        XCTAssertTrue(both.health.summary.contains("utun0"))
+        for routes: [String?] in [["utun0", "en0"], [nil, "utun0"], ["utun9", "utun9"], ["en0", "en0"]] {
+            XCTAssertEqual(inspect(routes).udpTransport, .systemHTTPS(endpoint))
+        }
+        XCTAssertNil(inspect(["utun0", "utun0"], .refused).transport)
+        XCTAssertNil(inspect(["utun0", "utun0"], .refused).udpTransport)
+    }
+
     func testSystemProxyParserAcceptsStaticHTTPSAndRejectsAmbiguousModes() {
         XCTAssertEqual(SystemProxyParser.parse([:]), .none)
         XCTAssertEqual(SystemProxyParser.parse(proxySettings), .https(endpoint))

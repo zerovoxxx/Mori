@@ -462,11 +462,28 @@ struct EnvironmentGateView: View {
     }
 
     private func expandedDetail(for item: AuditCheckResult, palette: MoriPalette) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(item.isBlockingStrategy ? "自动检查：\(item.id.cadenceLabel)" : "检查方式：仅手动检测")
+        let isUDP = item.id == .leakWebRTCUDP
+        let manualUDP = isUDP && model.usesManualUDP
+        let cadence: String = {
+            if manualUDP { return "仅在点击「手动测试 UDP」时检查，重新检测不会覆盖结果。" }
+            if isUDP, case .tunnel(let names) = model.udpTransport {
+                let frequency = item.isBlockingStrategy ? item.id.cadenceLabel : "全检时自动检测"
+                return "检测到 TUN（\(names.joined(separator: "、"))），\(frequency)。"
+            }
+            return item.isBlockingStrategy ? "自动检查：\(item.id.cadenceLabel)" : "检查方式：仅手动检测"
+        }()
+        let condition: String = {
+            if manualUDP {
+                let prefix = item.isBlockingStrategy ? "手动检测发现" : "当前仅提醒。设为阻断后，手动检测发现"
+                return prefix + item.id.blockingCondition + "。"
+            }
+            return item.isBlockingStrategy ? "触发阻断：\(item.id.blockingCondition)" : "当前仅提醒，设为阻断后（\(item.id.cadenceLabel)）：\(item.id.blockingCondition)"
+        }()
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(cadence)
                 .font(.system(size: 12))
                 .foregroundStyle(palette.ink3)
-            Text(item.isBlockingStrategy ? "触发阻断：\(item.id.blockingCondition)" : "当前仅提醒，设为阻断后（\(item.id.cadenceLabel)）：\(item.id.blockingCondition)")
+            Text(condition)
                 .font(.system(size: 12))
                 .foregroundStyle(palette.ink2)
 
@@ -485,7 +502,12 @@ struct EnvironmentGateView: View {
             }
 
             // Special 2: .systemHTTPS Inline Forced UDP STUN Action Strip
-            if item.id == .leakWebRTCUDP, case .systemHTTPS = model.transport {
+            if manualUDP {
+                if let testedAt = model.lastManualUDPAt {
+                    Text("上次手动测试 · \(testedAt.formatted(date: .abbreviated, time: .standard))")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.ink3)
+                }
                 HStack(alignment: .center, spacing: 12) {
                     Text("HTTPS 代理无法保护 UDP 流量，手动测试可能暴露真实 IP。")
                         .font(.system(size: 13))

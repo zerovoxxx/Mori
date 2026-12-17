@@ -189,7 +189,9 @@ public enum AuditEvaluator {
         let leakIPv6 = configurable(.leakIPv6, evalLeakIPv6(policy: policy, snapshot: snapshot, now: now))
         let leakNICDNS = configurable(.leakNICDNS, evalLeakNICDNS(policy: policy, snapshot: snapshot, now: now))
         let leakDNS = configurable(.leakDNS, evalLeakDNS(policy: policy, snapshot: snapshot, now: now))
-        let leakWebRTC = configurable(.leakWebRTCUDP, evalLeakWebRTCUDP(policy: policy, snapshot: snapshot, now: now))
+        let leakWebRTC = snapshot.usesManualUDP
+            ? evalLeakWebRTCUDP(policy: policy, snapshot: snapshot, now: now)
+            : configurable(.leakWebRTCUDP, evalLeakWebRTCUDP(policy: policy, snapshot: snapshot, now: now))
         checks.append(contentsOf: [leakIPv6, leakNICDNS, leakDNS, leakWebRTC])
 
         // Domain 5: Fingerprint (4)
@@ -1043,28 +1045,32 @@ public enum AuditEvaluator {
                 claudeInChina = claude?.country.uppercased() == "CN"
             }
             let leak = claudeInChina ? nil : obs.resolvers.first { $0.regionCode == "CN" }
-            let displayed = leak ?? first
-            var meta = [
-                "resolverCount": String(obs.resolverCount),
-                "resolverIPs": displayed.ip
-            ]
-            if let country = displayed.regionCode { meta["resolverCountries"] = country }
-            if let isp = displayed.isp { meta["isp"] = isp }
-            let status: CheckStatus
-            let summary: String
-            if leak != nil {
-                status = .fail
-                summary = "可能泄露 · 检测到中国大陆 DNS"
-            } else if obs.resolvers.contains(where: { $0.regionCode == nil }) {
-                status = .warn
-                summary = "部分 DNS 服务器的地区待确认"
-            } else {
-                status = .pass
-                summary = "未检测到泄露"
+            let unresolved = obs.resolvers.filter { $0.regionCode == nil }
+            var meta = ["resolverCount": String(obs.resolverCount)]
+            var details = unresolved.map { resolver in
+                let reason = resolver.lookupError ?? "未返回有效地区码"
+                return "地区待确认 · \(resolver.ip)（\(reason)）"
             }
+            if !unresolved.isEmpty {
+                meta["unresolvedCount"] = String(unresolved.count)
+                if leak == nil {
+                    return AuditCheckResult(
+                        id: .leakDNS, enforcement: enf,
+                        status: unresolved.count == obs.resolvers.count ? .unknown : .warn,
+                        summary: "\(unresolved.count)/\(obs.resolverCount) 个 DNS 出口的地区待确认",
+                        detail: details.joined(separator: "\n"), metadata: meta, checkedAt: now, fromCache: cached
+                    )
+                }
+            }
+            let displayed = leak ?? first
+            meta["resolverIPs"] = displayed.ip
+            meta["resolverCountries"] = displayed.regionCode
+            meta["isp"] = displayed.isp
+            if let country = displayed.regionCode { details.insert("DNS 出口地区：\(country)", at: 0) }
             return AuditCheckResult(
-                id: .leakDNS, enforcement: enf, status: status,
-                summary: summary, detail: displayed.regionCode.map { "DNS 出口地区：" + $0 } ?? "",
+                id: .leakDNS, enforcement: enf, status: leak == nil ? .pass : .fail,
+                summary: leak == nil ? "未检测到泄露" : "可能泄露 · 检测到中国大陆 DNS",
+                detail: details.joined(separator: "\n"),
                 metadata: meta, checkedAt: now, fromCache: cached
             )
         }
@@ -1074,27 +1080,31 @@ public enum AuditEvaluator {
                                           now: Date) -> AuditCheckResult {
         let enf = policy.enforcement(for: .leakWebRTCUDP)
         let cached = snapshot.cachedChecks.contains(.leakWebRTCUDP)
-        guard let stun = snapshot.stun else {
-            if case .systemHTTPS = snapshot.transport {
-                return AuditCheckResult(
-                    id: .leakWebRTCUDP, enforcement: enf, status: .warn,
-                    summary: "HTTPS 代理下，UDP 等待手动测试",
-                    detail: "手动测试会发送 UDP 请求，可能暴露真实 IP。",
-                    metadata: ["mode": STUNExecutionMode.skippedSystemHTTPS.rawValue],
-                    checkedAt: now, fromCache: cached
-                )
+        if snapshot.usesManualUDP, snapshot.stun?.mode != .forcedSystemHTTPS,
+           !snapshot.timedOutChecks.contains(.leakWebRTCUDP) {
+            let last = snapshot.lastManualUDPTest
+            let currentIP = snapshot.consistency?.claude.value?.ip
+            let samePath = last?.isHistorical == false && last?.transport == snapshot.transport
+            if let last, samePath, last.exitIP == currentIP {
+                let result = last.result
+                return AuditCheckResult(id: .leakWebRTCUDP, enforcement: enf, status: result.status,
+                                        summary: result.summary, detail: result.detail, metadata: result.metadata,
+                                        checkedAt: result.checkedAt, fromCache: true)
             }
+            let summary: String
+            if last == nil { summary = "等待手动测试 UDP" }
+            else if samePath && currentIP == nil { summary = "等待确认 Claude 出口，已保留上次 UDP 结果" }
+            else { summary = "网络或出口已变化，请手动复测 UDP" }
+            return AuditCheckResult(
+                id: .leakWebRTCUDP, enforcement: enf, status: .skip, summary: summary,
+                detail: last.map { "上次结果仅供参考 · \($0.result.summary)" } ?? "",
+                metadata: ["mode": STUNExecutionMode.skippedSystemHTTPS.rawValue],
+                checkedAt: now
+            )
+        }
+        guard let stun = snapshot.stun else {
             return AuditCheckResult(id: .leakWebRTCUDP, enforcement: enf, status: .unknown,
                                     summary: "待检测", checkedAt: now, fromCache: cached)
-        }
-        if stun.mode == .skippedSystemHTTPS {
-            return AuditCheckResult(
-                id: .leakWebRTCUDP, enforcement: enf, status: .warn,
-                summary: "HTTPS 代理下，UDP 等待手动测试",
-                detail: "手动测试会发送 UDP 请求，可能暴露真实 IP。",
-                metadata: ["mode": stun.mode.rawValue],
-                checkedAt: now, fromCache: cached
-            )
         }
         if stun.mode == .skippedNoTransport {
             return AuditCheckResult(

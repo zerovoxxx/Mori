@@ -541,6 +541,100 @@ final class UnifiedGateRuleTests: XCTestCase {
         XCTAssertEqual(calls.value, 1)
     }
 
+    func testMixedConnectionOnlyUsesTunnelForAutomaticUDP() async throws {
+        let https = NetworkTransport.systemHTTPS(try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: 7897)))
+        var base = healthySnapshot(transport: https)
+        base.udpTransport = .tunnel(["utun0"])
+        let calls = CallCounter()
+        var probes = GateAuditRunner.Probes.live()
+        probes.stun = { path, force in
+            XCTAssertEqual(path, .tunnel(["utun0"]))
+            XCTAssertFalse(force)
+            calls.increment()
+            return STUNObservation(mode: .autoTunnel, mappedIPs: ["8.8.8.8"])
+        }
+        probes.dnsLeak = { path in
+            XCTAssertEqual(path, https)
+            return .success(DNSLeakObservation(resolvers: []))
+        }
+        var settings = MoriSettings()
+        settings.auditPolicy.setAction(.block, for: .leakWebRTCUDP)
+        let runner = GateAuditRunner(probes: probes, now: { self.now })
+        let checked = await runner.runTargetedChecks([.leakDNS, .leakWebRTCUDP], settings: settings, baseSnapshot: base)
+        XCTAssertEqual(checked.report.transport, https)
+        XCTAssertEqual(checked.report.check(.leakWebRTCUDP)?.status, .pass)
+        var plain = checked.snapshot
+        plain.udpTransport = https
+        let after = await runner.runTargetedChecks([.leakWebRTCUDP], settings: settings, baseSnapshot: plain)
+        XCTAssertEqual(after.report.check(.leakWebRTCUDP)?.status, .skip)
+        XCTAssertEqual(calls.value, 1)
+        await runner.invalidateUDPCache()
+        let reconnected = await runner.runTargetedChecks([.leakWebRTCUDP], settings: settings, baseSnapshot: base)
+        XCTAssertEqual(reconnected.report.check(.leakWebRTCUDP)?.status, .pass)
+        XCTAssertEqual(calls.value, 2)
+    }
+
+    func testHTTPSUDPOnlyRunsManuallyAndKeepsResultUntilRetested() async throws {
+        let proxy = try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: 7897))
+        let path = NetworkTransport.systemHTTPS(proxy)
+        let calls = CallCounter()
+        var probes = GateAuditRunner.Probes.live()
+        probes.stun = { transport, force in
+            XCTAssertEqual(transport, path)
+            XCTAssertTrue(force)
+            calls.increment()
+            return STUNObservation(mode: .forcedSystemHTTPS, mappedIPs: [calls.value == 1 ? "1.1.1.1" : "8.8.8.8"])
+        }
+        let runner = GateAuditRunner(probes: probes, now: { self.now })
+        var base = healthySnapshot(transport: path)
+        base.stun = nil
+        var settings = MoriSettings()
+        let id = CheckID.leakWebRTCUDP
+        let pending = await runner.runTargetedChecks([id], settings: settings, baseSnapshot: base)
+        XCTAssertEqual(pending.report.check(id)?.status, .skip)
+        XCTAssertFalse(pending.report.inspectedChecks.contains(id))
+        XCTAssertEqual(calls.value, 0)
+        settings.auditPolicy.setAction(.block, for: id)
+        let untested = await runner.runTargetedChecks([id], settings: settings, baseSnapshot: base)
+        XCTAssertEqual(untested.report.check(id)?.status, .skip)
+        XCTAssertFalse(untested.report.blockingFailures.contains { $0.id == id })
+        let first = await runner.runTargetedChecks([id], settings: settings, baseSnapshot: base, forceSTUN: true)
+        XCTAssertEqual(first.report.check(id)?.status, .fail)
+        await runner.invalidateCache()
+        let retry = await runner.runTargetedChecks([id], settings: settings, baseSnapshot: first.snapshot,
+                                                   forceRefresh: true, ignoreLockForRecovery: true)
+        XCTAssertEqual(calls.value, 1)
+        XCTAssertEqual(retry.report.check(id)?.status, .fail)
+        XCTAssertFalse(retry.report.l2Decision.mayLaunch)
+        var temporary = retry.snapshot
+        temporary.consistency = nil
+        let pendingExit = await runner.runTargetedChecks([id], settings: settings, baseSnapshot: temporary)
+        XCTAssertTrue(pendingExit.report.check(id)?.summary.contains("等待确认 Claude 出口") == true)
+        temporary = pendingExit.snapshot
+        temporary.consistency = base.consistency
+        let recovered = AuditEvaluator.evaluate(settings: settings, snapshot: temporary)
+        XCTAssertEqual(recovered.check(id)?.status, .fail)
+        XCTAssertEqual(recovered.check(id)?.checkedAt, first.report.check(id)?.checkedAt)
+        temporary.timedOutChecks.insert(id)
+        let timedOut = AuditEvaluator.evaluate(settings: settings, snapshot: temporary)
+        XCTAssertEqual(timedOut.check(id)?.status, .unknown)
+        XCTAssertNil(timedOut.check(id)?.metadata["mappedIPs"])
+        let retested = await runner.runTargetedChecks([id], settings: settings, baseSnapshot: retry.snapshot, forceSTUN: true)
+        XCTAssertEqual(retested.report.check(id)?.status, .pass)
+        var changed = retested.snapshot
+        let other = ExitObservation(ip: "9.9.9.9", country: "JP", timestamp: now)
+        changed.consistency = EgressConsistencyObservation(cloudflare: .success(other), claude: .success(other))
+        let stale = await runner.runTargetedChecks([id], settings: settings, baseSnapshot: changed)
+        XCTAssertEqual(stale.report.check(id)?.status, .skip)
+        XCTAssertTrue(stale.report.check(id)?.detail.contains("UDP 出口与 Claude 出口一致") == true)
+        var restored = stale.snapshot
+        restored.consistency = base.consistency
+        let returned = await runner.runTargetedChecks([id], settings: settings, baseSnapshot: restored)
+        XCTAssertEqual(returned.report.check(id)?.status, .skip)
+        XCTAssertEqual(returned.snapshot.lastManualUDPTest?.result.checkedAt, retested.report.check(id)?.checkedAt)
+        XCTAssertEqual(calls.value, 2)
+    }
+
     func testFullAuditRunsEveryProbeWithWarningActionsAndMissingDataNeverPasses() async throws {
         let calls = Dictionary(uniqueKeysWithValues: [
             "consistency", "ecosystem", "intelligence", "dnsLeak", "stun", "ipv6",

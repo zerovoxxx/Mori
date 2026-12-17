@@ -271,6 +271,7 @@ struct MoriMenuBarPopoverView: View {
         }
         let reminders = presentation.reminderCount
         if reminders > 0 { return "\(passes) · \(reminders) 项提醒" }
+        if report.check(.leakWebRTCUDP)?.status == .skip { return passes }
         return report.isCompleteL2 ? "\(passes) · 一切正常" : passes
     }
 
@@ -279,7 +280,7 @@ struct MoriMenuBarPopoverView: View {
         case .tunnel:
             return "隧道连接"
         case .systemHTTPS:
-            return "HTTPS 代理"
+            return model.hasProxyAndTunnel ? "HTTPS + TUN" : "HTTPS 代理"
         case nil:
             return "待检测"
         }
@@ -854,7 +855,7 @@ struct MoriMenuBarPopoverView: View {
             }
 
             // Special 2: Inline Forced UDP STUN button under .systemHTTPS
-            if item.id == .leakWebRTCUDP, case .systemHTTPS = model.transport {
+            if item.id == .leakWebRTCUDP, model.usesManualUDP {
                 HStack(alignment: .center, spacing: 8) {
                     Text("手动测试可能暴露真实 IP")
                         .font(.system(size: 11.5))
@@ -934,7 +935,7 @@ struct MoriMenuBarPopoverView: View {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark")
                     .font(.system(size: 11.5, weight: .bold))
-                Text("22 项检测全部通过")
+                Text(report.check(.leakWebRTCUDP)?.status == .skip ? "其他检测已通过，UDP 待手动检测" : "22 项检测全部通过")
                     .font(.system(size: 12, weight: .medium))
             }
             .foregroundStyle(palette.pass)

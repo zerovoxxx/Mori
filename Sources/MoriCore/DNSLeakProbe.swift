@@ -138,21 +138,18 @@ public struct DNSLeakProbe: Sendable {
         }
 
         var resolvers: [DNSLeakResolver] = []
-        var lookupError: String?
         for ip in addresses {
             let result: ProbeOutcome<GeoPayload> = await fetchJSON("/api/geoip/\(ip)", fetch: fetch)
             guard !Task.isCancelled else { return .failure("检测已取消") }
-            if let error = result.error { lookupError = error }
             let geo = result.value
             let resolver = DNSLeakResolver(ip: ip, countryCode: geo?.countryCode?.uppercased(), country: geo?.country,
-                                           region: geo?.region, city: geo?.city, isp: geo?.isp)
+                                           region: geo?.region, city: geo?.city, isp: geo?.isp, lookupError: result.error)
             resolvers.append(resolver)
             // One mainland resolver determines the result for any non-mainland exit.
             if resolver.regionCode == "CN" { break }
         }
-        if !resolvers.isEmpty && !resolvers.contains(where: { $0.regionCode != nil }) {
-            return .failure(lookupError ?? "无法确认 DNS 服务器所在地区")
-        }
+        // A valid list is evidence even when none of the geolocation requests succeeded.
+        // The evaluator withholds admission in that case, keeping the per-address reasons.
         return .success(DNSLeakObservation(resolvers: resolvers, resolverCount: addresses.count))
     }
 
@@ -161,10 +158,11 @@ public struct DNSLeakProbe: Sendable {
         do {
             try Task.checkCancellation()
             let response = try await fetch(url, 3)
-            guard response.status == 200 else { return .failure("DNS 检测服务暂时无法访问") }
+            guard response.status == 200 else { return .failure("检测服务返回 HTTP \(response.status)") }
             return .success(try JSONDecoder().decode(Value.self, from: response.data))
         } catch {
             if Task.isCancelled || error is CancellationError { return .failure("检测已取消") }
+            if (error as? URLError)?.code == .timedOut { return .failure("查询超时") }
             if case DNSLeakError.tooManyAddresses = error {
                 return .failure("DNS 检测服务返回超过 \(Self.resolverLimit) 条记录，无法完成检测")
             }

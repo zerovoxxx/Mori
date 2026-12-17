@@ -525,6 +525,9 @@ struct MoriView: View {
             switch model.decision {
             case .allow, .warn:
                 if report.isCompleteL2 {
+                    if report.blockingPassCount < report.blockingTotalCount {
+                        return "当前没有阻断，可以启动 Claude。仍有检查项待确认。"
+                    }
                     return "阻断项已全部通过，可以启动 Claude。"
                 }
                 return "网络监测中，启动 Claude 前会自动复核阻断项。"
@@ -724,7 +727,7 @@ struct MoriView: View {
                     VStack(spacing: 8) {
                         ledgerKVRow(
                             key: "网络连接",
-                            value: MoriTextMasker.maskText(model.transport?.summary ?? model.networkStatus.summary, hideIP: model.hideIP),
+                            value: MoriTextMasker.maskText(model.connectionSummary, hideIP: model.hideIP),
                             mono: false,
                             palette: palette
                         )

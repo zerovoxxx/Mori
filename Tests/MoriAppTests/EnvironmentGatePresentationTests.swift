@@ -42,6 +42,8 @@ final class EnvironmentGatePresentationTests: XCTestCase {
                                   isDatacenter: Bool? = false,
                                   useRuntimeConsistency: Bool = false,
                                   targets: [ProcessIdentity] = [],
+                                  udpIP: String = "8.8.4.4",
+                                  onSTUN: (@Sendable () -> Void)? = nil,
                                   onTrustScoreQuery: (@Sendable () -> Void)? = nil,
                                   onExitProbe: (@Sendable () -> Void)? = nil) throws -> (MoriModel, URL) {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -97,11 +99,12 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             },
             dnsLeak: { _ in .success(DNSLeakObservation(resolvers: dnsResolvers)) },
             stun: { transport, force in
+                onSTUN?()
                 if case .systemHTTPS = transport, !force {
                     return STUNObservation(mode: .skippedSystemHTTPS)
                 }
                 return STUNObservation(mode: force ? .forcedSystemHTTPS : .autoTunnel,
-                                       mappedIPs: ["8.8.4.4"], respondedServers: ["stun.cloudflare.com:3478"])
+                                       mappedIPs: [udpIP], respondedServers: ["stun.cloudflare.com:3478"])
             },
             ipv6: {
                 HostIPv6Observation(activeServices: [HostIPv6Service(name: "Wi-Fi", device: "en0", ipv6Enabled: false, active: true)])
@@ -693,6 +696,100 @@ final class EnvironmentGatePresentationTests: XCTestCase {
     }
 
     @MainActor
+    func testMixedPathLabelsHTTPSAndTUNAndRemovesManualAction() async throws {
+        let endpoint = try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: 7897))
+        let both = LocalInspector.evaluate(proxy: .https(endpoint), routes: ["utun0", "utun0"],
+                                           interfaces: ["utun0", "en0"], reachability: { _ in .reachable })
+        let (model, _) = try makeFixtureModel(transport: .systemHTTPS(endpoint), connection: { both })
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+        XCTAssertTrue(model.hasProxyAndTunnel)
+        XCTAssertTrue(model.connectionSummary.contains("HTTPS"))
+        XCTAssertTrue(model.connectionSummary.contains("TUN"))
+        XCTAssertEqual(model.auditReport.check(.leakWebRTCUDP)?.status, .pass)
+        let (text, _) = try renderView(EnvironmentGateView(model: model, initialExpandedCheckID: .leakWebRTCUDP).padding(20))
+        assertContains(text, "utun0")
+        assertContains(text, "全检时自动检测")
+        assertExcludes(text, "手动测试 UDP")
+    }
+
+    @MainActor
+    func testTogglingSameTunnelInvalidatesUDPAndWakeKeepsOnlyHistory() async throws {
+        let endpoint = try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: 7897))
+        let https = NetworkTransport.systemHTTPS(endpoint)
+        let toggles = PresentationCounter()
+        let calls = PresentationCounter()
+        let (model, _) = try makeFixtureModel(transport: https, connection: {
+            let route = toggles.value.isMultiple(of: 2) ? "utun0" : "en0"
+            return LocalInspector.evaluate(proxy: .https(endpoint), routes: [route, route],
+                                           interfaces: ["utun0", "en0"], reachability: { _ in .reachable })
+        }, useRuntimeConsistency: true, onSTUN: { calls.increment() })
+        defer { model.cancelAudit() }
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning }
+        XCTAssertEqual(calls.value, 1)
+        toggles.increment()
+        await model.refreshLocal()
+        XCTAssertEqual(model.auditReport.check(.leakWebRTCUDP)?.status, .skip)
+        toggles.increment()
+        model.startFullAudit(forceRefresh: false)
+        try await waitUntil { !model.auditRunning }
+        XCTAssertEqual(calls.value, 2)
+        toggles.increment()
+        await model.refreshLocal()
+        model.runForcedSTUNProbe()
+        try await waitUntil { !model.auditRunning }
+        XCTAssertEqual(model.auditReport.check(.leakWebRTCUDP)?.status, .pass)
+        let measured = try XCTUnwrap(model.lastManualUDPAt)
+        model.didWake()
+        XCTAssertNil(model.udpTransport)
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning }
+        XCTAssertEqual(model.lastManualUDPAt, measured)
+        XCTAssertEqual(model.auditReport.check(.leakWebRTCUDP)?.status, .skip)
+        XCTAssertEqual(calls.value, 3)
+    }
+
+    @MainActor
+    func testSwitchingManualUDPFailureToBlockEnforcesItImmediately() async throws {
+        var state = ProtectionState()
+        for id in CheckID.configurableChecks { state.settings.auditPolicy.setAction(.warn, for: id) }
+        let calls = PresentationCounter()
+        let (model, _) = try makeFixtureModel(initialState: state, useRuntimeConsistency: true,
+                                             udpIP: "1.1.1.1", onSTUN: { calls.increment() })
+        defer { model.cancelAudit() }
+        model.enableProtection()
+        try await waitUntil { model.state.enabled && model.currentObservation != nil && !model.checking }
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning }
+        model.runForcedSTUNProbe()
+        try await waitUntil { !model.auditRunning }
+        XCTAssertEqual(model.auditReport.check(.leakWebRTCUDP)?.status, .fail)
+        XCTAssertNil(model.state.lockedReason)
+        model.updateCheckAction(.block, for: .leakWebRTCUDP)
+        XCTAssertTrue(model.state.lockedReason?.contains(CheckID.leakWebRTCUDP.title) == true)
+        XCTAssertEqual(calls.value, 1)
+    }
+
+    @MainActor
+    func testDNSWarningShowsOnlyPendingResolversAndMasksAddresses() async throws {
+        let (model, _) = try makeFixtureModel(dnsResolvers: [
+            DNSLeakResolver(ip: "8.8.8.8", countryCode: "US", isp: "Google"),
+            DNSLeakResolver(ip: "9.9.9.9", lookupError: "查询超时")
+        ])
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+        model.hideIP = false
+        let (visible, _) = try renderView(EnvironmentGateView(model: model, initialExpandedCheckID: .leakDNS).padding(20))
+        for token in ["地区待确认", "9.9.9.9", "查询超时"] { assertContains(visible, token) }
+        assertExcludes(visible, "8.8.8.8")
+        model.hideIP = true
+        let (masked, _) = try renderView(EnvironmentGateView(model: model, initialExpandedCheckID: .leakDNS).padding(20))
+        assertExcludes(masked, "9.9.9.9")
+        assertContains(masked, "查询超时")
+    }
+
+    @MainActor
     func testDNSPageShowsOneProviderAndSeparatesOldLockFromCurrentResult() async throws {
         var state = ProtectionState()
         state.lockedReason = "DNS 出口防泄露：曾检测到受限地区"
@@ -953,7 +1050,8 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             width: 900, scheme: .dark
         )
         assertContains(udpText, "手动测试 UDP")
-        assertContains(udpText, "检查方式：仅手动检测")
+        assertContains(udpText, "仅在点击")
+        assertContains(udpText, "重新检测不会覆盖结果")
         assertExcludes(udpText, ".systemHTTPS")
 
         // 4. Toggle hideIP = true -> public IPs masked as ••••••••

@@ -71,7 +71,15 @@ public actor GateAuditRunner {
                     await DNSLeakProbe(transport: transport).inspect()
                 },
                 stun: { transport, force in
-                    await STUNProbe.inspect(transport: transport, force: force)
+                    // A full check can spend several seconds sampling Claude before UDP runs.
+                    // Reconfirm the UDP route before an automatic send, including mixed mode.
+                    if !force, case .tunnel = transport {
+                        let current = await LocalInspector.currentConnection()
+                        guard current.udpTransport == transport, !Task.isCancelled else {
+                            return STUNObservation(mode: .skippedNoTransport, error: "隧道路由已变化，未发送 UDP 请求")
+                        }
+                    }
+                    return await STUNProbe.inspect(transport: transport, force: force)
                 },
                 ipv6: {
                     await Command.runCancellable { isCancelled in
@@ -197,12 +205,16 @@ public actor GateAuditRunner {
         self.nowProvider = now
     }
 
-    public func invalidateCache() {
+    public func invalidateUDPCache() {
         cacheEpoch &+= 1
+        cachedSTUN = nil
+    }
+
+    public func invalidateCache() {
+        invalidateUDPCache()
         cachedEcosystem = nil
         cachedIntelligence = nil
         cachedDNSLeak = nil
-        cachedSTUN = nil
         cachedHostDevice = nil
         cachedBrowserRender = nil
         lastCacheKey = nil
@@ -332,7 +344,10 @@ public actor GateAuditRunner {
         if cachedIntel != nil { cachedSet.formUnion([.ipTrustScore, .ipRiskFlags, .ipNetworkType]) }
         let cachedDNS = targets.contains(.leakDNS) ? validCache(cachedDNSLeak, key: key, for: .leakDNS, now: now) : nil
         if cachedDNS != nil { cachedSet.insert(.leakDNS) }
-        let cachedStunVal = forceSTUN || !targets.contains(.leakWebRTCUDP) ? nil : validCache(cachedSTUN, key: key, for: .leakWebRTCUDP, now: now)
+        let udpTransport = snapshot.udpTransport ?? snapshot.transport
+        let sampleUDP = targets.contains(.leakWebRTCUDP) && (forceSTUN || !snapshot.usesManualUDP)
+        let stunKey = CacheKey(configFingerprint: key.configFingerprint, transport: udpTransport, exitIP: exitIP)
+        let cachedStunVal = forceSTUN || !sampleUDP ? nil : validCache(cachedSTUN, key: stunKey, for: .leakWebRTCUDP, now: now)
         if cachedStunVal != nil { cachedSet.insert(.leakWebRTCUDP) }
         let cachedDev = targets.contains(.fpHostDevice) ? validCache(cachedHostDevice, key: key, for: .fpHostDevice, now: now) : nil
         if cachedDev != nil { cachedSet.insert(.fpHostDevice) }
@@ -397,7 +412,9 @@ public actor GateAuditRunner {
                 jobs.append { .intelligence(await probes.intelligence(exitIP, transport, policy, apiKey, refreshIntelligenceSource)) }
             }
             if targets.contains(.leakDNS) { enqueue(cached: dnsOut != nil, usesExit: true) { .dnsLeak(await probes.dnsLeak(transport)) } }
-            if targets.contains(.leakWebRTCUDP) { enqueue(cached: stunOut != nil, usesExit: true) { .stun(await probes.stun(transport, forceSTUN)) } }
+            if sampleUDP, let udpTransport {
+                enqueue(cached: stunOut != nil, usesExit: true) { .stun(await probes.stun(udpTransport, forceSTUN)) }
+            }
         }
         if targets.contains(.fpHostDevice) { enqueue(cached: devOut != nil) { .hostDevice(await probes.hostDevice()) } }
         if targets.contains(.fpBrowserRender) { enqueue(cached: browserOut != nil) { .browserRender(await probes.browserRender()) } }
@@ -483,11 +500,13 @@ public actor GateAuditRunner {
                 cachedIntelligenceIncludesASN = policy.enableASNFallback
                 cachedIntelligence = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
             }
-            if let v = dnsOut, !cachedSet.contains(.leakDNS), case .success = v {
+            if let v = dnsOut, !cachedSet.contains(.leakDNS), case .success(let observation) = v,
+               observation.resolvers.allSatisfy({ $0.regionCode != nil }) {
                 cachedDNSLeak = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
             }
-            if let v = stunOut, !cachedSet.contains(.leakWebRTCUDP), v.error == nil, v.mode != .skippedNoTransport {
-                cachedSTUN = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
+            if let v = stunOut, !cachedSet.contains(.leakWebRTCUDP), v.error == nil, v.mode == .autoTunnel {
+                let path = CacheKey(configFingerprint: key.configFingerprint, transport: udpTransport, exitIP: finalIP)
+                cachedSTUN = TimedValue(value: v, storedAt: cacheTime, key: path)
             }
             if let v = devOut, !cachedSet.contains(.fpHostDevice), v.inspectionError == nil, v.vmPresent != nil {
                 cachedHostDevice = TimedValue(value: v, storedAt: cacheTime, key: finalKey)
@@ -505,7 +524,7 @@ public actor GateAuditRunner {
                 timedOut.formUnion([.ipTrustScore, .ipRiskFlags, .ipNetworkType])
             }
             if transport != nil && dnsOut == nil { timedOut.insert(.leakDNS) }
-            if transport != nil && stunOut == nil { timedOut.insert(.leakWebRTCUDP) }
+            if sampleUDP && transport != nil && stunOut == nil { timedOut.insert(.leakWebRTCUDP) }
             if ipv6Out == nil { timedOut.insert(.leakIPv6) }
             if nicOut == nil { timedOut.insert(.leakNICDNS) }
             if tzOut == nil { timedOut.insert(.fpTimezone) }
@@ -519,6 +538,7 @@ public actor GateAuditRunner {
             snapshot.consistency = consistencyOut
             if let sampledClaude { snapshot.exit = .known(sampledClaude) }
         }
+        snapshot.noteUDPReferenceExit(snapshot.consistency?.claude.value?.ip)
         if targets.contains(.egressEcosystem) { snapshot.ecosystem = ecoOut }
         if needsIntelData { snapshot.intelligence = intelOut }
         if targets.contains(.leakDNS) { snapshot.dnsLeak = dnsOut }
@@ -532,13 +552,26 @@ public actor GateAuditRunner {
         // Compare host and browser identity only when both are sampled in this audit.
         snapshot.useBrowserForLocalChecks = maySampleBrowser && !cachedSet.contains(.fpBrowserRender) && browserOut?.value != nil
         if targets.contains(.gateCLIEnv) { snapshot.cliEnv = cliOut }
-        let sampled = needsIntelData ? selected.union(intelIDs) : selected
+        var sampled = needsIntelData ? selected.union(intelIDs) : selected
+        if snapshot.usesManualUDP && !sampleUDP {
+            sampled.remove(.leakWebRTCUDP)
+            snapshot.timedOutChecks.remove(.leakWebRTCUDP)
+            snapshot.cachedChecks.remove(.leakWebRTCUDP)
+        }
         snapshot.inspectedChecks.formUnion(sampled)
         snapshot.cachedChecks = snapshot.cachedChecks.subtracting(sampled).union(cachedSet)
         snapshot.timedOutChecks = snapshot.timedOutChecks.subtracting(sampled).union(timedOut.intersection(sampled))
         snapshot.now = completedAt
 
         let report = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot, ignoreLockForRecovery: ignoreLockForRecovery)
+        // Bind a manual diagnosis to the connection it measured. Unlike tunnel samples
+        // this result survives ordinary refreshes and never enters the automatic TTL cache.
+        if snapshot.usesManualUDP, sampleUDP, let transport, !Task.isCancelled,
+           let result = report.check(.leakWebRTCUDP), stunOut != nil || timedOut.contains(.leakWebRTCUDP) {
+            snapshot.lastManualUDPTest = .init(transport: transport, exitIP: snapshot.consistency?.claude.value?.ip, result: result)
+            snapshot.stun = nil
+            snapshot.timedOutChecks.remove(.leakWebRTCUDP)
+        }
         if fullAudit {
             snapshot.manualResults = Dictionary(uniqueKeysWithValues: report.configurableChecks.map { ($0.id, $0) })
         }

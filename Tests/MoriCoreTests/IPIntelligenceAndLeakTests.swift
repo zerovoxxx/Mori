@@ -489,7 +489,47 @@ final class IPIntelligenceAndLeakTests: XCTestCase {
             let row = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot).check(.leakDNS)
             XCTAssertEqual(row?.status, expected)
             XCTAssertEqual(row?.isBlocking, expected != .warn)
-            if expected == .unknown { XCTAssertNotNil(snapshot.dnsLeak?.error) }
+            XCTAssertTrue(row?.detail.contains("8.8.4.4") == true)
+            XCTAssertTrue(row?.detail.contains("503") == true)
+            if expected == .unknown {
+                XCTAssertEqual(row?.metadata["unresolvedCount"], "2")
+                XCTAssertTrue(row?.detail.contains("1.1.1.1") == true)
+            }
+        }
+    }
+
+    func testDNSPendingListsOnlyUnresolvedAddressesWithReasonsAndRedactsThem() async throws {
+        let probe = DNSLeakProbe(fetch: { url, _ in
+            if url.path == "/pixel.gif" { return (Data(), 204) }
+            if url.path.hasPrefix("/api/dns/result/") {
+                return (Data(#"{"dns_servers":["8.8.8.8","9.9.9.9","1.1.1.1","2606:4700:4700::1111"]}"#.utf8), 200)
+            }
+            switch url.lastPathComponent {
+            case "8.8.8.8": return (Data(#"{"country_code":"us","isp":"Google"}"#.utf8), 200)
+            case "9.9.9.9": return (Data(), 429)
+            case "1.1.1.1": throw URLError(.timedOut)
+            default: return (Data(#"{"country_code":"XX"}"#.utf8), 200)
+            }
+        }, pause: { _ in })
+        var snapshot = AuditObservationSnapshot()
+        snapshot.dnsLeak = await probe.inspect()
+        let settings = MoriSettings()
+        let report = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot)
+        let row = try XCTUnwrap(report.check(.leakDNS))
+        XCTAssertEqual(row.status, .warn)
+        XCTAssertEqual(row.metadata["unresolvedCount"], "3")
+        XCTAssertTrue(row.summary.contains("3/4"))
+        XCTAssertNil(row.metadata["resolverIPs"])
+        XCTAssertNil(row.metadata["isp"])
+        XCTAssertFalse(row.detail.contains("8.8.8.8"))
+        for needle in ["9.9.9.9", "429", "1.1.1.1", "超时", "2606:4700:4700::1111", "地区码"] {
+            XCTAssertTrue(row.detail.contains(needle), row.detail)
+        }
+        let redacted = DiagnosticsExporter.makeReport(settings: settings, report: report)
+        let detail = try XCTUnwrap(redacted.checks.first { $0.id == .leakDNS }?.detail)
+        for ip in ["9.9.9.9", "1.1.1.1", "2606:4700:4700::1111"] {
+            XCTAssertFalse(row.summary.contains(ip))
+            XCTAssertFalse(detail.contains(ip))
         }
     }
 

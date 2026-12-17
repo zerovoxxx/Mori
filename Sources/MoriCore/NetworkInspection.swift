@@ -67,10 +67,13 @@ public enum ProxyReachability: Equatable {
 public struct NetworkInspection: Equatable {
     public let health: LocalHealth
     public let transport: NetworkTransport?
+    /// The system HTTPS proxy and the routed UDP path can coexist.
+    public let udpTransport: NetworkTransport?
 
-    public init(health: LocalHealth, transport: NetworkTransport? = nil) {
+    public init(health: LocalHealth, transport: NetworkTransport? = nil, udpTransport: NetworkTransport? = nil) {
         self.health = health
         self.transport = transport
+        self.udpTransport = udpTransport ?? transport
     }
 }
 
@@ -208,6 +211,11 @@ public enum LocalInspector {
 
     public static func evaluate(proxy: ProxyConfiguration, routes: [String?], interfaces: Set<String>?,
                                 reachability: (ProxyEndpoint) -> ProxyReachability) -> NetworkInspection {
+        let resolved = routes.compactMap { $0 }
+        let routesKnown = routes.count >= 2 && resolved.count == routes.count && !resolved.contains("")
+        let interfacesPresent = interfaces.map { resolved.allSatisfy($0.contains) } ?? false
+        let tunnel: [String] = routesKnown && interfacesPresent && resolved.allSatisfy(isTunnel)
+            ? Array(Set(resolved)).sorted() : []
         switch proxy {
         case .unsupported(let reason): return NetworkInspection(health: .unknown(reason))
         case .https(let endpoint):
@@ -216,20 +224,23 @@ public enum LocalInspector {
             case .unavailable: return NetworkInspection(health: .unknown("暂时连不上代理，正在重试（不影响已运行的 Claude）"))
             case .reachable:
                 let transport = NetworkTransport.systemHTTPS(endpoint)
+                if !tunnel.isEmpty {
+                    let label = "HTTPS 代理 + TUN（\(tunnel.joined(separator: "、"))） · \(endpoint.host):\(endpoint.port)"
+                    return NetworkInspection(health: .healthy(interface: label), transport: transport, udpTransport: .tunnel(tunnel))
+                }
                 return NetworkInspection(health: .healthy(interface: transport.summary), transport: transport)
             }
         case .none:
-            guard let interfaces, routes.count >= 2, routes.allSatisfy({ $0 != nil && !$0!.isEmpty }) else {
+            guard interfaces != nil, routesKnown else {
                 return NetworkInspection(health: .unknown("暂时无法确认网络连接，正在重试（不影响已运行的 Claude）"))
             }
-            let resolved = routes.compactMap { $0 }
-            guard resolved.allSatisfy({ interfaces.contains($0) }) else {
+            guard interfacesPresent else {
                 return NetworkInspection(health: .unknown("网络连接正在变化，等待重新检测"))
             }
-            guard resolved.allSatisfy(isTunnel) else {
+            guard !tunnel.isEmpty else {
                 return NetworkInspection(health: .unsafe("未检测到代理或全局隧道，当前可能为直连，请开启代理软件"))
             }
-            let transport = NetworkTransport.tunnel(Array(Set(resolved)).sorted())
+            let transport = NetworkTransport.tunnel(tunnel)
             return NetworkInspection(health: .healthy(interface: transport.summary), transport: transport)
         }
     }
@@ -244,16 +255,14 @@ public enum LocalInspector {
             return NetworkInspection(health: .unknown("无法读取系统代理设置，请重新检测"))
         }
         let proxy = SystemProxyParser.parse(values)
-        if case .none = proxy {
-            let result = Command.run("/sbin/ifconfig", ["-l"])
-            let interfaces = result.status == 0 ? Set(result.output.split(whereSeparator: { $0.isWhitespace }).map(String.init)) : nil
-            let routes = ["1.1.1.1", "8.8.8.8"].map { destination -> String? in
-                let result = Command.run("/sbin/route", ["-n", "get", destination])
-                return result.status == 0 ? routeInterface(from: result.output) : nil
-            }
-            return evaluate(proxy: proxy, routes: routes, interfaces: interfaces, reachability: checkEndpoint)
+        if case .unsupported(let reason) = proxy { return NetworkInspection(health: .unknown(reason)) }
+        // Numeric route lookups read the kernel routing table without sending packets.
+        let routes = ["1.1.1.1", "8.8.8.8"].map { destination -> String? in
+            let result = Command.run("/sbin/route", ["-n", "get", destination], timeout: 0.5)
+            return result.status == 0 ? routeInterface(from: result.output) : nil
         }
-        return evaluate(proxy: proxy, routes: [], interfaces: nil, reachability: checkEndpoint)
+        let interfaces = Set(routes.compactMap { $0 }.filter { if_nametoindex($0) != 0 })
+        return evaluate(proxy: proxy, routes: routes, interfaces: interfaces, reachability: checkEndpoint)
     }
 
     public static func checkEndpoint(_ endpoint: ProxyEndpoint) -> ProxyReachability {

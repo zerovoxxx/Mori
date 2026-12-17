@@ -75,7 +75,7 @@ struct MoriDiagnosticsPreviewSheet: View {
                                 .fontWeight(.semibold)
                             ForEach(preview.checks, id: \.id) { check in
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(check.id.title) · \(check.status.label)")
+                                    Text("\(check.id.title) · \(check.id.statusLabel(check.status))")
                                         .fontWeight(.semibold)
                                     Text(check.summary
                                         .replacingOccurrences(of: "[REDACTED_IPv6]", with: "已隐藏")

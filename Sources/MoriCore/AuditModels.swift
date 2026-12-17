@@ -107,7 +107,7 @@ public enum EnforcementPolicy: Equatable, Codable, Sendable, Hashable {
     }
 }
 
-/// Four audit verdicts, plus the legacy status for disabled physical adapters.
+/// Four audit verdicts, plus checks that did not run.
 public enum CheckStatus: String, Codable, CaseIterable, Sendable, Hashable {
     case pass
     case warn
@@ -190,6 +190,10 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
     public var isHard: Bool { frequencyTier == .f1 || frequencyTier == .f2 }
     public var defaultAction: ConfigurableAction { frequencyTier == .f4 ? .warn : .block }
 
+    public func statusLabel(_ status: CheckStatus) -> String {
+        self == .leakWebRTCUDP && status == .skip ? "待手动检测" : status.label
+    }
+
     public var probeTTL: TimeInterval? {
         switch self {
         case .egressEcosystem: return 180
@@ -218,7 +222,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .ipTrustScore, .ipRiskFlags: return .heavy("启动和换 IP 时需要等待信誉服务响应，最长约 10 秒。")
         case .ipNetworkType: return .heavy("启动时需要查询网络类型，可能耗时几秒。识别为机房 IP 时仅提醒，不阻断。")
         case .leakDNS: return .heavy("需要逐个查询 DNS 服务器所在地区，地址较多时检测会更久。")
-        case .leakWebRTCUDP: return .heavy("需要测试 UDP 出口，如果代理禁用了 UDP，可能等待约 4 秒。")
+        case .leakWebRTCUDP: return .heavy("有隧道时自动检测，可能等待约 4 秒。仅使用 HTTPS 代理时只检查手动测试结果。")
         case .fpHostDevice: return .heavy("读取本机硬件和字体耗时稍长，检测到虚拟机或常见中文字体时会停止 Claude 并锁定。")
         case .fpBrowserRender: return .heavy("启动和切换网络时会自动检测浏览器环境，每次约需 1–8 秒。")
         default: return nil
@@ -316,7 +320,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .leakNICDNS:
             return "核对各网卡的 DNS 设置，查找可能泄露位置的连接。"
         case .leakDNS:
-            return "逐个查询 DNS 服务器所在地区。发现可能泄露时显示对应的 DNS 出口，否则显示第一个出口。"
+            return "逐个查询 DNS 服务器所在地区。下方列出可能泄露或地区待确认的地址，全部正常时显示第一个出口。"
         case .leakWebRTCUDP:
             return "检查 UDP 是否可能绕过代理，暴露真实地址。"
         case .fpTimezone:
@@ -920,15 +924,17 @@ public struct DNSLeakResolver: Codable, Equatable, Sendable {
     public let region: String?
     public let city: String?
     public let isp: String?
+    let lookupError: String?
 
     public init(ip: String, countryCode: String? = nil, country: String? = nil,
-                region: String? = nil, city: String? = nil, isp: String? = nil) {
+                region: String? = nil, city: String? = nil, isp: String? = nil, lookupError: String? = nil) {
         self.ip = ip
         self.countryCode = countryCode
         self.country = country
         self.region = region
         self.city = city
         self.isp = isp
+        self.lookupError = lookupError
     }
 
     public var geoSummary: String {
@@ -1180,12 +1186,25 @@ public struct AuditStatePermitObservation: Equatable, Sendable {
 }
 
 public struct AuditObservationSnapshot: Equatable, Sendable {
+    public struct ManualUDPTest: Equatable, Sendable {
+        let transport: NetworkTransport
+        let exitIP: String?
+        public let result: AuditCheckResult
+        var isHistorical = false
+    }
+
     public var now: Date = Date()
     public var configFingerprint: String = ""
     public var isCompleteL2: Bool = false
     public var inspectedChecks: Set<CheckID> = []
     public var local: LocalHealth = .unknown("网络连接待检测")
     public var transport: NetworkTransport? = nil
+    public var udpTransport: NetworkTransport?
+    public var lastManualUDPTest: ManualUDPTest?
+    var usesManualUDP: Bool {
+        if case .systemHTTPS = udpTransport ?? transport { return true }
+        return false
+    }
     public var lastConfirmedTransport: NetworkTransport? = nil
     public var verifyingTransportSwitch = false
     public var exit: ExitHealth = .unknown("出口待检测")
@@ -1214,6 +1233,20 @@ public struct AuditObservationSnapshot: Equatable, Sendable {
     public var cliEnv: HostCLIEnvObservation? = nil
     public var cachedChecks: Set<CheckID> = []
     public var timedOutChecks: Set<CheckID> = []
+
+    public mutating func invalidateUDPPath() {
+        lastManualUDPTest?.isHistorical = true
+        stun = nil
+        manualResults.removeValue(forKey: .leakWebRTCUDP)
+        timedOutChecks.remove(.leakWebRTCUDP)
+        cachedChecks.remove(.leakWebRTCUDP)
+        inspectedChecks.remove(.leakWebRTCUDP)
+    }
+
+    public mutating func noteUDPReferenceExit(_ ip: String?) {
+        // A confirmed change retires this diagnosis even if the original IP returns.
+        if let ip, ip != lastManualUDPTest?.exitIP { lastManualUDPTest?.isHistorical = true }
+    }
 
     public mutating func mergeLocalObservations(from other: Self) {
         ipv6 = other.ipv6
