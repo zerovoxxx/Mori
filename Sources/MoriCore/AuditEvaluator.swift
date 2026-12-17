@@ -1023,51 +1023,48 @@ public enum AuditEvaluator {
             return AuditCheckResult(id: .leakDNS, enforcement: enf, status: .unknown,
                                     summary: "DNS 出口探测失败：\(err)", checkedAt: now, fromCache: cached)
         case .success(let obs):
-            if obs.resolvers.isEmpty {
+            guard let first = obs.resolvers.first else {
                 return AuditCheckResult(
                     id: .leakDNS, enforcement: enf, status: .warn,
-                    summary: "未检测到 DNS 服务器，泄露风险待确认",
-                    detail: "可在网络正常后重新检测 DNS 出口。",
-                    metadata: ["resolverCount": "0"],
-                    checkedAt: now, fromCache: cached
+                    summary: "DNS 加密或未暴露出口",
+                    detail: "没有取得 DNS 出口地址，暂时无法判断是否泄露。",
+                    metadata: ["resolverCount": "0"], checkedAt: now, fromCache: cached
                 )
             }
-            let restrictedResolvers = obs.resolvers.filter {
-                RestrictedRegions.isRestricted(ip: $0.ip, countryCode: $0.countryCode)
+            // This check compares the DNS region with Claude's exit. The fixed
+            // egress restrictions and local network adapter checks are independent.
+            let claude = snapshot.consistency == nil ? freshExitObservation(snapshot.exit, now: now) : snapshot.consistency?.claude.value
+            let claudeInChina: Bool
+            if let risk = snapshot.intelligence?.value, risk.providerKind == .netCoffee,
+               let ip = risk.ip.flatMap(IPAddress.normalized), ip == claude.flatMap({ IPAddress.normalized($0.ip) }),
+               let country = risk.country, !country.isEmpty {
+                claudeInChina = country.lowercased().contains("china") || country.contains("中国")
+            } else {
+                claudeInChina = claude?.country.uppercased() == "CN"
             }
-            let detailLines = obs.resolvers.map { r in
-                let geo = r.geoSummary.isEmpty ? (r.countryCode ?? "归属未知") : r.geoSummary
-                return "\(r.ip)（\(geo)）"
-            }
-            let meta = [
-                "resolverCount": String(obs.resolvers.count),
-                "resolverIPs": obs.resolvers.map(\.ip).joined(separator: ", "),
-                "resolverCountries": Array(Set(obs.resolvers.compactMap(\.countryCode))).sorted().joined(separator: ", "),
+            let leak = claudeInChina ? nil : obs.resolvers.first { $0.regionCode == "CN" }
+            let displayed = leak ?? first
+            var meta = [
+                "resolverCount": String(obs.resolverCount),
+                "resolverIPs": displayed.ip
             ]
-            if !restrictedResolvers.isEmpty {
-                return AuditCheckResult(
-                    id: .leakDNS, enforcement: enf, status: .fail,
-                    summary: "检测到 \(restrictedResolvers.count) 个 DNS 服务器位于受限地区，存在 DNS 泄露",
-                    detail: detailLines.joined(separator: "\n"),
-                    metadata: meta, checkedAt: now, fromCache: cached
-                )
-            }
-            let incompleteGeo = obs.resolvers.contains { r in
-                guard let code = r.countryCode?.uppercased() else { return true }
-                return code.count != 2 || code == "XX"
-            }
-            if incompleteGeo {
-                return AuditCheckResult(
-                    id: .leakDNS, enforcement: enf, status: .warn,
-                    summary: "已发现 \(obs.resolvers.count) 个 DNS 服务器，部分地区仍待确认",
-                    detail: detailLines.joined(separator: "\n"),
-                    metadata: meta, checkedAt: now, fromCache: cached
-                )
+            if let country = displayed.regionCode { meta["resolverCountries"] = country }
+            if let isp = displayed.isp { meta["isp"] = isp }
+            let status: CheckStatus
+            let summary: String
+            if leak != nil {
+                status = .fail
+                summary = "可能泄露 · 检测到中国大陆 DNS"
+            } else if obs.resolvers.contains(where: { $0.regionCode == nil }) {
+                status = .warn
+                summary = "部分 DNS 服务器的地区待确认"
+            } else {
+                status = .pass
+                summary = "未检测到泄露"
             }
             return AuditCheckResult(
-                id: .leakDNS, enforcement: enf, status: .pass,
-                summary: "全部 \(obs.resolvers.count) 个 DNS 服务器均位于非受限地区",
-                detail: detailLines.joined(separator: "\n"),
+                id: .leakDNS, enforcement: enf, status: status,
+                summary: summary, detail: displayed.regionCode.map { "DNS 出口地区：" + $0 } ?? "",
                 metadata: meta, checkedAt: now, fromCache: cached
             )
         }

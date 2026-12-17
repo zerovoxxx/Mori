@@ -217,7 +217,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .egressEcosystem: return .heavy("需要连接 3 个服务站点和状态页，最长约 6 秒。运行中连续 2 次不可达时会停止 Claude 并锁定。")
         case .ipTrustScore, .ipRiskFlags: return .heavy("启动和换 IP 时需要等待信誉服务响应，最长约 10 秒。")
         case .ipNetworkType: return .heavy("启动时需要查询网络类型，可能耗时几秒。识别为机房 IP 时仅提醒，不阻断。")
-        case .leakDNS: return .heavy("需要测试实际处理域名请求的 DNS 服务器所在地区，约需 1.5–3 秒。")
+        case .leakDNS: return .heavy("需要逐个查询 DNS 服务器所在地区，地址较多时检测会更久。")
         case .leakWebRTCUDP: return .heavy("需要测试 UDP 出口，如果代理禁用了 UDP，可能等待约 4 秒。")
         case .fpHostDevice: return .heavy("读取本机硬件和字体耗时稍长，检测到虚拟机或常见中文字体时会停止 Claude 并锁定。")
         case .fpBrowserRender: return .heavy("启动和切换网络时会自动检测浏览器环境，每次约需 1–8 秒。")
@@ -277,7 +277,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .ipNetworkType: return "机房 IP 仅提醒，无法确认网络类型时暂缓启动与解锁"
         case .leakIPv6: return "活跃网卡开启 IPv6 或 IPv6 可能绕过隧道时停止 Claude 并锁定"
         case .leakNICDNS: return "活跃网卡使用国内、私网、公网 IPv6 或未确认的自动 DNS，或发现额外国内 DNS 时停止 Claude 并锁定"
-        case .leakDNS: return "域名请求经由受限地区的 DNS 服务器处理时停止 Claude 并锁定"
+        case .leakDNS: return "Claude 出口在中国大陆以外，却检测到中国大陆 DNS 时停止 Claude 并锁定"
         case .leakWebRTCUDP: return "UDP 出口位于受限地区或与 Claude 出口 IP 不同时停止 Claude 并锁定"
         case .fpTimezone: return "系统或浏览器使用中国大陆时区，或两者时区不同时停止 Claude 并锁定"
         case .fpLocaleLang: return "系统或 Claude Desktop 首选简体中文，或首选语言偏离目标地区时停止 Claude 并锁定"
@@ -316,7 +316,7 @@ public enum CheckID: String, Codable, CaseIterable, Sendable, Hashable, Identifi
         case .leakNICDNS:
             return "核对各网卡的 DNS 设置，查找可能泄露位置的连接。"
         case .leakDNS:
-            return "检查实际处理域名请求的 DNS 服务器所在地区。"
+            return "逐个查询 DNS 服务器所在地区。发现可能泄露时显示对应的 DNS 出口，否则显示第一个出口。"
         case .leakWebRTCUDP:
             return "检查 UDP 是否可能绕过代理，暴露真实地址。"
         case .fpTimezone:
@@ -934,11 +934,23 @@ public struct DNSLeakResolver: Codable, Equatable, Sendable {
     public var geoSummary: String {
         [country, region, city, isp].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
+
+    var regionCode: String? {
+        guard let code = countryCode?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+              code.utf8.count == 2, code.utf8.allSatisfy({ (65...90).contains($0) }),
+              code != "XX", code != "ZZ" else { return nil }
+        return code
+    }
 }
 
 public struct DNSLeakObservation: Equatable, Sendable {
     public let resolvers: [DNSLeakResolver]
-    public init(resolvers: [DNSLeakResolver]) { self.resolvers = resolvers }
+    // Lookup can stop before the end of the observed list.
+    let resolverCount: Int
+    public init(resolvers: [DNSLeakResolver], resolverCount: Int? = nil) {
+        self.resolvers = resolvers
+        self.resolverCount = resolverCount ?? resolvers.count
+    }
 }
 
 public enum STUNExecutionMode: String, Codable, Equatable, Sendable {

@@ -95,7 +95,7 @@ open "dist/Mori.app"
 | **F4 · TTL 10 分钟** | 默认告警（可切） | IP 质量与风险 | `ip.trust_score` | IP 信任分 | Net.Coffee `< 25`、自定义/离线库达风险阈值，或命中受限区 |
 | **F4 · TTL 10 分钟** | 默认告警（可切） | IP 质量与风险 | `ip.risk_flags` | IP 风险标记 | 命中 VPN / 代理 / Tor / 爬虫 / 滥用 / 风险名单任一标记 |
 | **F4 · TTL 10 分钟** | 默认告警（可切） | IP 质量与风险 | `ip.network_type` | IP 网络类型 | 数据中心机房 IP 仅告警不阻断；无法确认时暂缓启动与解锁 |
-| **F4 · TTL 10 分钟** | 默认告警（可切） | 防泄露检测 | `leak.dns` | DNS 出口防泄露 | 权威侧捕获的递归 DNS 位于受限地区 |
+| **F4 · TTL 10 分钟** | 默认告警（可切） | 防泄露检测 | `leak.dns` | DNS 出口防泄露 | Claude 出口在中国大陆以外，检测到中国大陆 DNS（按 [Net.Coffee Claude 页](https://ip.net.coffee/claude/) 逐个查询） |
 | **F4 · TTL 10 分钟** | 默认告警（可切） | 防泄露检测 | `leak.webrtc_udp` | UDP 防泄露 | 四源 RFC 5389 STUN 测出受限区或与 Claude 出口不同的公网 IP |
 | **F4 · TTL 30 分钟** | 默认告警（可切） | 时区、语言与设备 | `fp.host_device` | 本机设备环境 | 检出虚拟机、虚拟显卡或常见中文字体 |
 | **F4 · TTL 30 分钟** | 默认告警（可切） | 时区、语言与设备 | `fp.browser_render` | 浏览器环境 | 轻量无 WebRTC `WKWebView` 检出软渲染、绘图异常或平台矛盾 |

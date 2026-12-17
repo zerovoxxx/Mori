@@ -35,6 +35,7 @@ enum MoriDialogIcon: Equatable, Sendable {
 enum MoriDialogJumpTarget: Equatable, Sendable {
     case overview
     case environmentGate
+    case check(CheckID)
 }
 
 enum MoriDialogResult: Equatable, Sendable {

@@ -222,6 +222,7 @@ struct MoriMenuBarPopoverView: View {
     }
 
     private var report: AuditReport { model.auditReport }
+    private var presentation: GatePresentation { model.gatePresentation }
 
     private var locked: Bool { model.state.lockedReason != nil }
 
@@ -231,16 +232,13 @@ struct MoriMenuBarPopoverView: View {
             enabled: model.state.enabled,
             l1Decision: model.decision,
             hasConfirmedL2Block: model.hasConfirmedL2Block,
-            nonBlockingIssueCount: report.nonBlockingIssueCount
+            nonBlockingIssueCount: presentation.reminderCount
         )
     }
 
     /// Attention items strictly in canonical 6-domain and 22-check order.
     private var attentionItems: [AuditCheckResult] {
-        CheckDomain.activeDomains
-            .flatMap { CheckID.checks(in: $0) }
-            .compactMap { report.check($0) }
-            .filter { $0.status != .pass && $0.status != .skip }
+        presentation.attention
     }
 
     private var headerTitle: String {
@@ -260,20 +258,20 @@ struct MoriMenuBarPopoverView: View {
     private var headerSubtitle: String {
         let passes = "阻断项 \(report.blockingPassCount)/\(report.blockingTotalCount) 通过"
         if let reason = model.state.lockedReason {
-            return MoriTextMasker.protectionMessage(reason, hideIP: model.hideIP)
+            return MoriTextMasker.protectionMessage(presentation.currentIssue?.summary ?? presentation.lockSummary(reason), hideIP: model.hideIP)
         }
         if !model.state.enabled {
             return "仅监测，不停止 Claude"
         }
         if model.hasConfirmedL2Block {
-            let count = max(1, report.confirmedBlockingFailures.count)
-            return "\(passes) · \(count) 项阻断启动"
+            return presentation.currentIssue?.id.title ?? passes
         }
         if case .wait(let reason) = model.decision {
             return MoriTextMasker.maskText(reason, hideIP: model.hideIP)
         }
-        let tail = attentionItems.isEmpty ? " · 一切正常" : " · \(attentionItems.count) 项提醒"
-        return passes + tail
+        let reminders = presentation.reminderCount
+        if reminders > 0 { return "\(passes) · \(reminders) 项提醒" }
+        return report.isCompleteL2 ? "\(passes) · 一切正常" : passes
     }
 
     private var compactPathLabel: String {
@@ -361,8 +359,9 @@ struct MoriMenuBarPopoverView: View {
                     .font(.system(size: 12))
                     .monospacedDigit()
                     .foregroundStyle(palette.ink2)
-                    .lineLimit(1)
+                    .lineLimit(locked && peekCheckID == nil ? 2 : 1)
                     .truncationMode(.tail)
+                    .help(headerSubtitle)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -500,10 +499,8 @@ struct MoriMenuBarPopoverView: View {
     @ViewBuilder
     private func launchAttributionBanner(palette: MoriPalette) -> some View {
         if locked && model.state.enabled {
-            let isRestricted = report.check(.egressRestricted)?.status == .fail
-            let message = isRestricted
-                ? "出口位于受限地区，解锁前不能启动"
-                : "保护已锁定，解锁前不能启动"
+            let message = presentation.currentIssue.map { "先检查「\($0.id.title)」" }
+                ?? "保护已锁定，解锁前不能启动"
             gateBanner(
                 text: message,
                 actionTitle: "检查并解锁",
@@ -525,8 +522,7 @@ struct MoriMenuBarPopoverView: View {
                 onRequestToggleProtection()
             }
         } else if model.hasConfirmedL2Block {
-            let blocker = report.confirmedBlockingFailures.first(where: { $0.tier == .l2 })
-                ?? report.confirmedBlockingFailures.first
+            let blocker = presentation.currentIssue
             let blockerName = blocker?.id.title ?? "等待阻断项通过"
             gateBanner(
                 text: "阻断项：\(blockerName)",
@@ -686,7 +682,7 @@ struct MoriMenuBarPopoverView: View {
             }
 
             MoriGatePulseMatrix(
-                report: report,
+                presentation: presentation,
                 selectedCheckID: peekCheckID,
                 compactMini: true,
                 onSelectCheck: { id in
@@ -780,7 +776,7 @@ struct MoriMenuBarPopoverView: View {
                             .font(.system(size: 12.5, weight: .bold))
                             .foregroundStyle(palette.ink)
                             .fixedSize(horizontal: false, vertical: true)
-                        MoriPill(text: item.status.label, tone: MoriTone(status: item.status), compact: true)
+                        MoriPill(text: presentation.label(item), tone: presentation.waitsForNetwork(item) ? .neutral : MoriTone(status: item.status), compact: true)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -800,7 +796,7 @@ struct MoriMenuBarPopoverView: View {
                 .accessibilityLabel("收起详情")
             }
 
-            Text(MoriTextMasker.maskText(item.summary, hideIP: model.hideIP))
+            Text(MoriTextMasker.protectionMessage(presentation.summary(item), hideIP: model.hideIP))
                 .font(.system(size: 12, weight: item.status == .fail ? .medium : .regular))
                 .foregroundStyle(summaryColor)
                 .fixedSize(horizontal: false, vertical: true)
@@ -929,7 +925,12 @@ struct MoriMenuBarPopoverView: View {
 
     @ViewBuilder
     private func attentionList(peekItem: AuditCheckResult?, palette: MoriPalette) -> some View {
-        if attentionItems.isEmpty {
+        if attentionItems.isEmpty && !report.isCompleteL2 {
+            Text("部分项目待检测")
+                .font(.system(size: 12))
+                .foregroundStyle(palette.ink2)
+                .padding(.vertical, 9)
+        } else if attentionItems.isEmpty {
             HStack(spacing: 8) {
                 Image(systemName: "checkmark")
                     .font(.system(size: 11.5, weight: .bold))
@@ -952,7 +953,7 @@ struct MoriMenuBarPopoverView: View {
             VStack(spacing: 0) {
                 ForEach(Array(attentionItems.enumerated()), id: \.element.id) { index, item in
                     let isSelected = peekCheckID == item.id
-                    let activelyBlocking = item.isBlocking && (report.isCompleteL2 || item.status == .fail)
+                    let activelyBlocking = item.isBlocking && item.status == .fail && !presentation.isStoredLock(item)
 
                     Button {
                         withAnimation(.easeOut(duration: 0.14)) {
@@ -970,7 +971,7 @@ struct MoriMenuBarPopoverView: View {
                                     .foregroundStyle(palette.ink)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
-                                Text(MoriTextMasker.maskText(item.summary, hideIP: model.hideIP))
+                                Text(MoriTextMasker.protectionMessage(presentation.summary(item), hideIP: model.hideIP))
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(palette.ink3)
                                     .lineLimit(1)
@@ -978,7 +979,7 @@ struct MoriMenuBarPopoverView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                            MoriPill(text: item.status.label, tone: MoriTone(status: item.status), compact: true)
+                            MoriPill(text: presentation.label(item), tone: MoriTone(status: item.status), compact: true)
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 7)
@@ -1055,7 +1056,7 @@ struct MoriMenuBarPopoverView: View {
                             } label: {
                                 HStack(alignment: .center, spacing: 8) {
                                     Circle()
-                                        .fill(palette.matrixColor(for: item.status))
+                                        .fill(presentation.waitsForNetwork(item) ? palette.pmSkip : palette.matrixColor(for: item.status))
                                         .frame(width: 7, height: 7)
                                     Text(item.id.title)
                                         .font(.system(size: 12, weight: .medium))
@@ -1063,7 +1064,7 @@ struct MoriMenuBarPopoverView: View {
                                         .lineLimit(1)
                                         .truncationMode(.tail)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                    Text(item.status.label)
+                                    Text(presentation.label(item))
                                         .font(.system(size: 11))
                                         .foregroundStyle(palette.ink3)
                                 }

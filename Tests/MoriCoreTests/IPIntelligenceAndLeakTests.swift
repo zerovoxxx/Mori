@@ -422,6 +422,121 @@ final class IPIntelligenceAndLeakTests: XCTestCase {
         XCTAssertEqual(forced.mappedIPs, ["8.8.8.8"])
     }
 
+    func testDNSPageQueriesInOrderBeyondSixteenAndStopsAtFirstLeak() async throws {
+        actor Requests {
+            var paths: [String] = []
+            func append(_ path: String) { paths.append(path) }
+        }
+        for count in [16, 19, 21] {
+            let log = Requests()
+            let ips = (1...count).map { "8.8.4.\($0)" }
+            let leak = count == 21 ? ips[18] : nil
+            let payload = try JSONEncoder().encode(["dns_servers": [ips[0]] + ips])
+            let probe = DNSLeakProbe(fetch: { url, timeout in
+                await log.append(url.path)
+                if url.path == "/pixel.gif" {
+                    XCTAssertEqual(timeout, 2)
+                    return (Data(), 204)
+                }
+                XCTAssertEqual(timeout, 3)
+                if url.path.hasPrefix("/api/dns/result/") { return (payload, 200) }
+                XCTAssertTrue(url.path.hasPrefix("/api/geoip/"), url.path)
+                let code = url.lastPathComponent == leak ? "cn" : "us"
+                return (try JSONEncoder().encode(["country_code": code, "isp": "Google"]), 200)
+            }, pause: { delay in XCTAssertEqual(delay, 1_500_000_000) })
+            var snapshot = AuditObservationSnapshot()
+            snapshot.exit = .known(ExitObservation(ip: "8.8.8.8", country: "US"))
+            snapshot.dnsLeak = await probe.inspect()
+            let paths = await log.paths
+            XCTAssertEqual(paths.prefix(2), ["/pixel.gif", "/pixel.gif"])
+            XCTAssertTrue(try XCTUnwrap(paths.dropFirst(2).first).hasPrefix("/api/dns/result/"))
+            XCTAssertEqual(Array(paths.dropFirst(3)), ips.prefix(leak == nil ? count : 19).map { "/api/geoip/" + $0 })
+            let row = try XCTUnwrap(AuditEvaluator.evaluate(settings: MoriSettings(), snapshot: snapshot).check(.leakDNS))
+            XCTAssertEqual(row.status, leak == nil ? .pass : .fail)
+            XCTAssertTrue(row.summary.contains(leak == nil ? "未检测到泄露" : "可能泄露"), row.summary)
+            XCTAssertEqual(row.metadata["resolverIPs"], leak ?? ips[0])
+            XCTAssertEqual(row.metadata["resolverCount"], String(count))
+            XCTAssertEqual(row.metadata["isp"], "Google")
+        }
+    }
+
+    func testDNSPageOnlyUsesNetCoffeeCountryForTheSameExit() {
+        var snapshot = AuditObservationSnapshot()
+        snapshot.exit = .known(ExitObservation(ip: "8.8.8.8", country: "US"))
+        snapshot.dnsLeak = .success(DNSLeakObservation(resolvers: [DNSLeakResolver(ip: "1.1.1.1", countryCode: "CN")]))
+        for (ip, status) in [("8.8.8.8", CheckStatus.pass), ("8.8.4.4", .fail)] {
+            snapshot.intelligence = .success(IPIntelligenceData(providerName: "Net.Coffee", providerKind: .netCoffee,
+                                                               ip: ip, country: "中国"))
+            let report = AuditEvaluator.evaluate(settings: MoriSettings(), snapshot: snapshot)
+            XCTAssertEqual(report.check(.leakDNS)?.status, status)
+        }
+    }
+
+    func testDNSPageDistinguishesUnusableLookupsFromPartialResultsAndLeaks() async {
+        for (code, expected) in [("??", CheckStatus.unknown), ("00", .unknown), ("us", .warn), ("cn", .fail)] {
+            let probe = DNSLeakProbe(fetch: { url, _ in
+                if url.path == "/pixel.gif" { return (Data(), 204) }
+                if url.path.hasPrefix("/api/dns/result/") {
+                    return (Data(#"{"dns_servers":["8.8.4.4","1.1.1.1"]}"#.utf8), 200)
+                }
+                if url.lastPathComponent == "8.8.4.4" { return (Data(), 503) }
+                return (try JSONEncoder().encode(["country_code": code]), 200)
+            }, pause: { _ in })
+            var snapshot = AuditObservationSnapshot()
+            snapshot.dnsLeak = await probe.inspect()
+            var settings = MoriSettings()
+            settings.auditPolicy.setAction(.block, for: .leakDNS)
+            let row = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot).check(.leakDNS)
+            XCTAssertEqual(row?.status, expected)
+            XCTAssertEqual(row?.isBlocking, expected != .warn)
+            if expected == .unknown { XCTAssertNotNil(snapshot.dnsLeak?.error) }
+        }
+    }
+
+    func testDNSPageComparesMainlandResolverWithClaudeExitOnly() throws {
+        var settings = MoriSettings()
+        settings.auditPolicy.setAction(.block, for: .leakDNS)
+        for (exit, dns, expected) in [("US", "HK", CheckStatus.pass), ("US", "RU", .pass),
+                                      ("US", "cn", .fail), ("CN", "CN", .pass)] {
+            var snapshot = AuditObservationSnapshot()
+            let current = ExitObservation(ip: "8.8.8.8", country: exit)
+            snapshot.exit = .known(current)
+            snapshot.consistency = EgressConsistencyObservation(cloudflare: .success(current), claude: .success(current))
+            snapshot.dnsLeak = .success(DNSLeakObservation(resolvers: [DNSLeakResolver(ip: "1.1.1.1", countryCode: dns)]))
+            let report = AuditEvaluator.evaluate(settings: settings, snapshot: snapshot)
+            XCTAssertEqual(report.check(.leakDNS)?.status, expected, "\(exit) / \(dns)")
+            if exit == "CN" {
+                XCTAssertEqual(report.check(.egressRestricted)?.status, .fail)
+                XCTAssertFalse(report.l2Decision.mayLaunch)
+            }
+        }
+    }
+
+    func testDNSPageRejectsMalformedOrOversizedResultsAndRetriesEmptyList() async throws {
+        for ips in [["not an IP"], (0...256).map { "8.8.\($0 / 256).\($0 % 256)" }] {
+            let data = try JSONEncoder().encode(["dns_servers": ips])
+            let probe = DNSLeakProbe(fetch: { url, _ in
+                XCTAssertFalse(url.path.hasPrefix("/api/geoip"))
+                return (data, 200)
+            }, pause: { _ in })
+            let result = await probe.inspect()
+            XCTAssertNotNil(result.error)
+            if ips.count > 256 { XCTAssertTrue(result.error?.contains("256") == true) }
+        }
+        let retry = expectation(description: "poll empty result twice")
+        retry.expectedFulfillmentCount = 2
+        let empty = DNSLeakProbe(fetch: { url, _ in
+            if url.path.hasPrefix("/api/dns/result/") { retry.fulfill() }
+            return (Data(#"{"dns_servers":[]}"#.utf8), 200)
+        }, pause: { _ in })
+        var snapshot = AuditObservationSnapshot()
+        snapshot.dnsLeak = await empty.inspect()
+        await fulfillment(of: [retry], timeout: 1)
+        let row = try XCTUnwrap(AuditEvaluator.evaluate(settings: MoriSettings(), snapshot: snapshot).check(.leakDNS))
+        XCTAssertEqual(row.status, .warn)
+        XCTAssertTrue(row.summary.contains("未暴露出口"))
+    }
+
     func testAC08_DNSLeakProbeDetectsRestrictedResolver() async {
         let probe = DNSLeakProbe(
             fetch: { url, _ in

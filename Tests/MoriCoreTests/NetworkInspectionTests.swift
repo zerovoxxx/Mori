@@ -64,6 +64,24 @@ final class NetworkInspectionTests: XCTestCase {
         guard case .unsupported = SystemProxyParser.parse(settings) else { return XCTFail("Scoped direct path must not pass") }
     }
 
+    func testScopedConflictNamesTheInterfaceAndSettingWithoutExposingValues() {
+        for (key, value, label) in [("HTTPSEnable", 0 as Any, "未开启 HTTPS 代理"),
+                                    ("HTTPSPort", 7897, "HTTPS 代理端口"),
+                                    ("ExceptionsList", ["private.example"], "代理忽略列表")] {
+            var global = proxySettings
+            var scoped = proxySettings
+            scoped[key] = value
+            global["__SCOPED__"] = ["en99": scoped]
+            guard case .unsupported(let reason) = SystemProxyParser.parse(global) else {
+                return XCTFail("Conflicting settings must still block recovery")
+            }
+            XCTAssertTrue(reason.contains("en99"), reason)
+            XCTAssertTrue(reason.contains(label), reason)
+            XCTAssertTrue(reason.contains("系统设置"), reason)
+            XCTAssertFalse(reason.contains("private.example"))
+        }
+    }
+
     func testProtectedDomainBypassRulesBlockAuthorization() {
         for exception in ["*.anthropic.com", ".claude.ai", "www.cloudflare.com", "claude.com", "anthropic.com",
                           "claudeusercontent.com", "challenges.cloudflare.com", "*", "10.0.0.0/7",

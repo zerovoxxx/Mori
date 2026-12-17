@@ -61,12 +61,7 @@ final class MoriAppDelegate: NSObject, NSApplicationDelegate {
                 model.clearNotice()
             }
             if outcome == .secondary, let target = dialog.jumpTarget {
-                switch target {
-                case .overview:
-                    model.navigateToOverview()
-                case .environmentGate:
-                    model.navigateToGate()
-                }
+                model.followNotice(target)
                 self.openMainWindow?()
                 NSApplication.shared.activate(ignoringOtherApps: true)
             }

@@ -88,7 +88,7 @@ struct MoriView: View {
             enabled: model.state.enabled,
             l1Decision: model.decision,
             hasConfirmedL2Block: model.hasConfirmedL2Block,
-            nonBlockingIssueCount: model.auditReport.nonBlockingIssueCount
+            nonBlockingIssueCount: model.gatePresentation.reminderCount
         )
     }
 
@@ -104,8 +104,9 @@ struct MoriView: View {
         if !report.confirmedBlockingFailures.isEmpty {
             return ("阻断", .fail)
         }
-        if report.attentionCount > 0 {
-            return (String(report.attentionCount), .warn)
+        let attentionCount = model.gatePresentation.attention.count
+        if attentionCount > 0 {
+            return (String(attentionCount), .warn)
         }
         return ("\(report.passCount)/\(report.checks.count)", .pass)
     }
@@ -236,12 +237,7 @@ struct MoriView: View {
                     onSecondary: noticeDialog.jumpTarget.map { target in
                         {
                             model.clearNotice()
-                            switch target {
-                            case .overview:
-                                model.navigateToOverview()
-                            case .environmentGate:
-                                model.navigateToGate()
-                            }
+                            model.followNotice(target)
                         }
                     },
                     onPrimary: {
@@ -500,6 +496,8 @@ struct MoriView: View {
     private func overviewPage(palette: MoriPalette) -> some View {
         let locked = model.state.lockedReason != nil
         let report = model.auditReport
+        let presentation = model.gatePresentation
+        let issue = locked ? presentation.currentIssue : nil
         let tone = overallPostureTone
         let heroTitle: String = {
             if locked { return "保护已锁定" }
@@ -513,7 +511,8 @@ struct MoriView: View {
             }
         }()
         let heroDesc: String = {
-            if let reason = model.state.lockedReason { return reason }
+            if let issue { return issue.summary }
+            if let reason = model.state.lockedReason { return presentation.lockSummary(reason) }
             if !model.state.enabled {
                 if model.observingGRPC {
                     return "gRPC 独立观察 · \(grpcObservationText)。启用保护后会检查 Claude 实际使用的路径。"
@@ -581,8 +580,16 @@ struct MoriView: View {
                                 text: model.state.enabled ? "保护已开启" : "保护未开启",
                                 tone: locked ? .fail : (model.state.enabled ? .pass : .warn)
                             )
-                            if !isBlockingState && report.nonBlockingIssueCount > 0 {
-                                MoriPill(text: "\(report.nonBlockingIssueCount) 项提醒", tone: .warn)
+                            if !isBlockingState && presentation.reminderCount > 0 {
+                                MoriPill(text: "\(presentation.reminderCount) 项提醒", tone: .warn)
+                            }
+                            if let issue {
+                                Text("先检查「\(issue.id.title)」")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(palette.ink)
+                                Spacer(minLength: 4)
+                                Button("查看详情") { model.navigateToGate(checkID: issue.id) }
+                                    .buttonStyle(MoriButtonStyle(variant: .secondary, compact: true))
                             }
                         }
 
@@ -678,7 +685,7 @@ struct MoriView: View {
 
             // 22-Cell Gate Pulse Matrix
             MoriGatePulseMatrix(
-                report: report,
+                presentation: presentation,
                 showExpandAllButton: true,
                 onSelectCheck: { id in
                     model.navigateToGate(checkID: id)

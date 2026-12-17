@@ -97,7 +97,7 @@ For example, a [Mihomo listener](https://wiki.metacubex.one/en/config/inbound/li
 | **F4 · TTL 10m** | Default Warn | IP Quality & Risk | `ip.trust_score` | IP trust score | Net.Coffee `< 25`, custom/local score hits threshold, or restricted region |
 | **F4 · TTL 10m** | Default Warn | IP Quality & Risk | `ip.risk_flags` | IP risk flags | Any VPN, proxy, Tor, crawler, abuser, or blocklist flag reported |
 | **F4 · TTL 10m** | Default Warn | IP Quality & Risk | `ip.network_type` | IP network type | Datacenter IP warns only; unreadable network type holds launch/unlock |
-| **F4 · TTL 10m** | Default Warn | Leak Protection | `leak.dns` | Authoritative DNS leak | Captured recursive resolver belongs to a restricted region |
+| **F4 · TTL 10m** | Default Warn | Leak Protection | `leak.dns` | Authoritative DNS leak | Claude exits outside mainland China and a mainland Chinese DNS resolver is detected, checked in order as on [Net.Coffee](https://ip.net.coffee/claude/) |
 | **F4 · TTL 10m** | Default Warn | Leak Protection | `leak.webrtc_udp` | UDP leak (STUN) | 4-server RFC 5389 STUN exposes restricted IP or IP differing from Claude exit |
 | **F4 · TTL 30m** | Default Warn | Locale & Device | `fp.host_device` | Host device environment | VM flag, virtual GPU, or common Chinese office fonts detected |
 | **F4 · TTL 30m** | Default Warn | Locale & Device | `fp.browser_render` | Browser environment | WebRTC-free `WKWebView` detects software renderer, canvas fault, or UA mismatch |

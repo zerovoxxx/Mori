@@ -35,15 +35,14 @@ struct EnvironmentGateView: View {
     }
 
     private var report: AuditReport { model.auditReport }
+    private var presentation: GatePresentation { model.gatePresentation }
 
     private var filteredChecks: [AuditCheckResult] {
-        report.checks.filter { item in
-            switch filter {
-            case .all: return true
-            case .attention: return item.status != .pass && item.status != .skip
-            case .blocking: return item.isBlockingStrategy
-            case .warning: return !item.isBlockingStrategy
-            }
+        switch filter {
+        case .all: return report.checks
+        case .attention: return presentation.attention
+        case .blocking: return report.checks.filter(\.isBlockingStrategy)
+        case .warning: return report.checks.filter { !$0.isBlockingStrategy }
         }
     }
 
@@ -52,12 +51,13 @@ struct EnvironmentGateView: View {
 
         VStack(alignment: .leading, spacing: 12) {
             if model.state.lockedReason != nil {
-                lockActions(model.state.enabled ? "保护已锁定，确认环境正常后点击解锁" : "保护已锁定，先启用保护再解锁", palette: palette)
+                lockActions(model.state.enabled ? "保护已锁定，确认环境正常后点击解锁" : "保护已锁定，先启用保护再解锁",
+                            issue: presentation.currentIssue, palette: palette)
             }
             summaryBar(palette: palette)
 
             MoriGatePulseMatrix(
-                report: report,
+                presentation: presentation,
                 selectedCheckID: expandedCheckID,
                 showExpandAllButton: false,
                 onSelectCheck: { id in
@@ -113,13 +113,24 @@ struct EnvironmentGateView: View {
         onSelectScrollTarget?(MoriGateRowAnchor(checkID: id))
     }
 
-    private func lockActions(_ message: String, palette: MoriPalette) -> some View {
+    private func lockActions(_ message: String, issue: AuditCheckResult? = nil, palette: MoriPalette) -> some View {
         HStack(spacing: 12) {
-            Text(message)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(palette.fail)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(model.state.enabled ? issue.map { "保护已锁定 · 先检查「\($0.id.title)」" } ?? message : message)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(palette.fail)
+                if let issue {
+                    Text(MoriTextMasker.protectionMessage(issue.summary, hideIP: model.hideIP))
+                        .font(.system(size: 13))
+                        .foregroundStyle(palette.ink)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
+            if let issue {
+                Button("查看详情") { focusCheck(issue.id) }
+                    .buttonStyle(MoriButtonStyle(variant: .secondary, compact: true))
+            }
             Button(model.state.enabled ? "检查并解锁" : "启用保护") {
                 if model.state.enabled { model.recover() } else { onRequestEnableProtection?() }
             }
@@ -283,7 +294,7 @@ struct EnvironmentGateView: View {
         HStack(alignment: .center, spacing: 12) {
             HStack(spacing: 6) {
                 filterPill(.all, label: "全部（\(report.checks.count)）", palette: palette)
-                filterPill(.attention, label: "需关注（\(report.attentionCount)）", palette: palette)
+                filterPill(.attention, label: "需关注（\(presentation.attention.count)）", palette: palette)
                 filterPill(.blocking, label: "阻断策略（\(report.blockingStrategyCount)）", palette: palette)
                 filterPill(.warning, label: "告警策略（\(report.warningStrategyCount)）", palette: palette)
             }
@@ -352,12 +363,13 @@ struct EnvironmentGateView: View {
 
     private func checkItemView(item: AuditCheckResult, isExpanded: Bool,
                                showBottomDivider: Bool, palette: MoriPalette) -> some View {
-        let tone = MoriTone(status: item.status)
+        let waiting = presentation.waitsForNetwork(item)
+        let tone = waiting ? MoriTone.neutral : MoriTone(status: item.status)
         let summaryColor: Color = {
             switch item.status {
             case .fail: return palette.fail
             case .warn: return palette.warn
-            case .unknown: return palette.unknown
+            case .unknown: return waiting ? palette.ink3 : palette.unknown
             case .skip: return palette.ink3
             case .pass: return palette.ink2
             }
@@ -371,7 +383,7 @@ struct EnvironmentGateView: View {
                     RoundedRectangle(cornerRadius: 6)
                         .fill(palette.background(for: tone))
                         .frame(width: 20, height: 20)
-                    Image(systemName: MoriTheme.statusSymbol(for: item.status))
+                    Image(systemName: waiting ? "clock" : MoriTheme.statusSymbol(for: item.status))
                         .font(.system(size: 10.5, weight: .bold))
                         .foregroundStyle(palette.foreground(for: tone))
                 }
@@ -388,14 +400,18 @@ struct EnvironmentGateView: View {
                     if case .heavy = item.id.blockingToggleNotice {
                         MoriPill(text: item.id.domain == .fingerprint ? "较耗时" : "需联网", tone: .neutral, compact: true)
                     }
-                    if item.isBlocking && (report.isCompleteL2 || item.status == .fail) {
+                    if presentation.isStoredLock(item) {
+                        MoriPill(text: "已锁定", tone: .fail, compact: true)
+                    } else if item.isBlocking && item.status == .fail {
                         MoriPill(text: "正在阻断", tone: .fail, compact: true)
+                    } else if item.isBlocking && !waiting && (report.isCompleteL2 || item.id == .netTransport) {
+                        MoriPill(text: "待确认", tone: .unknown, compact: true)
                     }
                 }
                 .frame(width: Self.titleColumnWidth, alignment: .leading)
 
                 // Summary (1-line ellipsis when collapsed; full multi-line wrap when expanded)
-                Text(MoriTextMasker.protectionMessage(item.summary, hideIP: model.hideIP))
+                Text(MoriTextMasker.protectionMessage(presentation.summary(item), hideIP: model.hideIP))
                     .font(.system(size: 13, weight: item.status == .fail ? .medium : .regular))
                     .foregroundStyle(summaryColor)
                     .lineLimit(isExpanded ? nil : 1)

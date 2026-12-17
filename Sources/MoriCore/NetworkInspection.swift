@@ -88,18 +88,36 @@ public enum SystemProxyParser {
 
     private static func enabled(_ value: Any?) -> Bool { (value as? NSNumber)?.intValue == 1 }
 
+    private static func conflict(on device: String, key: String, global: [String: Any]) -> String {
+        let interfaces = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface]
+        let interface = interfaces?.first { SCNetworkInterfaceGetBSDName($0) as String? == device }
+        let name = interface.flatMap { SCNetworkInterfaceGetLocalizedDisplayName($0) as String? }
+            .map { "\($0)（\(device)）" } ?? device
+        let difference: String
+        switch key {
+        case "HTTPSEnable":
+            difference = enabled(global[key]) ? "未开启 HTTPS 代理，系统代理已开启" : "已开启 HTTPS 代理，系统代理未开启"
+        case "HTTPSProxy": difference = "的 HTTPS 代理地址与系统设置不同"
+        case "HTTPSPort": difference = "的 HTTPS 代理端口与系统设置不同"
+        case "SOCKSEnable": difference = "的 SOCKS 代理开关与系统设置不同"
+        case "ExceptionsList": difference = "的代理忽略列表与系统设置不同"
+        default: difference = "的自动代理设置与系统设置不同"
+        }
+        return "\(name) \(difference)。请在「系统设置 → 网络」中统一各网卡的代理和忽略列表。"
+    }
+
     public static func parse(_ values: [String: Any]) -> ProxyConfiguration {
         if enabled(values["ProxyAutoConfigEnable"]) || enabled(values["ProxyAutoDiscoveryEnable"]) {
             return .unsupported("检测到自动代理，无法确认 Claude 的连接。请使用系统 HTTPS 代理或全局隧道。")
         }
         if let scoped = values["__SCOPED__"] as? [String: [String: Any]] {
-            for configuration in scoped.values {
+            for (device, configuration) in scoped.sorted(by: { $0.key < $1.key }) {
                 let keys = ["HTTPSEnable", "HTTPSProxy", "HTTPSPort", "SOCKSEnable", "ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable", "ExceptionsList"]
                 for key in keys {
                     let scopedValue = configuration[key] ?? (key.hasSuffix("Enable") ? 0 : "")
                     let globalValue = values[key] ?? (key.hasSuffix("Enable") ? 0 : "")
                     if !NSDictionary(dictionary: [key: scopedValue]).isEqual(to: [key: globalValue]) {
-                        return .unsupported("不同网卡的代理设置不一致，请统一系统代理设置")
+                        return .unsupported(conflict(on: device, key: key, global: values))
                     }
                 }
             }

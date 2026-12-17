@@ -40,6 +40,7 @@ private final class GateFixture {
     var heavyCalls: [CheckID: Int] = [:]
     var ecosystemReachable: Bool? = true
     var cliAuthEnvKeys: [String] = []
+    var dnsError: String?
     var nicDNSStatic: [String] = ["1.1.1.1"]
     var stops: [[ProcessIdentity]] = []
     var holdConnection = false
@@ -136,7 +137,11 @@ private final class GateFixture {
                 ))
             },
             dnsLeak: { _ in
-                await MainActor.run { self.heavyCalls[.leakDNS, default: 0] += 1 }
+                let error = await MainActor.run {
+                    self.heavyCalls[.leakDNS, default: 0] += 1
+                    return self.dnsError
+                }
+                if let error { return .failure(error) }
                 return .success(DNSLeakObservation(resolvers: [
                     DNSLeakResolver(ip: "1.1.1.1", countryCode: "US", country: "United States")
                 ]))
@@ -209,6 +214,188 @@ private final class GateFixture {
 final class ProtectionGateTests: XCTestCase {
     private let switchLock = "系统代理已切换，运行中的 Claude 可能仍在使用旧代理，请检查并解锁。"
     private let switchEvent = "系统代理已切换，当前未运行 Claude，正在重新检测出口。"
+
+    @MainActor func testRepeatedLockedExitDoesNotDiscardManualAudit() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        var state = ProtectionState()
+        state.lockedReason = "DNS 出口防泄露：上次发现受限地区"
+        state.lastIP = "1.1.1.1"
+        state.settings.auditPolicy.setAction(.block, for: .egressIPChurn)
+        state.settings.auditPolicy.setAction(.block, for: .leakDNS)
+        try f.store.save(state)
+        let model = f.model(useRuntimeConsistency: true)
+        model.enableProtection()
+        try await waitUntil { model.currentObservation != nil && !model.checking }
+        f.holdIntelligence = true
+        model.startFullAudit()
+        try await waitUntil { f.pendingIntelligence != nil }
+        await model.refreshExit()
+        f.releaseIntelligence()
+        try await waitUntil { !model.auditRunning }
+        XCTAssertNotNil(model.lastFullAuditAt)
+        XCTAssertFalse(model.auditStale)
+        XCTAssertEqual(model.auditReport.check(.leakDNS)?.status, .pass)
+        XCTAssertEqual(model.auditReport.check(.egressIPChurn)?.status, .fail)
+        XCTAssertEqual(try f.store.load().lastIP, state.lastIP)
+        XCTAssertEqual(model.state.lockedReason, state.lockedReason)
+        XCTAssertFalse(model.canLaunchManaged)
+        model.recover()
+        try await waitUntil { model.state.lockedReason == nil }
+        XCTAssertEqual(try f.store.load().lastIP, "8.8.8.8")
+        XCTAssertEqual(model.auditReport.check(.egressIPChurn)?.status, .pass)
+        XCTAssertTrue(model.canLaunchManaged)
+    }
+
+    @MainActor func testLockedDNSFailureIsRecordedAndManualRetryReplacesIt() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        var state = ProtectionState()
+        state.lockedReason = "DNS 出口防泄露：上次检测到受限地区"
+        state.settings.auditPolicy.setAction(.block, for: .leakDNS)
+        try f.store.save(state)
+        let model = f.model(useRuntimeConsistency: true)
+        model.enableProtection()
+        try await waitUntil { model.currentObservation != nil && !model.checking }
+        f.dnsError = "服务暂时不可用 8.8.8.8"
+        model.recover()
+        try await waitUntil { model.notice.hasPrefix("暂无法解锁") }
+        XCTAssertEqual(model.noticeDialog?.jumpTarget, .check(.leakDNS))
+        let event = try XCTUnwrap(model.events.first(where: { $0.category == .gate && $0.level == .fail }))
+        XCTAssertTrue(event.text.contains("服务暂时不可用"), event.text)
+        XCTAssertTrue(event.text.contains(CheckID.leakDNS.title))
+        XCTAssertFalse(event.text.contains("8.8.8.8"))
+        XCTAssertEqual(try f.store.load().lockedReason, state.lockedReason)
+        XCTAssertFalse(model.canLaunchManaged)
+        f.dnsError = nil
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning }
+        XCTAssertEqual(model.auditReport.blockingFailures.map(\.id), [.gateStatePermit])
+        XCTAssertEqual(model.state.lockedReason, state.lockedReason)
+        XCTAssertTrue(model.events.first?.text.contains("等待手动解锁") == true)
+        XCTAssertNotEqual(model.events.first?.level, .fail)
+        model.recover()
+        try await waitUntil { model.state.lockedReason == nil }
+        XCTAssertNil(try f.store.load().lockedReason)
+        XCTAssertEqual(model.auditReport.check(.leakDNS)?.status, .pass)
+        XCTAssertEqual(model.auditReport.check(.gateStatePermit)?.status, .pass)
+        XCTAssertEqual(f.heavyCalls[.leakDNS], 3)
+    }
+
+    @MainActor func testMissingProxyRecoveryKeepsCurrentCauseWhenProtectionRechecksLock() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        let model = try await f.enabled()
+        model.realStopTest()
+        let original = try XCTUnwrap(model.state.lockedReason)
+        let reason = "无法连接系统 HTTPS 代理，代理软件可能已关闭"
+        f.connection = NetworkInspection(health: .unsafe(reason))
+        model.recover()
+        try await waitUntil { model.notice.hasPrefix("暂无法解锁") }
+        XCTAssertTrue(model.notice.contains(reason), model.notice)
+        XCTAssertTrue(model.notice.contains(CheckID.netTransport.title), model.notice)
+        XCTAssertEqual(model.state.lockedReason, original)
+        XCTAssertFalse(model.canLaunchManaged)
+    }
+
+    @MainActor func testRecoveryBeforeFullAuditCanLocateFailedProcessCheck() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        model.realStopTest()
+        let original = try XCTUnwrap(model.state.lockedReason)
+        f.inspection = ProcessInspection(targets: [], failureReason: "无法读取进程")
+        model.recover()
+        try await waitUntil { model.notice.hasPrefix("暂无法解锁") }
+        XCTAssertFalse(model.auditReport.isCompleteL2)
+        XCTAssertEqual(model.gatePresentation.currentIssue?.id, .gateProcessIntegrity)
+        XCTAssertTrue(model.notice.contains("无法读取进程"), model.notice)
+        XCTAssertEqual(model.noticeDialog?.jumpTarget, .check(.gateProcessIntegrity))
+        XCTAssertEqual(model.state.lockedReason, original)
+        XCTAssertFalse(model.canLaunchManaged)
+    }
+
+    @MainActor func testLockedExitViolationShowsHighestPriorityRuleAndKeepsDetailTarget() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        let model = try await f.enabled(useRuntimeConsistency: true)
+        model.realStopTest()
+        let original = try XCTUnwrap(model.state.lockedReason)
+        for (country, expected) in [("CN", CheckID.egressRestricted), ("SG", .egressCountry)] {
+            f.observation = .known(ExitObservation(ip: "1.1.1.1", country: country))
+            model.recover()
+            try await waitUntil { model.notice.hasPrefix("暂无法解锁") }
+            let item = try XCTUnwrap(model.auditReport.check(expected))
+            XCTAssertEqual(item.status, .fail)
+            XCTAssertEqual(model.gatePresentation.currentIssue?.id, expected)
+            XCTAssertTrue(model.notice.contains(expected.title), model.notice)
+            XCTAssertTrue(model.notice.contains(item.summary), model.notice)
+            XCTAssertEqual(model.noticeDialog?.jumpTarget, .check(expected))
+            XCTAssertEqual(model.state.lockedReason, original)
+            model.clearNotice()
+        }
+    }
+
+    @MainActor func testMissingPathPreservesDisabledReputationServiceReason() async throws {
+        let f = GateFixture()
+        var state = ProtectionState()
+        state.settings.auditPolicy.providerKind = .disabled
+        state.settings.auditPolicy.setAction(.block, for: .ipRiskFlags)
+        try f.store.save(state)
+        f.connection = NetworkInspection(health: .unknown("代理冲突"))
+        let model = f.model()
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning }
+        let presentation = model.gatePresentation
+        for id in [CheckID.ipRiskFlags, .ipNetworkType, .ipTrustScore] {
+            let item = try XCTUnwrap(model.auditReport.check(id))
+            XCTAssertFalse(presentation.waitsForNetwork(item))
+            XCTAssertTrue(presentation.attention.contains(item))
+            XCTAssertEqual(presentation.summary(item), "IP 信誉服务已关闭")
+        }
+    }
+
+    @MainActor func testProxyConflictReplacesResolvedDNSFailureAfterRecheck() async throws {
+        let f = GateFixture()
+        f.inspection = ProcessInspection(targets: [])
+        var state = ProtectionState()
+        state.lockedReason = "历史锁定"
+        try f.store.save(state)
+        f.nicDNSStatic = ["223.5.5.5"]
+        f.connection = NetworkInspection(health: .unknown("网卡代理冲突"))
+        let model = f.model()
+        model.enableProtection()
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning && !model.stopping }
+        XCTAssertEqual(model.gatePresentation.currentIssue?.id, .leakNICDNS)
+        f.nicDNSStatic = ["1.1.1.1"]
+        model.recover()
+        try await waitUntil { model.notice.hasPrefix("暂无法解锁") }
+        XCTAssertEqual(model.auditReport.check(.leakNICDNS)?.status, .pass)
+        XCTAssertEqual(model.noticeDialog?.jumpTarget, .check(.netTransport))
+        XCTAssertTrue(model.notice.contains("网卡代理冲突"), model.notice)
+        XCTAssertEqual(model.state.lockedReason, state.lockedReason)
+    }
+
+    func testMissingPathDoesNotHideIndependentFailuresOrTimeouts() {
+        var snapshot = AuditObservationSnapshot()
+        snapshot.isCompleteL2 = true
+        snapshot.local = .unknown("代理冲突")
+        snapshot.timedOutChecks = [.leakDNS]
+        snapshot.nicDNS = HostNICDNSObservation(services: [
+            RawPhysicalNICDNS(serviceName: "Wi-Fi", hardwarePort: "Wi-Fi", device: "en1",
+                              priority: 1, state: .active, staticDNS: ["223.5.5.5"])
+        ])
+        snapshot.statePermit = AuditStatePermitObservation(lockedReason: "历史锁定")
+        let report = AuditEvaluator.evaluate(settings: MoriSettings(), snapshot: snapshot)
+        let presentation = GatePresentation(report: report, lockReason: "历史锁定", reputationEnabled: true, processSampled: false)
+        XCTAssertEqual(presentation.currentIssue?.id, .leakNICDNS)
+        let attention = Set(presentation.attention.map(\.id))
+        XCTAssertTrue(attention.isSuperset(of: [.netTransport, .leakNICDNS, .leakDNS]))
+        XCTAssertTrue(attention.isDisjoint(with: [.gateStatePermit, .netPathStability, .egressCountry]))
+        XCTAssertTrue(presentation.blockingSummary.contains("1 项失败"), presentation.blockingSummary)
+        XCTAssertFalse(report.l2Decision.mayLaunch)
+    }
 
     @MainActor func testGRPCSettingIsOptionalLoopbackOnlyAndNotAGateRule() throws {
         let original = MoriSettings()
@@ -1548,6 +1735,7 @@ final class ProtectionGateTests: XCTestCase {
         XCTAssertTrue(model.auditReport.confirmedBlockingFailures.isEmpty)
         XCTAssertFalse(model.hasConfirmedL2Block)
         XCTAssertEqual(model.auditReport.nonBlockingIssueCount, 0)
+        XCTAssertTrue(model.gatePresentation.attention.isEmpty)
 
         let failing = GateFixture()
         failing.nicDNSStatic = ["192.168.1.1"]

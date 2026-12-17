@@ -131,6 +131,20 @@ final class ProbeHTTPTests: XCTestCase {
         XCTAssertNil(observation.claude.value)
     }
 
+    func testDNSPageUsesSelectedProxyForBothTriggersAndResultLookup() async throws {
+        let received = expectation(description: "DNS requests reached the test proxy")
+        let capture = HTTPRequestCapture(received)
+        let (proxy, url, _) = try await server(body: Data(), status: 403, capture: capture)
+        defer { proxy.cancel() }
+        let endpoint = try XCTUnwrap(ProxyEndpoint(host: "127.0.0.1", port: try XCTUnwrap(url.port)))
+        let result = await DNSLeakProbe(transport: .systemHTTPS(endpoint)).inspect()
+        await fulfillment(of: [received], timeout: 1)
+        XCTAssertNotNil(result.error)
+        XCTAssertTrue(capture.text.contains("-1.d.ip.net.coffee:443 "))
+        XCTAssertTrue(capture.text.contains("-2.d.ip.net.coffee:443 "))
+        XCTAssertTrue(capture.text.contains("CONNECT ip.net.coffee:443 "))
+    }
+
     func testGRPCListenerReceivesBothConnectRequestsAndFailuresStayLocal() async throws {
         let received = expectation(description: "Local proxy received CONNECT")
         let capture = HTTPRequestCapture(received)

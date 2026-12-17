@@ -31,7 +31,12 @@ private final class PresentationCounter: @unchecked Sendable {
 final class EnvironmentGatePresentationTests: XCTestCase {
     @MainActor
     private func makeFixtureModel(transport: NetworkTransport = .systemHTTPS(ProxyEndpoint(host: "127.0.0.1", port: 7890)!),
+                                  initialState: ProtectionState? = nil,
+                                  connection: (() async -> NetworkInspection)? = nil,
                                   nicDNSFailing: Bool = false,
+                                  dnsResolvers: [DNSLeakResolver] = [
+                                      DNSLeakResolver(ip: "1.1.1.1", countryCode: "US", country: "United States")
+                                  ],
                                   trustScore: Double = 92,
                                   isResidential: Bool? = true,
                                   isDatacenter: Bool? = false,
@@ -45,7 +50,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
 
         let now = Date()
         var probes = ProtectionProbes()
-        probes.connection = { NetworkInspection(health: .healthy(interface: transport.summary), transport: transport) }
+        probes.connection = connection ?? { NetworkInspection(health: .healthy(interface: transport.summary), transport: transport) }
         if useRuntimeConsistency {
             probes.runtimeConsistency = { _ in
                 let exit = ExitObservation(ip: "8.8.4.4", country: "JP")
@@ -90,11 +95,7 @@ final class EnvironmentGatePresentationTests: XCTestCase {
                     isVPN: false, isProxy: false, isTor: false, isCrawler: false, isAbuser: false
                 ))
             },
-            dnsLeak: { _ in
-                .success(DNSLeakObservation(resolvers: [
-                    DNSLeakResolver(ip: "1.1.1.1", countryCode: "US", country: "United States")
-                ]))
-            },
+            dnsLeak: { _ in .success(DNSLeakObservation(resolvers: dnsResolvers)) },
             stun: { transport, force in
                 if case .systemHTTPS = transport, !force {
                     return STUNObservation(mode: .skippedSystemHTTPS)
@@ -129,7 +130,9 @@ final class EnvironmentGatePresentationTests: XCTestCase {
             },
             cliEnv: { _, _, _ in HostCLIEnvObservation(cliInstallationPaths: ["/opt/homebrew/bin/claude"], detectedAuthEnvKeys: []) }
         )
-        let model = MoriModel(store: StateStore(directory: dir), startMonitoring: false, probes: probes)
+        let store = StateStore(directory: dir)
+        if let initialState { try store.save(initialState) }
+        let model = MoriModel(store: store, startMonitoring: false, probes: probes)
         return (model, dir)
     }
 
@@ -670,6 +673,99 @@ final class EnvironmentGatePresentationTests: XCTestCase {
         )
         assertContains(lockedText, "保护已锁定")
         assertContains(lockedText, "检查并解锁")
+    }
+
+    @MainActor
+    func testColdStartPopoverExcludesPendingChecksFromReminders() async throws {
+        let (model, _) = try makeFixtureModel(useRuntimeConsistency: true)
+        model.enableProtection()
+        try await waitUntil { model.canLaunchManaged }
+        await model.runColdStartLocalAudit()
+        XCTAssertFalse(model.auditReport.isCompleteL2)
+        // The unused USB adapter has a DNS warning. Other unknown items have not run yet.
+        XCTAssertEqual(model.gatePresentation.reminderCount, 1)
+        XCTAssertEqual(model.gatePresentation.attention.map(\.id), [.leakNICDNS])
+        let (text, _) = try renderView(MoriMenuBarPopoverView(model: model, autoTriggerAuditOnAppear: false), width: 364)
+        assertContains(text, "保护运行中")
+        assertContains(text, "通过 · 1 项提醒")
+        assertContains(text, "需关注（1）")
+        assertExcludes(text, "一切正常")
+    }
+
+    @MainActor
+    func testDNSPageShowsOneProviderAndSeparatesOldLockFromCurrentResult() async throws {
+        var state = ProtectionState()
+        state.lockedReason = "DNS 出口防泄露：曾检测到受限地区"
+        state.settings.auditPolicy.setAction(.block, for: .leakDNS)
+        let (model, _) = try makeFixtureModel(initialState: state, dnsResolvers: [
+            DNSLeakResolver(ip: "8.8.8.8", countryCode: "US", isp: "Google"),
+            DNSLeakResolver(ip: "9.9.9.9", countryCode: "US", isp: "Quad9")
+        ], useRuntimeConsistency: true)
+        model.enableProtection()
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+        model.hideIP = false
+        let (dns, _) = try renderView(EnvironmentGateView(model: model, initialExpandedCheckID: .leakDNS).padding(20))
+        for text in ["未检测到泄露", "DNS 服务器地址", "8.8.8.8", "Google"] { assertContains(dns, text) }
+        assertExcludes(dns, "9.9.9.9")
+        assertExcludes(dns, "Quad9")
+        model.hideIP = true
+        let (locked, _) = try renderView(EnvironmentGateView(model: model, initialExpandedCheckID: .gateStatePermit).padding(20))
+        for text in ["等待手动解锁", "锁定时", "曾检测到受限地区", "检查并解锁"] { assertContains(locked, text) }
+        XCTAssertFalse(model.canLaunchManaged)
+    }
+
+    @MainActor
+    func testLockedProxyConflictExplainsWaitingChecksAndOpensCurrentIssue() async throws {
+        var state = ProtectionState()
+        state.lockedReason = "连续 2 次出口检测失败，暂时无法确认出口：请求失败或超时"
+        for id in [CheckID.egressIPChurn, .egressConsistency, .leakDNS, .ipRiskFlags] {
+            XCTAssertTrue(state.settings.auditPolicy.setAction(.block, for: id))
+        }
+        let reason = "Wi-Fi（en1）未开启 HTTPS 代理。请在「系统设置 → 网络」中统一代理和忽略列表。"
+        let restored = PresentationCounter()
+        let (model, dir) = try makeFixtureModel(initialState: state, connection: {
+            if restored.value == 0 { return NetworkInspection(health: .unknown(reason)) }
+            return NetworkInspection(health: .healthy(interface: "utun4"), transport: .tunnel(["utun4"]))
+        }, useRuntimeConsistency: true)
+        defer { model.cancelAudit() }
+        model.enableProtection()
+        model.startFullAudit()
+        try await waitUntil { !model.auditRunning && model.auditReport.isCompleteL2 }
+        XCTAssertEqual(model.auditReport.blockingFailures.count, 9)
+        XCTAssertFalse(model.canLaunchManaged)
+        let window = try await hostInWindow(MoriView(model: model), width: 1080, height: 800)
+        defer { window.close() }
+        let top = try capture(window).0
+        for phrase in ["代理与隧道连接", "未开启 HTTPS 代理", "系统设置", "7 项等待网络", "查看详情"] {
+            try assertWindowPhrase(phrase, firstCapture: top, in: window)
+        }
+        assertExcludes(top, "9 项阻断")
+        let (popover, _) = try renderView(MoriMenuBarPopoverView(model: model, autoTriggerAuditOnAppear: false), width: 364)
+        assertContains(popover, "未开启 HTTPS 代理")
+        assertExcludes(popover, "连续 2 次出口检测失败")
+
+        try clickLabel("检查并解锁", in: window)
+        let dialog = try await waitUntilDialogContains("暂无法解锁", in: window)
+        assertContains(dialog, "代理与隧道连接")
+        assertContains(dialog, "未开启 HTTPS 代理")
+        assertExcludes(dialog, "本次检查未完成")
+        XCTAssertEqual(try StateStore(directory: dir).load().lockedReason, state.lockedReason)
+        try clickDialogButton("查看详情", in: window)
+        try await waitUntil { model.activePage == .environmentGate && model.focusedCheckID == .netTransport && !model.auditRunning }
+        let detail = try capture(window).0
+        try assertWindowPhrase(CheckID.netTransport.explanation, firstCapture: detail, in: window)
+        try assertWindowPhrase("等待网络", firstCapture: detail, in: window)
+
+        restored.increment()
+        await model.refreshLocal()
+        XCTAssertNotNil(model.state.lockedReason)
+        model.navigateToOverview()
+        try await Task.sleep(for: .milliseconds(200))
+        assertExcludes(try capture(window).0, "未开启 HTTPS 代理")
+        model.recover()
+        try await waitUntil { model.state.lockedReason == nil }
+        XCTAssertEqual(model.notice, "检查通过，已解锁")
     }
 
     @MainActor

@@ -4,7 +4,8 @@ import MoriCore
 /// The seven fixed blocking checks have a white dot. The remaining cells represent configurable checks.
 struct MoriGatePulseMatrix: View {
     @Environment(\.colorScheme) private var colorScheme
-    let report: AuditReport
+    let presentation: GatePresentation
+    private var report: AuditReport { presentation.report }
     var selectedCheckID: CheckID? = nil
     var showExpandAllButton: Bool = false
     var compactMini: Bool = false
@@ -19,17 +20,9 @@ struct MoriGatePulseMatrix: View {
         CheckID.configurableChecks.compactMap { report.check($0) }
     }
 
-    private var blockingCount: Int {
-        report.confirmedBlockingFailures.count
-    }
-
-    private var headerPill: (text: String, tone: MoriTone) {
-        let passes = "阻断项 \(report.blockingPassCount)/\(report.blockingTotalCount) 通过"
-        if blockingCount > 0 {
-            return ("\(passes) · \(blockingCount) 项阻断", .fail)
-        }
-        let tone: MoriTone = (report.nonBlockingIssueCount > 0 || report.unknownCount > 0) ? .warn : .pass
-        return (passes, tone)
+    private var headerTone: MoriTone {
+        if report.blockingFailures.contains(where: { $0.status == .fail }) { return .fail }
+        return report.nonBlockingIssueCount > 0 || report.unknownCount > 0 ? .warn : .pass
     }
 
     var body: some View {
@@ -38,7 +31,8 @@ struct MoriGatePulseMatrix: View {
         if compactMini {
             matrixStrip(palette: palette)
         } else {
-            let pill = headerPill
+            let waiting = report.checks.filter(presentation.waitsForNetwork).count
+            let locks = report.checks.filter(presentation.isStoredLock).count
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 10) {
@@ -46,7 +40,7 @@ struct MoriGatePulseMatrix: View {
                         Text("环境检测总览")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(palette.ink)
-                        MoriPill(text: pill.text, tone: pill.tone)
+                        MoriPill(text: presentation.blockingSummary, tone: headerTone)
                     }
 
                     Spacer(minLength: 8)
@@ -70,10 +64,19 @@ struct MoriGatePulseMatrix: View {
                     Spacer(minLength: 6)
 
                     HStack(spacing: 9) {
+                        if waiting > 0 {
+                            Text("全部 \(report.checks.count) 项")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(palette.ink2)
+                        }
                         legendItem(color: palette.pmPass, label: "通过 \(report.passCount)", palette: palette)
                         legendItem(color: palette.pmWarn, label: "告警 \(report.warnCount)", palette: palette)
-                        legendItem(color: palette.pmFail, label: "失败 \(report.failCount)", palette: palette)
-                        legendItem(color: palette.pmUnknown, label: "未知 \(report.unknownCount)", palette: palette)
+                        if locks > 0 { legendItem(color: palette.pmFail, label: "已锁定", palette: palette) }
+                        if locks == 0 || report.failCount > locks {
+                            legendItem(color: palette.pmFail, label: "失败 \(report.failCount - locks)", palette: palette)
+                        }
+                        legendItem(color: palette.pmUnknown, label: "未知 \(report.unknownCount - waiting)", palette: palette)
+                        if waiting > 0 { legendItem(color: palette.pmSkip, label: "等待网络 \(waiting)", palette: palette) }
                     }
                     .fixedSize(horizontal: true, vertical: false)
                 }
@@ -116,7 +119,7 @@ struct MoriGatePulseMatrix: View {
         } label: {
             ZStack {
                 RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(palette.matrixColor(for: item.status))
+                    .fill(presentation.waitsForNetwork(item) ? palette.pmSkip : palette.matrixColor(for: item.status))
                     .frame(maxWidth: .infinity)
                     .frame(height: cellHeight)
                 if isHard {
@@ -132,8 +135,8 @@ struct MoriGatePulseMatrix: View {
             )
         }
         .buttonStyle(.plain)
-        .help("\(item.id.title)（\(item.enforcement.label) · \(item.status.label)）")
-        .accessibilityLabel("\(item.id.title)，\(item.status.label)")
+        .help("\(item.id.title)（\(item.enforcement.label) · \(presentation.label(item))）")
+        .accessibilityLabel("\(item.id.title)，\(presentation.label(item))")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 

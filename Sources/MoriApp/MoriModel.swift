@@ -222,6 +222,108 @@ struct GRPCProbeResult {
     }
 }
 
+/// Display only. Admission and recovery continue to use the complete audit report.
+struct GatePresentation {
+    let report: AuditReport
+    let lockReason: String?
+    let reputationEnabled: Bool
+    let processSampled: Bool
+
+    func isStoredLock(_ item: AuditCheckResult) -> Bool {
+        item.id == .gateStatePermit && lockReason != nil && item.status == .fail
+    }
+
+    private func isPendingIPChange(_ item: AuditCheckResult) -> Bool {
+        lockReason != nil && item.id == .egressIPChurn && item.status == .fail && item.metadata["changed"] == "true"
+    }
+
+    var awaitingManualUnlock: Bool {
+        report.blockingFailures.contains(where: isStoredLock) &&
+            report.blockingFailures.allSatisfy { isStoredLock($0) || isPendingIPChange($0) }
+    }
+
+    func waitsForNetwork(_ item: AuditCheckResult) -> Bool {
+        guard report.transport == nil, item.status == .unknown, item.metadata["timedOut"] == nil,
+              report.check(.netTransport)?.isBlocking == true else { return false }
+        switch item.id {
+        case .netPathStability, .egressCountry, .egressRestricted, .egressIPPin, .egressConsistency,
+             .egressIPChurn, .egressEcosystem, .leakDNS, .leakWebRTCUDP:
+            return true
+        case .ipTrustScore, .ipRiskFlags, .ipNetworkType:
+            return reputationEnabled
+        default: return false
+        }
+    }
+
+    private func needsAttention(_ item: AuditCheckResult) -> Bool {
+        guard item.status != .pass, item.status != .skip, !waitsForNetwork(item) else { return false }
+        guard item.status == .unknown, !report.isCompleteL2 else { return true }
+        // Live network and process samples can precede the first targeted or full audit.
+        if item.id == .netTransport || (item.id == .gateProcessIntegrity && processSampled) { return true }
+        return item.metadata["timedOut"] != nil || (item.isBlocking && report.inspectedChecks.contains(item.id))
+    }
+
+    var attention: [AuditCheckResult] {
+        let items = report.checks.filter(needsAttention)
+        guard items.contains(where: { $0.isBlocking && !isStoredLock($0) }) else { return items }
+        return items.filter { !isStoredLock($0) }
+    }
+
+    var reminderCount: Int {
+        guard report.isCompleteL2 else { return report.nonBlockingIssueCount }
+        return attention.filter { !$0.isBlocking }.count
+    }
+
+    var currentIssue: AuditCheckResult? {
+        let issues = report.blockingFailures.filter { !isStoredLock($0) && needsAttention($0) }
+        // Recovery can accept a new baseline, but only after every other check succeeds.
+        let required = issues.filter { !isPendingIPChange($0) }
+        let failures = required.filter { $0.status == .fail }
+        // Preserve the runtime priority when one exit violates several fixed rules.
+        for id in [CheckID.netTransport, .netPathStability, .egressRestricted, .egressIPPin] {
+            if let failure = failures.first(where: { $0.id == id }) { return failure }
+        }
+        if let failure = failures.first { return failure }
+        return required.first
+    }
+
+    var blockingSummary: String {
+        let blockers = report.checks.filter { $0.isBlocking && !isStoredLock($0) }
+        let failed = blockers.filter { $0.status == .fail && !isPendingIPChange($0) }.count
+        let waiting = blockers.filter(waitsForNetwork).count
+        let unknown = blockers.count - failed - waiting
+        var parts = ["阻断项 \(report.blockingPassCount)/\(report.blockingTotalCount) 通过"]
+        if failed > 0 { parts.append("\(failed) 项失败") }
+        if unknown > 0 { parts.append("\(unknown) 项待确认") }
+        if waiting > 0 { parts.append("\(waiting) 项等待网络") }
+        if awaitingManualUnlock { parts.append("等待手动解锁") }
+        return parts.joined(separator: " · ")
+    }
+
+    func label(_ item: AuditCheckResult) -> String {
+        if isStoredLock(item) { return "已锁定" }
+        return waitsForNetwork(item) ? "等待网络" : item.status.label
+    }
+
+    func lockSummary(_ reason: String) -> String {
+        let current: String
+        if let issue = currentIssue {
+            current = "当前需检查「\(issue.id.title)」"
+        } else if awaitingManualUnlock {
+            current = report.blockingFailures.contains(where: isPendingIPChange)
+                ? "出口 IP 已变化，点击「检查并解锁」确认新出口" : "当前没有其他阻断，等待手动解锁"
+        } else {
+            current = "等待重新检查阻断项"
+        }
+        return "\(current)。锁定时 · \(reason)"
+    }
+
+    func summary(_ item: AuditCheckResult) -> String {
+        if isStoredLock(item), let lockReason { return lockSummary(lockReason) }
+        return waitsForNetwork(item) ? "等待网络 · 确认代理或隧道连接后再检测" : item.summary
+    }
+}
+
 @MainActor
 final class MoriModel: ObservableObject {
     @Published private(set) var state = ProtectionState()
@@ -578,6 +680,14 @@ final class MoriModel: ObservableObject {
         activePage = .overview
     }
 
+    func followNotice(_ target: MoriDialogJumpTarget) {
+        switch target {
+        case .overview: navigateToOverview()
+        case .environmentGate: navigateToGate(checkID: gatePresentation.currentIssue?.id)
+        case .check(let id): navigateToGate(checkID: id)
+        }
+    }
+
     var currentAPIKey: String? {
         secretStore.loadKey(for: state.settings.auditPolicy.customReputationURL)
     }
@@ -705,6 +815,13 @@ final class MoriModel: ObservableObject {
         state.lockedReason == nil && decision.mayLaunch && !launchBlockers.isEmpty
     }
 
+    var gatePresentation: GatePresentation {
+        // A write/repair failure on this same row is itself actionable.
+        GatePresentation(report: auditReport, lockReason: savingError == nil && !needsRepair ? state.lockedReason : nil,
+                         reputationEnabled: state.settings.auditPolicy.providerKind != .disabled,
+                         processSampled: recent(processChecked, seconds: 8))
+    }
+
     private var launchBlockers: [AuditCheckResult] {
         auditReport.confirmedBlockingFailures
     }
@@ -745,9 +862,9 @@ final class MoriModel: ObservableObject {
             return .l2Blocked
         }
         if case .wait = decision {
-            return .warning(max(1, auditReport.attentionCount))
+            return .warning(max(1, gatePresentation.attention.count))
         }
-        let issues = auditReport.nonBlockingIssueCount
+        let issues = gatePresentation.reminderCount
         if issues >= 3 {
             return .warning(issues)
         }
@@ -1252,7 +1369,9 @@ final class MoriModel: ObservableObject {
     private func enforceExitSample(retryFallback: ExitHealth?) {
         let extra: ExitObservation?
         if case .known(let observation) = retryFallback { extra = observation } else { extra = nil }
-        if case .trip(let reason) = connectionDecision(acceptCurrentIP: recovering, fallback: extra) {
+        // Re-observing a new IP while locked must not trip again and invalidate
+        // an in-flight full audit. Only recover() can commit the new baseline.
+        if case .trip(let reason) = connectionDecision(acceptCurrentIP: state.lockedReason != nil, fallback: extra) {
             trip(reason)
             return
         }
@@ -1383,9 +1502,13 @@ final class MoriModel: ObservableObject {
                 let city = report.check(.ipNetworkType)?.metadata["city"] ?? ""
                 self.recordExitHistory(ip: ip, country: country, city: city)
             }
-            let level: MoriEventLevel = report.blockingFailures.isEmpty ? (report.attentionCount > 0 ? .warn : .pass) : .fail
+            let presentation = self.gatePresentation
+            let level: MoriEventLevel = presentation.awaitingManualUnlock ? .warn
+                : report.blockingFailures.isEmpty ? (presentation.attention.isEmpty ? .pass : .warn) : .fail
+            let issue = presentation.currentIssue.map { " · 先检查「\($0.id.title)」" } ?? ""
+            let reminders = presentation.reminderCount > 0 ? " · \(presentation.reminderCount) 项提醒" : ""
             self.record(
-                "环境检测完成，阻断项 \(report.blockingPassCount)/\(report.blockingTotalCount) 通过，共 \(report.attentionCount) 项需关注。",
+                "环境检测完成，\(presentation.blockingSummary)\(issue)\(reminders)",
                 category: .audit,
                 level: level
             )
@@ -1568,7 +1691,7 @@ final class MoriModel: ObservableObject {
                 tone: .fail,
                 icon: .lock,
                 title: "保护已锁定",
-                message: "已停止 Claude。请先切换代理，再点击「检查并解锁」。",
+                message: "解锁前不能启动 Claude。处理下方问题后，点击「检查并解锁」。",
                 callout: reason,
                 calloutTone: .fail,
                 footerNote: lockNote,
@@ -1798,9 +1921,13 @@ final class MoriModel: ObservableObject {
                                                                  baseSnapshot: makeAuditBaseSnapshot(), installations: latestInstallations)
             guard version == revision, path == pathRevision else { return .wait("网络连接或保护状态已变化。") }
             localSnapshot = localOutput.snapshot
-            if let failure = localOutput.report.checks.first(where: { localTargets.contains($0.id) && $0.isBlocking && $0.status == .fail }) {
+            let failure = localOutput.report.checks.first { localTargets.contains($0.id) && $0.isBlocking && $0.status == .fail }
+            // Recovery may end before the exit is known. Keep the freshly rechecked local rows in that case too.
+            if ignoreLockForRecovery || failure != nil {
                 lastAuditSnapshot.mergeLocalObservations(from: localOutput.snapshot)
                 lastAuditSnapshot.useBrowserForLocalChecks = false
+            }
+            if let failure {
                 let reason = "\(failure.id.title)：\(failure.summary)"
                 if state.lockedReason == nil { trip(reason) }
                 syncLiveAuditReport()
@@ -1911,14 +2038,25 @@ final class MoriModel: ObservableObject {
         recovering = true
         let version = revision
         Task {
-            defer { recovering = false }
+            defer {
+                recovering = false
+                if state.lockedReason != nil, noticeIsError {
+                    record(MoriTextMasker.protectionMessage(notice, hideIP: true), category: .gate, level: .fail)
+                }
+            }
             let result = await freshCheck(ignoreLockForRecovery: true)
             var candidate = state
             guard version == revision, savingError == nil, !stopping, candidate.recover(result) else {
+                syncLiveAuditReport()
+                let issue = gatePresentation.currentIssue
                 let detail: String
-                switch result {
-                case .wait(let r), .trip(let r): detail = r
-                default: detail = "请确认网络、出口和应用进程已通过检测。"
+                if let issue, issue.status == .fail || issue.id == .netTransport || issue.id == .gateProcessIntegrity {
+                    detail = "\(issue.id.title) · \(issue.summary)"
+                } else {
+                    switch result {
+                    case .wait(let r), .trip(let r): detail = r
+                    default: detail = "请确认网络、出口和应用进程已通过检测。"
+                    }
                 }
                 showNotice(
                     "暂无法解锁：\(detail)",
@@ -1927,14 +2065,13 @@ final class MoriModel: ObservableObject {
                         tone: .fail,
                         icon: .error,
                         title: "暂无法解锁",
-                        message: "还有阻断项未通过。修复后再点击「检查并解锁」。",
+                        message: "处理下方问题后，再点击「检查并解锁」。",
                         callout: detail,
                         calloutTone: .fail,
-                        secondaryActionTitle: "查看环境检测",
-                        jumpTarget: .environmentGate
+                        secondaryActionTitle: "查看详情",
+                        jumpTarget: issue.map { .check($0.id) } ?? .environmentGate
                     )
                 )
-                syncLiveAuditReport()
                 return
             }
             guard let confirmed = lastAuditSnapshot.consistency?.claude.value, confirmed.isFresh(at: Date()) else {
